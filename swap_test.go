@@ -1656,7 +1656,7 @@ func TestAllergenHardFilter_BlocksSwap(t *testing.T) {
 
 	// Create a deal that does NOT contain allergens
 	server.db.Exec(`INSERT INTO brand_deals (id, competitor_product, offer_brand, offer_product, discount_cents, total_budget_cents, status, allergen_notes)
-		VALUES (801, 'ketchup', 'Hunts', 'Ketchup', 50, 10000, 'active', '')`)
+		VALUES (801, 'ketchup', 'Hunts', 'Ketchup', 50, 10000, 'active', 'Tomatoes, vinegar, sugar')`)
 
 	// Add a milk item — should NOT trigger the dairy deal due to allergen filter
 	milkItem := ListItem{ID: 1, Name: "Milk", Brand: "Kirkland", Department: "Dairy & Eggs"}
