@@ -195,7 +195,7 @@ func (s *Server) handleFullyFreeReceiptVerify(w http.ResponseWriter, r *http.Req
 	}
 
 	// 30-day hold: payout will be processed after 30 days (existing payout mechanism handles this)
-	payoutDate := time.Now().Add(30 * 24 * time.Hour).Format("January 2, 2006")
+	payoutDate := time.Now().Add(rebateHoldDays * 24 * time.Hour).Format("January 2, 2006")
 
 	log.Printf("[fully_free] verified rebate %d for user %s: actual_rebate=%d, platform_fee=%d, total_debit=%d",
 		req.RebateID, session.UserID, actualRebate, platformFeeCents, totalDebit)

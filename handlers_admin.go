@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 )
 
 func (s *Server) requireSession(w http.ResponseWriter, r *http.Request) (Session, bool) {
@@ -213,6 +214,9 @@ func (s *Server) handleAdminDashboard(w http.ResponseWriter, r *http.Request) {
 	var rebatesPendingCents, rebatesIssuedCents int
 	db.QueryRow("SELECT COALESCE(SUM(amount_cents),0) FROM swap_rebates WHERE status = 'pending'").Scan(&rebatesPendingCents)
 	db.QueryRow("SELECT COALESCE(SUM(amount_cents),0) FROM swap_rebates WHERE status IN ('issued','paid')").Scan(&rebatesIssuedCents)
+	var rebatesVerifiedCents, rebatesPendingPurchaseCents int
+	db.QueryRow("SELECT COALESCE(SUM(amount_cents),0) FROM swap_rebates WHERE status = 'verified'").Scan(&rebatesVerifiedCents)
+	db.QueryRow("SELECT COALESCE(SUM(amount_cents),0) FROM swap_rebates WHERE status = 'pending_purchase'").Scan(&rebatesPendingPurchaseCents)
 
 	writeJSON(w, http.StatusOK, map[string]interface{}{
 		"active_users":           activeUsers,
@@ -232,6 +236,10 @@ func (s *Server) handleAdminDashboard(w http.ResponseWriter, r *http.Request) {
 		"swap_accept_rate":       swapAcceptRate,
 		"rebates_pending_cents":  rebatesPendingCents,
 		"rebates_issued_cents":   rebatesIssuedCents,
+
+		// Liability not yet payable: verified (in the hold) and awaiting purchase.
+		"rebates_verified_cents":         rebatesVerifiedCents,
+		"rebates_pending_purchase_cents": rebatesPendingPurchaseCents,
 	})
 }
 
@@ -572,9 +580,25 @@ func (s *Server) handleAdminDealReview(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// rebateHoldDays is how long a verified fully_free rebate is held before it
+// becomes payable.
+const rebateHoldDays = 30
+
+// payableRebateSQL selects swap_rebates (alias sr) that are owed now: status
+// 'pending', or 'verified' with the hold elapsed. Its one placeholder takes
+// rebateHoldCutoff().
+const payableRebateSQL = "(sr.status = 'pending' OR (sr.status = 'verified' AND sr.verified_at IS NOT NULL AND sr.verified_at <= ?))"
+
+// rebateHoldCutoff returns the latest verified_at that is past the hold, in
+// the format handleFullyFreeVerify writes.
+func rebateHoldCutoff() string {
+	return time.Now().UTC().Add(-rebateHoldDays * 24 * time.Hour).Format("2006-01-02 15:04:05")
+}
+
 // handleAdminPayouts handles GET/POST /api/admin/payouts
-// GET: returns users with pending swap rebates, their contact info, and amounts due.
-// POST: marks a payout as issued (updates rebate status from pending → issued).
+// GET: returns users with payable swap rebates (pending, or verified past the
+// hold), their contact info, and amounts due.
+// POST: marks a user's payable rebates as issued.
 func (s *Server) handleAdminPayouts(w http.ResponseWriter, r *http.Request) {
 	if _, ok := s.requireAdmin(w, r); !ok {
 		return
@@ -588,10 +612,10 @@ func (s *Server) handleAdminPayouts(w http.ResponseWriter, r *http.Request) {
 			       MIN(sr.created_at) as oldest
 			FROM swap_rebates sr
 			JOIN users u ON u.id = sr.user_id
-			WHERE sr.status = 'pending'
+			WHERE `+payableRebateSQL+`
 			GROUP BY u.id
 			ORDER BY total_cents DESC
-		`)
+		`, rebateHoldCutoff())
 		if err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to load payouts"})
 			return
@@ -629,9 +653,10 @@ func (s *Server) handleAdminPayouts(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
+		// Conditional UPDATE: a second POST finds nothing payable and issues nothing.
 		result, err := s.db.Exec(
-			"UPDATE swap_rebates SET status = 'issued' WHERE user_id = ? AND status = 'pending'",
-			req.UserID,
+			"UPDATE swap_rebates sr SET status = 'issued' WHERE sr.user_id = ? AND "+payableRebateSQL,
+			req.UserID, rebateHoldCutoff(),
 		)
 		if err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to update payouts"})
