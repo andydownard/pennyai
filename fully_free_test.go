@@ -47,6 +47,7 @@ func TestFullyFree_AcceptNoBudgetDebit(t *testing.T) {
 	server.db.Exec("INSERT INTO list_items (id, user_id, name, department) VALUES (1, 'user-1', 'Milk', 'Dairy')")
 
 	// Accept the deal
+	seedSwapOffer(t, server, "user-1", dealID, 1)
 	rr := doRequest(server.handleParseAndAdd, "POST", "/api/list/parse",
 		map[string]interface{}{"text": "accept_swap", "swap_deal_id": dealID, "swap_item_id": 1}, cookies)
 
@@ -95,6 +96,7 @@ func TestFullyFree_ReceiptVerify_BudgetDebit(t *testing.T) {
 	server.db.Exec("INSERT INTO list_items (id, user_id, name, department) VALUES (1, 'user-1', 'Milk', 'Dairy')")
 
 	// Accept the deal first
+	seedSwapOffer(t, server, "user-1", dealID, 1)
 	rr := doRequest(server.handleParseAndAdd, "POST", "/api/list/parse",
 		map[string]interface{}{"text": "accept_swap", "swap_deal_id": dealID, "swap_item_id": 1}, cookies)
 	if rr.Code != 201 {
@@ -150,6 +152,7 @@ func acceptedFullyFreeRebate(t *testing.T, server *Server, maxRebateCents, budge
 	dealID := createFullyFreeDeal(t, server, "Acme", "Acme Organic Milk", "milk", maxRebateCents, budgetCents)
 	server.db.Exec("INSERT INTO list_items (id, user_id, name, department) VALUES (1, 'user-1', 'Milk', 'Dairy')")
 
+	seedSwapOffer(t, server, "user-1", dealID, 1)
 	rr := doRequest(server.handleParseAndAdd, "POST", "/api/list/parse",
 		map[string]interface{}{"text": "accept_swap", "swap_deal_id": dealID, "swap_item_id": 1}, cookies)
 	if rr.Code != 201 {
@@ -276,6 +279,7 @@ func TestFullyFree_DynamicRebate_ReceiptPriceLessThanMax(t *testing.T) {
 	server.db.Exec("INSERT INTO list_items (id, user_id, name, department) VALUES (1, 'user-1', 'Oat Milk', 'Dairy')")
 
 	// Accept
+	seedSwapOffer(t, server, "user-1", dealID, 1)
 	doRequest(server.handleParseAndAdd, "POST", "/api/list/parse",
 		map[string]interface{}{"text": "accept_swap", "swap_deal_id": dealID, "swap_item_id": 1}, cookies)
 
@@ -315,6 +319,7 @@ func TestFullyFree_DynamicRebate_ReceiptPriceHigherThanMax(t *testing.T) {
 	dealID := createFullyFreeDeal(t, server, "Fancy", "Fancy Organic Milk", "organic milk", 500, 10000)
 	server.db.Exec("INSERT INTO list_items (id, user_id, name, department) VALUES (1, 'user-1', 'Organic Milk', 'Dairy')")
 
+	seedSwapOffer(t, server, "user-1", dealID, 1)
 	doRequest(server.handleParseAndAdd, "POST", "/api/list/parse",
 		map[string]interface{}{"text": "accept_swap", "swap_deal_id": dealID, "swap_item_id": 1}, cookies)
 
@@ -416,6 +421,7 @@ func TestFullyFree_FraudGate_HouseholdDedup(t *testing.T) {
 
 	// User 1 accepts the deal
 	server.db.Exec("INSERT INTO list_items (id, user_id, name, department) VALUES (1, 'user-1', 'Product', 'Other')")
+	seedSwapOffer(t, server, "user-1", dealID, 1)
 	rr := doRequest(server.handleParseAndAdd, "POST", "/api/list/parse",
 		map[string]interface{}{"text": "accept_swap", "swap_deal_id": dealID, "swap_item_id": 1}, cookies1)
 	if rr.Code != 201 {
@@ -457,6 +463,7 @@ func TestFullyFree_VerifyWrongUser(t *testing.T) {
 	server.db.Exec("INSERT INTO list_items (id, user_id, name, department) VALUES (1, 'user-1', 'Milk', 'Dairy')")
 
 	// User 1 accepts
+	seedSwapOffer(t, server, "user-1", dealID, 1)
 	doRequest(server.handleParseAndAdd, "POST", "/api/list/parse",
 		map[string]interface{}{"text": "accept_swap", "swap_deal_id": dealID, "swap_item_id": 1}, cookies1)
 
@@ -483,6 +490,7 @@ func TestFullyFree_VerifyAlreadyVerified(t *testing.T) {
 	server.db.Exec("INSERT INTO list_items (id, user_id, name, department) VALUES (1, 'user-1', 'Milk', 'Dairy')")
 
 	// Accept
+	seedSwapOffer(t, server, "user-1", dealID, 1)
 	doRequest(server.handleParseAndAdd, "POST", "/api/list/parse",
 		map[string]interface{}{"text": "accept_swap", "swap_deal_id": dealID, "swap_item_id": 1}, cookies)
 
@@ -521,6 +529,7 @@ func TestFullyFree_BudgetExhaustedOnVerify(t *testing.T) {
 
 	// User 1 accepts and verifies
 	server.db.Exec("INSERT INTO list_items (id, user_id, name, department) VALUES (1, 'user-1', 'Product', 'Other')")
+	seedSwapOffer(t, server, "user-1", dealID, 1)
 	doRequest(server.handleParseAndAdd, "POST", "/api/list/parse",
 		map[string]interface{}{"text": "accept_swap", "swap_deal_id": dealID, "swap_item_id": 1}, cookies1)
 
@@ -543,6 +552,7 @@ func TestFullyFree_BudgetExhaustedOnVerify(t *testing.T) {
 	// User 2 accepts (deal should already be paused, but let's force the accept to test verify)
 	server.db.Exec("UPDATE brand_deals SET status = 'active' WHERE id = ?", dealID) // Un-pause for test
 	server.db.Exec("INSERT INTO list_items (id, user_id, name, department) VALUES (2, 'user-2', 'Product', 'Other')")
+	seedSwapOffer(t, server, "user-2", dealID, 2)
 	doRequest(server.handleParseAndAdd, "POST", "/api/list/parse",
 		map[string]interface{}{"text": "accept_swap", "swap_deal_id": dealID, "swap_item_id": 2}, cookies2)
 
@@ -568,6 +578,7 @@ func TestFullyFree_PendingRebatesEndpoint(t *testing.T) {
 	server.db.Exec("INSERT INTO list_items (id, user_id, name, department) VALUES (1, 'user-1', 'Product', 'Other')")
 
 	// Accept
+	seedSwapOffer(t, server, "user-1", dealID, 1)
 	doRequest(server.handleParseAndAdd, "POST", "/api/list/parse",
 		map[string]interface{}{"text": "accept_swap", "swap_deal_id": dealID, "swap_item_id": 1}, cookies)
 
@@ -602,6 +613,7 @@ func TestFullyFree_EarningsShowNewStatuses(t *testing.T) {
 	server.db.Exec("INSERT INTO list_items (id, user_id, name, department) VALUES (1, 'user-1', 'Product', 'Other')")
 
 	// Accept
+	seedSwapOffer(t, server, "user-1", dealID, 1)
 	doRequest(server.handleParseAndAdd, "POST", "/api/list/parse",
 		map[string]interface{}{"text": "accept_swap", "swap_deal_id": dealID, "swap_item_id": 1}, cookies)
 
