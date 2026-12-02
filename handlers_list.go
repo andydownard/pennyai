@@ -185,7 +185,9 @@ func (s *Server) handleListGet(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleListSwaps returns pending (un-actioned) swap offers for the user's list items.
-// A swap is pending if it was offered but not yet accepted or declined.
+// A swap is pending if it was offered but not yet accepted or declined, and its deal
+// is still active, inside its starts_at..ends_at window and not out of budget
+// (an offer the accept path would refuse is not shown).
 func (s *Server) handleListSwaps(w http.ResponseWriter, r *http.Request) {
 	if !requireMethod(w, r, http.MethodGet) {
 		return
@@ -208,6 +210,9 @@ func (s *Server) handleListSwaps(w http.ResponseWriter, r *http.Request) {
 		JOIN brand_deals bd ON bd.id = se.deal_id
 		WHERE se.user_id = ? AND se.action = 'offered'
 		  AND bd.status = 'active'
+		  AND (bd.starts_at <= datetime('now') OR bd.starts_at IS NULL)
+		  AND (bd.ends_at IS NULL OR bd.ends_at >= datetime('now'))
+		  AND (bd.total_budget_cents = 0 OR bd.budget_spent_cents < bd.total_budget_cents)
 		  AND NOT EXISTS (
 		    SELECT 1 FROM swap_events se2
 		    WHERE se2.user_id = se.user_id AND se2.deal_id = se.deal_id AND se2.item_id = se.item_id
@@ -878,6 +883,22 @@ func (s *Server) broadcastListUpdate(householdID int64, userID string) {
 		}
 		return true
 	})
+}
+
+// hasSSEClient reports whether userID has at least one live stream registered.
+// broadcastCommandResult reaches only those streams, so a command may be
+// answered "202 processing" only while this is true; with no stream the reply
+// would be dropped and the user would never see it.
+func (s *Server) hasSSEClient(userID string) bool {
+	found := false
+	s.sseClients.Range(func(key, _ any) bool {
+		if key.(*sseClient).userID == userID {
+			found = true
+			return false
+		}
+		return true
+	})
+	return found
 }
 
 // broadcastCommandResult sends a command-result SSE event to a specific user.
