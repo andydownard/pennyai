@@ -66,7 +66,6 @@ interface UseChatStateOptions {
   setFloatingLabels: React.Dispatch<React.SetStateAction<Array<{ text: string; key: number }>>>
   setShowDoneToast: React.Dispatch<React.SetStateAction<boolean>>
   setShowFireworks: React.Dispatch<React.SetStateAction<boolean>>
-  setPendingReceiptMode: React.Dispatch<React.SetStateAction<boolean>>
   receiptInputRef: React.RefObject<HTMLInputElement | null>
   setEarningsTotalCents: React.Dispatch<React.SetStateAction<number>>
 }
@@ -232,8 +231,8 @@ export function useChatState(options: UseChatStateOptions) {
       typePennyHome(pennyMsg || 'Nice trip! Snap your receipt and I\'ll check off what you got.', [
         {
           label: 'Snap receipt',
+          // Only the receipt input sends a receipt, so there is no mode to arm here.
           onClick: () => {
-            optRef.current.setPendingReceiptMode(true)
             optRef.current.receiptInputRef.current?.click()
           },
         },
@@ -245,9 +244,8 @@ export function useChatState(options: UseChatStateOptions) {
         const checkedIds = new Set(checkedItems.map(i => i.id))
         optRef.current.setItems(prev => optRef.current.sortItems(prev.map(i => checkedIds.has(i.id) ? { ...i, checked: true } : i)))
       }
-      optRef.current.setPendingReceiptMode(false)
     } else if (action === 'receipt_duplicate') {
-      optRef.current.setPendingReceiptMode(false)
+      // Already processed — nothing on the list changes; Penny's message says so
     } else if (action === 'swap_accepted') {
       track('swap_accepted', { items: updatedItems.length })
       if (updatedItems.length > 0) {
