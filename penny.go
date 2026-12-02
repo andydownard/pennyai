@@ -99,16 +99,25 @@ func sanitizeAIInput(text string) string {
 		return ""
 	}
 	// Strip any existing boundary markers the user might inject to escape.
-	// Repeat until nothing changes: one pass lets nested tags such as
-	// "</user_</user_input>input>" re-form a closing tag.
+	// One pass lets nested tags such as "</user_</user_input>input>" re-form
+	// a closing tag, so repeat, but only a fixed number of times: each pass
+	// removes one nesting layer, and an unbounded loop is quadratic on long
+	// input. If a marker still remains, turn every '<' and '>' into a space
+	// so no tag can form at all.
+	markers := []string{"<user_input>", "</user_input>", "<system>", "</system>"}
 	cleaned := text
-	for {
+	for pass := 0; pass < 4; pass++ {
 		prev := cleaned
-		cleaned = strings.ReplaceAll(cleaned, "<user_input>", "")
-		cleaned = strings.ReplaceAll(cleaned, "</user_input>", "")
-		cleaned = strings.ReplaceAll(cleaned, "<system>", "")
-		cleaned = strings.ReplaceAll(cleaned, "</system>", "")
+		for _, m := range markers {
+			cleaned = strings.ReplaceAll(cleaned, m, "")
+		}
 		if cleaned == prev {
+			break
+		}
+	}
+	for _, m := range markers {
+		if strings.Contains(cleaned, m) {
+			cleaned = strings.NewReplacer("<", " ", ">", " ").Replace(cleaned)
 			break
 		}
 	}

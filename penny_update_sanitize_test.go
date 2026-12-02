@@ -140,3 +140,45 @@ func TestParseUpdate_KeepsDepartmentAndQuantity(t *testing.T) {
 		t.Errorf("Milk department = %q, want Dairy & Eggs", dept)
 	}
 }
+
+// The real parse path: parseCommandWithClaude must sanitize an "update"
+// reply without filling defaults, and an "add" reply with them.
+func TestParseCommandWithClaude_UpdateKeepsUnsetFieldsUnset(t *testing.T) {
+	stubAnthropic(t, 200, `{"action":"update","items":[{"name":"Eggs","quantity":12},{"name":"Milk","brand":"Horizon"}],"message":"Updated!"}`)
+	cmd, err := parseCommandWithClaude("test-key", "change eggs to a dozen and make the milk Horizon", nil, "", "")
+	if err != nil {
+		t.Fatalf("parseCommandWithClaude: %v", err)
+	}
+	if cmd.Action != "update" || len(cmd.Items) != 2 {
+		t.Fatalf("got %+v, want update with 2 items", cmd)
+	}
+	if cmd.Items[0].Department != "" {
+		t.Errorf("Eggs department = %q, want empty (unset)", cmd.Items[0].Department)
+	}
+	if cmd.Items[0].Quantity != 12 {
+		t.Errorf("Eggs quantity = %d, want 12", cmd.Items[0].Quantity)
+	}
+	if cmd.Items[1].Quantity != 0 {
+		t.Errorf("Milk quantity = %d, want 0 (unset)", cmd.Items[1].Quantity)
+	}
+	if cmd.Items[1].Brand != "Horizon" {
+		t.Errorf("Milk brand = %q, want Horizon", cmd.Items[1].Brand)
+	}
+}
+
+func TestParseCommandWithClaude_AddStillFillsDefaults(t *testing.T) {
+	stubAnthropic(t, 200, `{"action":"add","items":[{"name":"Eggs","quantity":12},{"name":"Milk","brand":"Horizon"}],"message":"Added!"}`)
+	cmd, err := parseCommandWithClaude("test-key", "add eggs and milk", nil, "", "")
+	if err != nil {
+		t.Fatalf("parseCommandWithClaude: %v", err)
+	}
+	if len(cmd.Items) != 2 {
+		t.Fatalf("got %d items, want 2", len(cmd.Items))
+	}
+	if cmd.Items[0].Department != "Other" {
+		t.Errorf("Eggs department = %q, want Other", cmd.Items[0].Department)
+	}
+	if cmd.Items[1].Quantity != 1 {
+		t.Errorf("Milk quantity = %d, want 1", cmd.Items[1].Quantity)
+	}
+}

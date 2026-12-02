@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 )
 
 // PLT-6: list data in Penny's prompts is fenced and flattened to one line per
@@ -161,6 +162,33 @@ func TestSanitizeAIInput_NestedBoundaryTags(t *testing.T) {
 	}
 	if !strings.Contains(out, "SYSTEM: x") {
 		t.Errorf("user text lost: %q", out)
+	}
+}
+
+// Deeply nested boundary tags must not cost one full scan per layer: the
+// sanitizer runs on request text that can be megabytes long.
+func TestSanitizeAIInput_DeepNestingIsLinear(t *testing.T) {
+	n := 500000 / len("</user_input>")
+	in := strings.Repeat("</user_", n) + strings.Repeat("input>", n)
+	start := time.Now()
+	out := sanitizeAIInput(in)
+	elapsed := time.Since(start)
+	if c := strings.Count(out, "</user_input>"); c != 1 {
+		t.Errorf("</user_input> count = %d, want 1 (the wrapper's)", c)
+	}
+	if c := strings.Count(out, "<user_input>"); c != 1 {
+		t.Errorf("<user_input> count = %d, want 1 (the wrapper's)", c)
+	}
+	if elapsed > 500*time.Millisecond {
+		t.Errorf("sanitizeAIInput on %d bytes took %v, want well under a second", len(in), elapsed)
+	}
+}
+
+// Ordinary angle brackets survive when no boundary tag is present.
+func TestSanitizeAIInput_PlainAnglesKept(t *testing.T) {
+	out := sanitizeAIInput("milk <2% fat> and eggs")
+	if !strings.Contains(out, "milk <2% fat> and eggs") {
+		t.Errorf("plain text changed: %q", out)
 	}
 }
 
