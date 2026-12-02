@@ -62,6 +62,7 @@ export function SavedListsScreen({
   const [loadConfirm, setLoadConfirm] = useState<SavedList | null>(null)
   const [deleteConfirm, setDeleteConfirm] = useState<SavedList | null>(null)
   const loadingRef = useRef(false)
+  const deletingRef = useRef(false)
 
   // Long press detection
   const longPressTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -108,6 +109,11 @@ export function SavedListsScreen({
   }
 
   const handleDelete = async (list: SavedList) => {
+    // Same as Load: a second tap would send a second DELETE, and its 404 would toast an
+    // error over a delete that worked. A ref, and the confirm closes before the request.
+    if (deletingRef.current) return
+    deletingRef.current = true
+    setDeleteConfirm(null)
     try {
       const res = await fetch(`/api/saved-lists/${list.id}`, { method: 'DELETE' })
       if (res.ok) {
@@ -118,8 +124,9 @@ export function SavedListsScreen({
       }
     } catch {
       onShowToast('Connection error', 'error')
+    } finally {
+      deletingRef.current = false
     }
-    setDeleteConfirm(null)
   }
 
   const handleTouchStart = (list: SavedList) => {

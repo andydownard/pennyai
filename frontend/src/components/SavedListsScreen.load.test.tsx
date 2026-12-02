@@ -171,3 +171,77 @@ describe('SavedListsScreen Load', () => {
     expect(f).toHaveBeenCalledWith('/api/saved-lists/1/load', { method: 'POST' })
   })
 })
+
+// The delete confirm had the same flaw as Load: it closed only after the response, so a second
+// tap sent a second DELETE, whose 404 then toasted "Could not delete list" over a delete that worked.
+describe('SavedListsScreen Delete', () => {
+  const deleteCalls = (f: ReturnType<typeof vi.fn>) =>
+    f.mock.calls.filter(c => (c[1] as RequestInit | undefined)?.method === 'DELETE')
+
+  function pendingDelete() {
+    let finish: (r: Response) => void = () => {}
+    const f = mockFetch(url => {
+      if (url === '/api/saved-lists') return resp(true, [row(), row({ id: 2, name: 'Party', item_count: 1 })])
+      return new Promise<Response>(resolve => { finish = resolve }) as unknown as Response
+    })
+    return { f, finish: (r: Response) => finish(r) }
+  }
+
+  async function openDeleteConfirm() {
+    fireEvent.contextMenu(await screen.findByRole('button', { name: /Weekly Groceries/ }))
+    return screen.getByRole('button', { name: 'Delete' })
+  }
+
+  it('closes the confirm at once, while the delete is still pending', async () => {
+    pendingDelete()
+    setup()
+    fireEvent.click(await openDeleteConfirm())
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+  })
+
+  it('a second tap on Delete sends no second request, and no false error follows', async () => {
+    const { f, finish } = pendingDelete()
+    const p = setup()
+    const del = await openDeleteConfirm()
+    fireEvent.click(del)
+    fireEvent.click(del)
+    expect(deleteCalls(f)).toHaveLength(1)
+    finish(resp(true, {}))
+    await waitFor(() => expect(screen.queryByText('Weekly Groceries')).not.toBeInTheDocument())
+    expect(p.onShowToast).toHaveBeenCalledTimes(1)
+    expect(p.onShowToast).toHaveBeenCalledWith('Deleted Weekly Groceries')
+  })
+
+  it('two taps in the same tick send exactly one request', async () => {
+    const { f, finish } = pendingDelete()
+    setup()
+    const del = await openDeleteConfirm()
+    act(() => { del.click(); del.click() })
+    expect(deleteCalls(f)).toHaveLength(1)
+    finish(resp(true, {}))
+    await waitFor(() => expect(screen.queryByText('Weekly Groceries')).not.toBeInTheDocument())
+  })
+
+  it('a failed delete keeps the row, toasts the error, and the next tap can try again', async () => {
+    const f = mockFetch(url => (url === '/api/saved-lists' ? resp(true, [row()]) : resp(false, {})))
+    const p = setup()
+    fireEvent.click(await openDeleteConfirm())
+    await waitFor(() => expect(p.onShowToast).toHaveBeenCalledWith('Could not delete list', 'error'))
+    expect(screen.getByText('Weekly Groceries')).toBeInTheDocument()
+
+    fireEvent.click(await openDeleteConfirm())
+    await waitFor(() => expect(deleteCalls(f)).toHaveLength(2))
+  })
+
+  it('a connection error releases the guard too', async () => {
+    const f = vi.fn((url: string, init?: RequestInit) => (url === '/api/saved-lists'
+      ? Promise.resolve(resp(true, [row()]))
+      : init?.method === 'DELETE' ? Promise.reject(new Error('offline')) : Promise.resolve(resp(true, {}))))
+    vi.stubGlobal('fetch', f)
+    const p = setup()
+    fireEvent.click(await openDeleteConfirm())
+    await waitFor(() => expect(p.onShowToast).toHaveBeenCalledWith('Connection error', 'error'))
+    fireEvent.click(await openDeleteConfirm())
+    await waitFor(() => expect(deleteCalls(f)).toHaveLength(2))
+  })
+})
