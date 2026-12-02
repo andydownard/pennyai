@@ -4,7 +4,6 @@ import (
 	"database/sql"
 	"encoding/base64"
 	"encoding/json"
-	"fmt"
 	"io"
 	"log"
 	"net/http"
@@ -138,23 +137,53 @@ func (s *Server) handleTrips(w http.ResponseWriter, r *http.Request) {
 // PLACES PROXY HANDLERS
 // =============================================================================
 
+const (
+	maxPlacesInputBytes = 200 // longer autocomplete input answers [] with no upstream call
+	maxPlaceIDBytes     = 300 // longer place_id answers 400
+)
+
+// placesRateLimited applies the per-user Places lookup limits (60 a minute,
+// 500 a day, shared by autocomplete and detail) and writes 429 when either is
+// spent. Each Places request is billed against the Google key.
+func (s *Server) placesRateLimited(w http.ResponseWriter, userID string) bool {
+	if checkRateLimitBucket(&s.placesLimiter, userID, time.Minute, 60) ||
+		checkRateLimitBucket(&s.placesLimiter, "day:"+userID, 24*time.Hour, 500) {
+		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "Too many address lookups. Try again in a minute."})
+		return true
+	}
+	return false
+}
+
 // handlePlacesAutocomplete proxies Google Places autocomplete to keep the API key server-side.
 func (s *Server) handlePlacesAutocomplete(w http.ResponseWriter, r *http.Request) {
 	if !requireMethod(w, r, http.MethodGet) {
 		return
 	}
-	if _, ok := s.requireSession(w, r); !ok {
+	session, ok := s.requireSession(w, r)
+	if !ok {
+		return
+	}
+	if s.placesRateLimited(w, session.UserID) {
 		return
 	}
 	input := r.URL.Query().Get("input")
-	if len(input) < 3 {
+	if len(input) < 3 || len(input) > maxPlacesInputBytes || s.config.GooglePlacesAPIKey == "" {
 		writeJSON(w, http.StatusOK, []struct{}{})
 		return
 	}
 
-	url := fmt.Sprintf("https://places.googleapis.com/v1/places:autocomplete")
-	body := fmt.Sprintf(`{"input":%q,"includedPrimaryTypes":["street_address","subpremise","route","locality","postal_code"],"includedRegionCodes":["us"],"languageCode":"en"}`, input)
-	req, _ := http.NewRequest("POST", url, strings.NewReader(body))
+	url := "https://places.googleapis.com/v1/places:autocomplete"
+	body, err := json.Marshal(map[string]interface{}{
+		"input":                input,
+		"includedPrimaryTypes": []string{"street_address", "subpremise", "route", "locality", "postal_code"},
+		"includedRegionCodes":  []string{"us"},
+		"languageCode":         "en",
+	})
+	if err != nil {
+		writeJSON(w, http.StatusOK, []struct{}{})
+		return
+	}
+	req, _ := http.NewRequest("POST", url, strings.NewReader(string(body)))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-Goog-Api-Key", s.config.GooglePlacesAPIKey)
 
@@ -197,12 +226,20 @@ func (s *Server) handlePlacesDetail(w http.ResponseWriter, r *http.Request) {
 	if !requireMethod(w, r, http.MethodGet) {
 		return
 	}
-	if _, ok := s.requireSession(w, r); !ok {
+	session, ok := s.requireSession(w, r)
+	if !ok {
+		return
+	}
+	if s.placesRateLimited(w, session.UserID) {
 		return
 	}
 	placeID := r.URL.Query().Get("place_id")
-	if placeID == "" {
+	if placeID == "" || len(placeID) > maxPlaceIDBytes {
 		writeBadRequest(w, "place_id required")
+		return
+	}
+	if s.config.GooglePlacesAPIKey == "" {
+		writeJSON(w, http.StatusOK, map[string]string{"address": ""})
 		return
 	}
 
