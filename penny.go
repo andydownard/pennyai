@@ -193,8 +193,23 @@ func isValidEmoji(s string) bool {
 }
 
 // sanitizeParsedItems validates and sanitizes a slice of parsed items from AI output.
-// It filters out invalid items and cleans field values.
+// It filters out invalid items and cleans field values, filling defaults
+// (department "Other", quantity 1) for fields the model left out.
 func sanitizeParsedItems(items []ParsedItem) []ParsedItem {
+	return sanitizeParsedItemsOpts(items, true)
+}
+
+// sanitizeCommandItems sanitizes the items of a parsed command. An "update"
+// changes only the fields the user named, so it must not fill defaults: an
+// omitted department stays empty and an omitted quantity stays 0 (unset).
+func sanitizeCommandItems(action string, items []ParsedItem) []ParsedItem {
+	return sanitizeParsedItemsOpts(items, action != "update")
+}
+
+// sanitizeParsedItemsOpts is sanitizeParsedItems with defaults optional. With
+// applyDefaults false, a missing or invalid department becomes "" and a
+// quantity below 1 becomes 0, so callers can tell "unset" from a value.
+func sanitizeParsedItemsOpts(items []ParsedItem, applyDefaults bool) []ParsedItem {
 	var result []ParsedItem
 	for _, item := range items {
 		// Strip HTML from text fields
@@ -229,15 +244,24 @@ func sanitizeParsedItems(items []ParsedItem) []ParsedItem {
 			continue
 		}
 
-		// Department must be allowed; default to "Other"
-		if !allowedDepartments[item.Department] {
+		// Department must be allowed; default to "Other" (or unset without defaults)
+		if !applyDefaults {
+			if item.Department != "" && !allowedDepartments[item.Department] {
+				log.Printf("[sanitize] Invalid department %q for item %q, leaving unset", item.Department, item.Name)
+				item.Department = ""
+			}
+		} else if !allowedDepartments[item.Department] {
 			log.Printf("[sanitize] Invalid department %q for item %q, defaulting to Other", item.Department, item.Name)
 			item.Department = "Other"
 		}
 
-		// Quantity must be 1-999
+		// Quantity must be 1-999 (0 means unset without defaults)
 		if item.Quantity < 1 {
-			item.Quantity = 1
+			if applyDefaults {
+				item.Quantity = 1
+			} else {
+				item.Quantity = 0
+			}
 		} else if item.Quantity > 999 {
 			item.Quantity = 999
 		}
@@ -630,7 +654,7 @@ Return ONLY JSON, no markdown.`+injectionBoundaryNotice, listContext.String(), n
 		cmd.Action = "add"
 	}
 	// Sanitize items and message in the parsed command
-	cmd.Items = sanitizeParsedItems(cmd.Items)
+	cmd.Items = sanitizeCommandItems(cmd.Action, cmd.Items)
 	cmd.Message = sanitizeAIOutput(cmd.Message)
 	cmd.SaveName = stripHTML(cmd.SaveName)
 	cmd.SavedListName = stripHTML(cmd.SavedListName)
