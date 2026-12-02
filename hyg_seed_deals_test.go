@@ -143,6 +143,24 @@ func TestRetireSeededDemoDeals_PausesSeededRowsOnly(t *testing.T) {
 		t.Fatalf("brand deal owner: got %v want %d", owner, brandUserID)
 	}
 
+	// Ownerless active deals whose (competitor, offer brand) pair is not one
+	// seedDeals uses must stay active. Admin-created real deals are ownerless,
+	// so only the pair filter keeps them from being paused.
+	ownerless := map[string][2]string{
+		"unseeded pair": {"zz-real-competitor", "Real Brand"},
+		"half match":    {"skippy", "Not Jif"},
+	}
+	ownerlessIDs := map[string]int{}
+	for label, p := range ownerless {
+		var id int
+		if err := server.db.QueryRow(
+			`INSERT INTO brand_deals (competitor_product, offer_brand, offer_product, discount_cents, total_budget_cents, status)
+			 VALUES (?, ?, 'Real Product', 100, 10000, 'active') RETURNING id`, p[0], p[1]).Scan(&id); err != nil {
+			t.Fatalf("insert ownerless %s deal: %v", label, err)
+		}
+		ownerlessIDs[label] = id
+	}
+
 	n, err := retireSeededDemoDeals(server.db)
 	if err != nil {
 		t.Fatalf("retireSeededDemoDeals: %v", err)
@@ -159,8 +177,18 @@ func TestRetireSeededDemoDeals_PausesSeededRowsOnly(t *testing.T) {
 	if status != "active" || stamped.Valid {
 		t.Errorf("brand-owned deal changed: status=%q demo_retired_at=%v", status, stamped)
 	}
-	if got := countDeals(t, server.db, ""); got != 9 {
-		t.Errorf("rows deleted by retire: got %d rows want 9", got)
+	for label, id := range ownerlessIDs {
+		var st string
+		var stamp sql.NullString
+		if err := server.db.QueryRow("SELECT status, demo_retired_at FROM brand_deals WHERE id = ?", id).Scan(&st, &stamp); err != nil {
+			t.Fatalf("read ownerless %s deal: %v", label, err)
+		}
+		if st != "active" || stamp.Valid {
+			t.Errorf("ownerless %s deal changed: status=%q demo_retired_at=%v", label, st, stamp)
+		}
+	}
+	if got := countDeals(t, server.db, ""); got != 11 {
+		t.Errorf("rows deleted by retire: got %d rows want 11", got)
 	}
 }
 
