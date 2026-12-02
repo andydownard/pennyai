@@ -1,0 +1,173 @@
+// Saved lists: every row shows a real age, and a tap on Load loads once.
+//
+// GET /api/saved-lists sends created_at and no updated_at, so the age read
+// "NaNmo ago" on every row. And Load closed its confirm only after the response,
+// so a second tap sent a second POST /api/saved-lists/{id}/load, which adds the
+// quantities again on the server.
+
+import { describe, it, expect, vi, afterEach } from 'vitest'
+import { render, screen, waitFor, fireEvent, act } from '@testing-library/react'
+
+vi.mock('./PennyAvatar', () => ({ PennyAvatar: () => null }))
+
+import { SavedListsScreen } from './SavedListsScreen'
+
+const MIN = 60_000
+const HOUR = 60 * MIN
+const DAY = 24 * HOUR
+const iso = (msAgo: number) => new Date(Date.now() - msAgo).toISOString()
+
+/** A row as the server sends it today: created_at, no updated_at. */
+const row = (over: Record<string, unknown> = {}) => ({
+  id: 1, name: 'Weekly Groceries', store_name: 'Kroger', item_count: 12, is_master: false,
+  created_at: iso(2 * DAY), ...over,
+})
+
+function resp(ok: boolean, body: unknown) {
+  return { ok, json: () => Promise.resolve(body) } as Response
+}
+
+type Handler = (url: string, init?: RequestInit) => Response | Promise<Response>
+
+function mockFetch(handler: Handler) {
+  const f = vi.fn((url: string, init?: RequestInit) => Promise.resolve(handler(url, init)))
+  vi.stubGlobal('fetch', f)
+  return f
+}
+
+function setup() {
+  const props = {
+    renderHeader: () => <header>HEADER</header>,
+    renderToast: () => <div>TOAST</div>,
+    transitionStyle: {},
+    onShowToast: vi.fn(),
+    onNavigateHome: vi.fn(),
+  }
+  render(<SavedListsScreen {...props} />)
+  return props
+}
+
+const loadCalls = (f: ReturnType<typeof vi.fn>) => f.mock.calls.filter(c => String(c[0]).endsWith('/load'))
+
+afterEach(() => { vi.unstubAllGlobals() })
+
+describe('SavedListsScreen age', () => {
+  it('shows how long ago a list was made when the server sends only created_at', async () => {
+    mockFetch(() => resp(true, [row()]))
+    setup()
+    const tile = await screen.findByRole('button', { name: /Weekly Groceries/ })
+    expect(tile).toHaveTextContent(/2d ago/)
+    expect(tile.textContent).not.toMatch(/NaN/)
+  })
+
+  it('prefers updated_at when the server starts sending it', async () => {
+    mockFetch(() => resp(true, [row({ updated_at: iso(5 * MIN) })]))
+    setup()
+    expect(await screen.findByText('5m ago')).toBeInTheDocument()
+    expect(screen.queryByText(/2d ago/)).not.toBeInTheDocument()
+  })
+
+  it('reads a PostgreSQL timestamp with microseconds', async () => {
+    mockFetch(() => resp(true, [row({ created_at: new Date(Date.now() - 3 * HOUR).toISOString().replace('Z', '123Z') })]))
+    setup()
+    expect(await screen.findByText('3h ago')).toBeInTheDocument()
+  })
+
+  it('reads a legacy zone-less timestamp as UTC', async () => {
+    // Read as local time this would be off by the machine's whole UTC offset.
+    const zoneless = new Date(Date.now() - 5 * MIN).toISOString().slice(0, 19).replace('T', ' ')
+    mockFetch(() => resp(true, [row({ created_at: zoneless })]))
+    setup()
+    expect(await screen.findByText('5m ago')).toBeInTheDocument()
+  })
+
+  it.each([undefined, '', 'not a date'])('shows no age, and never "NaN", for a created_at of %j', async garbage => {
+    mockFetch(() => resp(true, [row({ created_at: garbage })]))
+    setup()
+    const tile = await screen.findByRole('button', { name: /Weekly Groceries/ })
+    expect(tile.textContent).not.toMatch(/NaN/)
+    expect(tile).toHaveTextContent('12 items')
+  })
+})
+
+describe('SavedListsScreen Load', () => {
+  function pendingLoad() {
+    let finish: (r: Response) => void = () => {}
+    const f = mockFetch(url => {
+      if (url === '/api/saved-lists') return resp(true, [row()])
+      return new Promise<Response>(resolve => { finish = resolve }) as unknown as Response
+    })
+    return { f, finish: (r: Response) => finish(r) }
+  }
+
+  async function openConfirm() {
+    fireEvent.click(await screen.findByRole('button', { name: /Weekly Groceries/ }))
+    return screen.getByRole('button', { name: 'Load' })
+  }
+
+  it('closes the confirm at once, while the load is still pending', async () => {
+    pendingLoad()
+    setup()
+    fireEvent.click(await openConfirm())
+    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+  })
+
+  it('a second tap on Load sends no second request', async () => {
+    const { f, finish } = pendingLoad()
+    const p = setup()
+    const load = await openConfirm()
+    fireEvent.click(load)
+    fireEvent.click(load)
+    expect(loadCalls(f)).toHaveLength(1)
+    finish(resp(true, {}))
+    await waitFor(() => expect(p.onNavigateHome).toHaveBeenCalledTimes(1))
+    expect(loadCalls(f)).toHaveLength(1)
+  })
+
+  it('two taps in the same tick send exactly one request', async () => {
+    const { f, finish } = pendingLoad()
+    const p = setup()
+    const load = await openConfirm()
+    // One act(): React has not re-rendered between the clicks, so the confirm is still on
+    // screen for the second one. Only a ref can stop it.
+    act(() => { load.click(); load.click() })
+    expect(loadCalls(f)).toHaveLength(1)
+    finish(resp(true, {}))
+    await waitFor(() => expect(p.onNavigateHome).toHaveBeenCalledTimes(1))
+    expect(p.onShowToast).toHaveBeenCalledTimes(1)
+  })
+
+  it('a failed load toasts the error, stays put, and the next tap can try again', async () => {
+    const f = mockFetch(url => (url === '/api/saved-lists' ? resp(true, [row()]) : resp(false, { error: 'List is empty' })))
+    const p = setup()
+    fireEvent.click(await openConfirm())
+    await waitFor(() => expect(p.onShowToast).toHaveBeenCalledWith('List is empty', 'error'))
+    expect(p.onNavigateHome).not.toHaveBeenCalled()
+    expect(loadCalls(f)).toHaveLength(1)
+
+    fireEvent.click(await openConfirm())
+    await waitFor(() => expect(loadCalls(f)).toHaveLength(2))
+    await waitFor(() => expect(p.onShowToast).toHaveBeenCalledTimes(2))
+  })
+
+  it('a connection error releases the guard too', async () => {
+    const f = vi.fn((url: string) => (url === '/api/saved-lists'
+      ? Promise.resolve(resp(true, [row()])) : Promise.reject(new Error('offline'))))
+    vi.stubGlobal('fetch', f)
+    const p = setup()
+    fireEvent.click(await openConfirm())
+    await waitFor(() => expect(p.onShowToast).toHaveBeenCalledWith('Connection error', 'error'))
+    fireEvent.click(await openConfirm())
+    await waitFor(() => expect(loadCalls(f)).toHaveLength(2))
+  })
+
+  it('a good load still toasts and goes home once', async () => {
+    const f = mockFetch(url => (url === '/api/saved-lists' ? resp(true, [row()]) : resp(true, {})))
+    const p = setup()
+    fireEvent.click(await openConfirm())
+    await waitFor(() => expect(p.onNavigateHome).toHaveBeenCalledTimes(1))
+    expect(p.onShowToast).toHaveBeenCalledWith('Loaded Weekly Groceries!')
+    expect(loadCalls(f)).toHaveLength(1)
+    expect(f).toHaveBeenCalledWith('/api/saved-lists/1/load', { method: 'POST' })
+  })
+})
