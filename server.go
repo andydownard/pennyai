@@ -211,8 +211,11 @@ func bootProblems(cfg Config, getenv func(string) string) (fatal []string, warni
 		warnings = append(warnings, "CLERK_ENABLED is not 1 and TEST_MODE is off: nobody can sign in. Set CLERK_ENABLED=1 with CLERK_JWT_ISSUER and CLERK_AUTHORIZED_PARTIES.")
 	}
 
-	if cfg.WebhookBaseURL != "" && cfg.EmailWebhookSecret == "" && !cfg.TestMode {
-		warnings = append(warnings, "WEBHOOK_BASE_URL is set but EMAIL_WEBHOOK_SECRET is empty: every inbound email webhook is rejected. Set EMAIL_WEBHOOK_SECRET and add ?secret=... to the SendGrid Inbound Parse URL.")
+	if cfg.EmailWebhookSecret == "" && !cfg.TestMode {
+		warnings = append(warnings, "EMAIL_WEBHOOK_SECRET is empty: inbound email is rejected until it is set. Set EMAIL_WEBHOOK_SECRET and add ?secret=... to the SendGrid Inbound Parse URL.")
+	}
+	if cfg.StripeSecretKey != "" && cfg.StripeWebhookSecret == "" {
+		warnings = append(warnings, "STRIPE_SECRET_KEY is set but STRIPE_WEBHOOK_SECRET is empty: deposits will be charged but never credited. Set STRIPE_WEBHOOK_SECRET.")
 	}
 	return fatal, warnings
 }

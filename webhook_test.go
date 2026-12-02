@@ -123,8 +123,11 @@ func TestEmailWebhook_EmptyBody(t *testing.T) {
 	form := url.Values{}
 	form.Set("from", "alice@example.com")
 	form.Set("text", "")
+	for k, v := range authedSenderFields("alice@example.com") {
+		form.Set(k, v)
+	}
 
-	req := httptest.NewRequest("POST", "/api/email", strings.NewReader(form.Encode()))
+	req := httptest.NewRequest("POST", emailWebhookPath, strings.NewReader(form.Encode()))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	rr := httptest.NewRecorder()
 	server.handleEmailWebhook(rr, req)
@@ -162,7 +165,7 @@ func TestEmailWebhook_MultipleImages(t *testing.T) {
 		"image2.png": []byte("fake-png-2"),
 	})
 
-	req := httptest.NewRequest("POST", "/api/email", body)
+	req := httptest.NewRequest("POST", emailWebhookPath, body)
 	req.Header.Set("Content-Type", writer.FormDataContentType())
 	rr := httptest.NewRecorder()
 	server.handleEmailWebhook(rr, req)
@@ -201,7 +204,7 @@ func TestEmailWebhook_ImageOnly(t *testing.T) {
 		"photo.jpg": []byte("fake-jpeg"),
 	})
 
-	req := httptest.NewRequest("POST", "/api/email", body)
+	req := httptest.NewRequest("POST", emailWebhookPath, body)
 	req.Header.Set("Content-Type", writer.FormDataContentType())
 	rr := httptest.NewRecorder()
 	server.handleEmailWebhook(rr, req)
@@ -242,6 +245,9 @@ func TestEmailWebhook_NonImageAttachment(t *testing.T) {
 	w := multipart.NewWriter(body)
 	w.WriteField("from", "pdf@example.com")
 	w.WriteField("text", "check this list")
+	for k, v := range authedSenderFields("pdf@example.com") {
+		w.WriteField(k, v)
+	}
 	h := make(textproto.MIMEHeader)
 	h.Set("Content-Disposition", `form-data; name="attachment"; filename="list.pdf"`)
 	h.Set("Content-Type", "application/pdf")
@@ -249,7 +255,7 @@ func TestEmailWebhook_NonImageAttachment(t *testing.T) {
 	part.Write([]byte("fake-pdf-data"))
 	w.Close()
 
-	req := httptest.NewRequest("POST", "/api/email", body)
+	req := httptest.NewRequest("POST", emailWebhookPath, body)
 	req.Header.Set("Content-Type", w.FormDataContentType())
 	rr := httptest.NewRecorder()
 	server.handleEmailWebhook(rr, req)
@@ -321,7 +327,7 @@ func TestEmailWebhook_FormParseError(t *testing.T) {
 
 	// Create a request where both multipart and regular form parsing fail
 	// Use a multipart content type with an impossible body that also fails regular parse
-	req := httptest.NewRequest("POST", "/api/email", strings.NewReader("invalid%body"))
+	req := httptest.NewRequest("POST", emailWebhookPath, strings.NewReader("invalid%body"))
 	req.Header.Set("Content-Type", "multipart/form-data; boundary=xyz")
 	req.Body = http.NoBody // Causes both ParseMultipartForm and ParseForm to fail
 	rr := httptest.NewRecorder()
@@ -404,7 +410,7 @@ func TestEmailWebhook_EmptyFrom(t *testing.T) {
 	server := newTestServer(t)
 
 	body := "from=&text=hello"
-	req := httptest.NewRequest("POST", "/api/email", strings.NewReader(body))
+	req := httptest.NewRequest("POST", emailWebhookPath, strings.NewReader(body))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	rr := httptest.NewRecorder()
 	server.handleEmailWebhook(rr, req)
@@ -444,8 +450,8 @@ func TestEmailWebhook_KnownUserAddsItems(t *testing.T) {
 		}, nil
 	}
 
-	body := "from=test@example.com&text=milk"
-	req := httptest.NewRequest("POST", "/api/email", strings.NewReader(body))
+	body := "from=test@example.com&text=milk&" + authedSenderForm("test@example.com")
+	req := httptest.NewRequest("POST", emailWebhookPath, strings.NewReader(body))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	rr := httptest.NewRecorder()
 	server.handleEmailWebhook(rr, req)
@@ -466,8 +472,8 @@ func TestEmailWebhook_KnownUserEmptyText(t *testing.T) {
 	_, userID := loginUser(t, server, "5551234567")
 	server.db.Exec("UPDATE users SET email = 'test@example.com' WHERE id = ?", userID)
 
-	body := "from=test@example.com&text="
-	req := httptest.NewRequest("POST", "/api/email", strings.NewReader(body))
+	body := "from=test@example.com&text=&" + authedSenderForm("test@example.com")
+	req := httptest.NewRequest("POST", emailWebhookPath, strings.NewReader(body))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	rr := httptest.NewRecorder()
 	server.handleEmailWebhook(rr, req)
@@ -502,9 +508,11 @@ func TestExtractEmail_TrimsWhitespace(t *testing.T) {
 }
 
 func TestExtractEmail_AngleBracketWithSpaces(t *testing.T) {
+	// net/mail rejects whitespace inside the angle brackets, so this
+	// malformed form names nobody.
 	got := extractEmail("My Name < spaced@example.com >")
-	if got != "spaced@example.com" {
-		t.Errorf("extractEmail spaced angle: got %q, want %q", got, "spaced@example.com")
+	if got != "" {
+		t.Errorf("extractEmail spaced angle: got %q, want %q", got, "")
 	}
 }
 
@@ -524,8 +532,8 @@ func TestEmailWebhook_ParsesAndAddsItems(t *testing.T) {
 	}
 
 	// Build form-encoded request like SendGrid would send
-	body := strings.NewReader("from=alice@test.com&text=milk and bread&subject=groceries")
-	req := httptest.NewRequest("POST", "/api/email", body)
+	body := strings.NewReader("from=alice@test.com&text=milk and bread&subject=groceries&" + authedSenderForm("alice@test.com"))
+	req := httptest.NewRequest("POST", emailWebhookPath, body)
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	rr := httptest.NewRecorder()
 	server.handleEmailWebhook(rr, req)
@@ -545,7 +553,7 @@ func TestEmailWebhook_ParsesAndAddsItems(t *testing.T) {
 func TestEmailWebhook_UnknownSenderReturns200(t *testing.T) {
 	server := newTestServer(t)
 	body := strings.NewReader("from=unknown@test.com&text=milk")
-	req := httptest.NewRequest("POST", "/api/email", body)
+	req := httptest.NewRequest("POST", emailWebhookPath, body)
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	rr := httptest.NewRecorder()
 	server.handleEmailWebhook(rr, req)
@@ -561,8 +569,8 @@ func TestEmailWebhook_EmptyBodyNoItems(t *testing.T) {
 	_, userID := loginUser(t, server, "+15550002222")
 	server.db.Exec("UPDATE users SET email = 'alice@test.com' WHERE id = ?", userID)
 
-	body := strings.NewReader("from=alice@test.com&text=")
-	req := httptest.NewRequest("POST", "/api/email", body)
+	body := strings.NewReader("from=alice@test.com&text=&" + authedSenderForm("alice@test.com"))
+	req := httptest.NewRequest("POST", emailWebhookPath, body)
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	rr := httptest.NewRecorder()
 	server.handleEmailWebhook(rr, req)
@@ -607,6 +615,7 @@ func TestEmailWebhook_MissingSecretRejected(t *testing.T) {
 func TestEmailWebhook_EmptyConfiguredSecretRejectsEverything(t *testing.T) {
 	server := newTestServer(t)
 	server.config.WebhookBaseURL = "https://example.com"
+	server.config.EmailWebhookSecret = ""
 	req := httptest.NewRequest("POST", "/api/email?secret=", strings.NewReader("from=alice@test.com&text=milk"))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	rr := httptest.NewRecorder()
