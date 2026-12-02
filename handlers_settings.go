@@ -445,9 +445,15 @@ func (s *Server) handleAvatar(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// handleAvatarGet serves GET /api/avatar/{id} — public (no auth), serves stored photo.
+// handleAvatarGet serves GET /api/avatar/{id}: the stored photo of the caller
+// or of a member of the caller's household. Anyone else gets the same 404 as a
+// missing photo, so a user id reveals nothing.
 // User IDs are TEXT UUIDs (post-PG-migration), not integers.
 func (s *Server) handleAvatarGet(w http.ResponseWriter, r *http.Request) {
+	session, ok := s.requireSession(w, r)
+	if !ok {
+		return
+	}
 	parts := strings.Split(strings.TrimSuffix(r.URL.Path, "/"), "/")
 	if len(parts) < 4 {
 		writeBadRequest(w, "User ID required")
@@ -456,6 +462,11 @@ func (s *Server) handleAvatarGet(w http.ResponseWriter, r *http.Request) {
 	userID := parts[len(parts)-1]
 	if userID == "" {
 		writeBadRequest(w, "Invalid user ID")
+		return
+	}
+
+	if !s.canSeeAvatar(session.UserID, userID) {
+		writeNotFound(w, "No profile photo")
 		return
 	}
 
@@ -468,9 +479,28 @@ func (s *Server) handleAvatarGet(w http.ResponseWriter, r *http.Request) {
 	}
 
 	w.Header().Set("Content-Type", contentType)
-	w.Header().Set("Cache-Control", "public, max-age=86400")
+	w.Header().Set("Cache-Control", "private, max-age=86400")
 	w.Header().Set("Content-Length", strconv.Itoa(len(photoData)))
 	w.Write(photoData)
+}
+
+// canSeeAvatar reports whether viewerID may see ownerID's photo: their own, or
+// a member of their household. On a lookup error getHouseholdUserIDs answers
+// the viewer alone, so this fails closed.
+func (s *Server) canSeeAvatar(viewerID, ownerID string) bool {
+	if viewerID == ownerID {
+		return true
+	}
+	ids, err := getHouseholdUserIDs(s.db, viewerID)
+	if err != nil {
+		return false
+	}
+	for _, id := range ids {
+		if id == ownerID {
+			return true
+		}
+	}
+	return false
 }
 
 // handleAvatarUpload handles POST /api/avatar — upload a base64-encoded photo.
