@@ -168,51 +168,13 @@ func (s *Server) checkDealsForItems(userID string, addedItems []ListItem) *Pendi
 			}
 
 			// SAFETY: Allergen hard-filter — never suggest products containing user's allergens
-			if len(userAllergens) > 0 {
-				dealText := strings.ToLower(deal.AllergenNotes + " " + deal.OfferProduct + " " + deal.OfferBrand)
-				allergenMatch := false
-				for _, allergen := range userAllergens {
-					if strings.Contains(dealText, strings.ToLower(allergen)) {
-						allergenMatch = true
-						break
-					}
-				}
-				if allergenMatch {
-					continue
-				}
+			if dealBlockedByAllergens(userAllergens, deal.AllergenNotes, deal.OfferProduct, deal.OfferBrand) {
+				continue
 			}
 
-			// Fully free fraud gates
-			if deal.DealType == "fully_free" {
-				// 72h cooling period: accounts < 72h old cannot accept fully_free deals
-				var createdAt string
-				s.db.QueryRow("SELECT created_at FROM users WHERE id = ?", userID).Scan(&createdAt)
-				if t, err := parseDBTime(createdAt); err == nil {
-					if time.Since(t) < 72*time.Hour {
-						continue
-					}
-				}
-				// Verified identity required
-				if deal.RequireVerifiedIdentity == 1 {
-					// A verified identity is a Rally (Clerk) sign-in.
-					var clerkID string
-					s.db.QueryRow("SELECT COALESCE(clerk_user_id,'') FROM users WHERE id = ?", userID).Scan(&clerkID)
-					if clerkID == "" {
-						continue
-					}
-				}
-				// Household-level dedup: max 1 fully_free redemption per deal per household
-				hhID := getUserHouseholdID(s.db, userID)
-				if hhID > 0 {
-					var hhAccepts int
-					s.db.QueryRow(`SELECT COUNT(*) FROM swap_events se
-						JOIN users u ON u.id = se.user_id
-						WHERE se.deal_id = ? AND se.action = 'accepted' AND u.household_id = ?`,
-						deal.ID, hhID).Scan(&hhAccepts)
-					if hhAccepts > 0 {
-						continue
-					}
-				}
+			// Fully free fraud gates (re-checked at accept by handleSwapAction)
+			if deal.DealType == "fully_free" && fullyFreeBlocked(s.db, userID, deal.ID, deal.RequireVerifiedIdentity) {
+				continue
 			}
 
 			// Manual slider 34-66: only show if discount > $1
@@ -386,6 +348,58 @@ func (s *Server) checkDealsForItems(userID string, addedItems []ListItem) *Pendi
 }
 
 // parseUnitPriceCents extracts cents from a unit price string like "$0.10/oz" → 10.
+// dealBlockedByAllergens is the allergen hard filter: true when the deal must
+// not be offered or accepted because its text names a household allergen.
+// Both the offer path (checkDealsForItems) and the accept path call it.
+func dealBlockedByAllergens(allergens []string, allergenNotes, offerProduct, offerBrand string) bool {
+	if len(allergens) == 0 {
+		return false
+	}
+	dealText := strings.ToLower(allergenNotes + " " + offerProduct + " " + offerBrand)
+	for _, allergen := range allergens {
+		if strings.Contains(dealText, strings.ToLower(allergen)) {
+			return true
+		}
+	}
+	return false
+}
+
+// fullyFreeBlocked applies the fully_free fraud gates: a 72h account age, a
+// verified (Clerk) identity when the deal requires one, and one accepted
+// redemption per deal per household. It fails closed: any read error,
+// including a missing user or a created_at that does not parse, blocks.
+// At accept time q is the transaction, after the household advisory lock.
+func fullyFreeBlocked(q dbExecer, userID string, dealID, requireVerifiedIdentity int) bool {
+	var createdAt, clerkID string
+	var hhID int64
+	if err := q.QueryRow(
+		"SELECT created_at, COALESCE(clerk_user_id,''), COALESCE(household_id, 0) FROM users WHERE id = ?",
+		userID,
+	).Scan(&createdAt, &clerkID, &hhID); err != nil {
+		return true
+	}
+	// 72h cooling period: accounts < 72h old cannot accept fully_free deals.
+	t, err := parseDBTime(createdAt)
+	if err != nil || time.Since(t) < 72*time.Hour {
+		return true
+	}
+	// A verified identity is a Rally (Clerk) sign-in.
+	if requireVerifiedIdentity == 1 && clerkID == "" {
+		return true
+	}
+	// Household-level dedup: max 1 fully_free redemption per deal per household.
+	if hhID > 0 {
+		var hhAccepts int
+		if err := q.QueryRow(`SELECT COUNT(*) FROM swap_events se
+			JOIN users u ON u.id = se.user_id
+			WHERE se.deal_id = ? AND se.action = 'accepted' AND u.household_id = ?`,
+			dealID, hhID).Scan(&hhAccepts); err != nil || hhAccepts > 0 {
+			return true
+		}
+	}
+	return false
+}
+
 func parseUnitPriceCents(s string) int {
 	s = strings.TrimSpace(s)
 	s = strings.TrimPrefix(s, "$")

@@ -36,7 +36,7 @@ func TestFullyFree_AcceptNoBudgetDebit(t *testing.T) {
 	server := newTestServer(t)
 
 	// Create user with phone (verified identity) and old enough account (>72h)
-	server.db.Exec("INSERT INTO users (id, phone, created_at) VALUES ('user-1', '5551234567', datetime('now', '-4 days'))")
+	server.db.Exec("INSERT INTO users (id, phone, clerk_user_id, created_at) VALUES ('user-1', '5551234567', 'clerk-user-1', datetime('now', '-4 days'))")
 	token, _ := server.sessions.CreateSession("user-1", "5551234567", "phone")
 	cookies := []*http.Cookie{{Name: "session", Value: token}}
 
@@ -88,7 +88,7 @@ func TestFullyFree_AcceptNoBudgetDebit(t *testing.T) {
 func TestFullyFree_ReceiptVerify_BudgetDebit(t *testing.T) {
 	server := newTestServer(t)
 
-	server.db.Exec("INSERT INTO users (id, phone, created_at) VALUES ('user-1', '5551234567', datetime('now', '-4 days'))")
+	server.db.Exec("INSERT INTO users (id, phone, clerk_user_id, created_at) VALUES ('user-1', '5551234567', 'clerk-user-1', datetime('now', '-4 days'))")
 	token, _ := server.sessions.CreateSession("user-1", "5551234567", "phone")
 	cookies := []*http.Cookie{{Name: "session", Value: token}}
 
@@ -145,7 +145,7 @@ func TestFullyFree_ReceiptVerify_BudgetDebit(t *testing.T) {
 // returns the deal id, the pending_purchase rebate id, and the user's cookies.
 func acceptedFullyFreeRebate(t *testing.T, server *Server, maxRebateCents, budgetCents int) (int, int, []*http.Cookie) {
 	t.Helper()
-	server.db.Exec("INSERT INTO users (id, phone, created_at) VALUES ('user-1', '5551234567', datetime('now', '-4 days'))")
+	server.db.Exec("INSERT INTO users (id, phone, clerk_user_id, created_at) VALUES ('user-1', '5551234567', 'clerk-user-1', datetime('now', '-4 days'))")
 	token, _ := server.sessions.CreateSession("user-1", "5551234567", "phone")
 	cookies := []*http.Cookie{{Name: "session", Value: token}}
 
@@ -270,7 +270,7 @@ func TestFullyFree_ReceiptVerifyRejectionDoesNotBurnRateLimit(t *testing.T) {
 func TestFullyFree_DynamicRebate_ReceiptPriceLessThanMax(t *testing.T) {
 	server := newTestServer(t)
 
-	server.db.Exec("INSERT INTO users (id, phone, created_at) VALUES ('user-1', '5551234567', datetime('now', '-4 days'))")
+	server.db.Exec("INSERT INTO users (id, phone, clerk_user_id, created_at) VALUES ('user-1', '5551234567', 'clerk-user-1', datetime('now', '-4 days'))")
 	token, _ := server.sessions.CreateSession("user-1", "5551234567", "phone")
 	cookies := []*http.Cookie{{Name: "session", Value: token}}
 
@@ -311,7 +311,7 @@ func TestFullyFree_DynamicRebate_ReceiptPriceLessThanMax(t *testing.T) {
 func TestFullyFree_DynamicRebate_ReceiptPriceHigherThanMax(t *testing.T) {
 	server := newTestServer(t)
 
-	server.db.Exec("INSERT INTO users (id, phone, created_at) VALUES ('user-1', '5551234567', datetime('now', '-4 days'))")
+	server.db.Exec("INSERT INTO users (id, phone, clerk_user_id, created_at) VALUES ('user-1', '5551234567', 'clerk-user-1', datetime('now', '-4 days'))")
 	token, _ := server.sessions.CreateSession("user-1", "5551234567", "phone")
 	cookies := []*http.Cookie{{Name: "session", Value: token}}
 
@@ -409,8 +409,8 @@ func TestFullyFree_FraudGate_HouseholdDedup(t *testing.T) {
 
 	// Create household with two users
 	server.db.Exec("INSERT INTO households (id) VALUES (1)")
-	server.db.Exec("INSERT INTO users (id, phone, household_id, created_at) VALUES ('user-1', '5551234567', 1, datetime('now', '-4 days'))")
-	server.db.Exec("INSERT INTO users (id, phone, household_id, created_at) VALUES ('user-2', '5559876543', 1, datetime('now', '-4 days'))")
+	server.db.Exec("INSERT INTO users (id, phone, clerk_user_id, household_id, created_at) VALUES ('user-1', '5551234567', 'clerk-user-1', 1, datetime('now', '-4 days'))")
+	server.db.Exec("INSERT INTO users (id, phone, clerk_user_id, household_id, created_at) VALUES ('user-2', '5559876543', 'clerk-user-2', 1, datetime('now', '-4 days'))")
 
 	token1, _ := server.sessions.CreateSession("user-1", "5551234567", "phone")
 	token2, _ := server.sessions.CreateSession("user-2", "5559876543", "phone")
@@ -452,8 +452,8 @@ func TestFullyFree_FraudGate_HouseholdDedup(t *testing.T) {
 func TestFullyFree_VerifyWrongUser(t *testing.T) {
 	server := newTestServer(t)
 
-	server.db.Exec("INSERT INTO users (id, phone, created_at) VALUES ('user-1', '5551234567', datetime('now', '-4 days'))")
-	server.db.Exec("INSERT INTO users (id, phone, created_at) VALUES ('user-2', '5559876543', datetime('now', '-4 days'))")
+	server.db.Exec("INSERT INTO users (id, phone, clerk_user_id, created_at) VALUES ('user-1', '5551234567', 'clerk-user-1', datetime('now', '-4 days'))")
+	server.db.Exec("INSERT INTO users (id, phone, clerk_user_id, created_at) VALUES ('user-2', '5559876543', 'clerk-user-2', datetime('now', '-4 days'))")
 	token1, _ := server.sessions.CreateSession("user-1", "5551234567", "phone")
 	token2, _ := server.sessions.CreateSession("user-2", "5559876543", "phone")
 	cookies1 := []*http.Cookie{{Name: "session", Value: token1}}
@@ -482,7 +482,7 @@ func TestFullyFree_VerifyWrongUser(t *testing.T) {
 func TestFullyFree_VerifyAlreadyVerified(t *testing.T) {
 	server := newTestServer(t)
 
-	server.db.Exec("INSERT INTO users (id, phone, created_at) VALUES ('user-1', '5551234567', datetime('now', '-4 days'))")
+	server.db.Exec("INSERT INTO users (id, phone, clerk_user_id, created_at) VALUES ('user-1', '5551234567', 'clerk-user-1', datetime('now', '-4 days'))")
 	token, _ := server.sessions.CreateSession("user-1", "5551234567", "phone")
 	cookies := []*http.Cookie{{Name: "session", Value: token}}
 
@@ -517,8 +517,8 @@ func TestFullyFree_VerifyAlreadyVerified(t *testing.T) {
 func TestFullyFree_BudgetExhaustedOnVerify(t *testing.T) {
 	server := newTestServer(t)
 
-	server.db.Exec("INSERT INTO users (id, phone, created_at) VALUES ('user-1', '5551234567', datetime('now', '-4 days'))")
-	server.db.Exec("INSERT INTO users (id, phone, created_at) VALUES ('user-2', '5559876543', datetime('now', '-4 days'))")
+	server.db.Exec("INSERT INTO users (id, phone, clerk_user_id, created_at) VALUES ('user-1', '5551234567', 'clerk-user-1', datetime('now', '-4 days'))")
+	server.db.Exec("INSERT INTO users (id, phone, clerk_user_id, created_at) VALUES ('user-2', '5559876543', 'clerk-user-2', datetime('now', '-4 days'))")
 	token1, _ := server.sessions.CreateSession("user-1", "5551234567", "phone")
 	token2, _ := server.sessions.CreateSession("user-2", "5559876543", "phone")
 	cookies1 := []*http.Cookie{{Name: "session", Value: token1}}
@@ -570,7 +570,7 @@ func TestFullyFree_BudgetExhaustedOnVerify(t *testing.T) {
 func TestFullyFree_PendingRebatesEndpoint(t *testing.T) {
 	server := newTestServer(t)
 
-	server.db.Exec("INSERT INTO users (id, phone, created_at) VALUES ('user-1', '5551234567', datetime('now', '-4 days'))")
+	server.db.Exec("INSERT INTO users (id, phone, clerk_user_id, created_at) VALUES ('user-1', '5551234567', 'clerk-user-1', datetime('now', '-4 days'))")
 	token, _ := server.sessions.CreateSession("user-1", "5551234567", "phone")
 	cookies := []*http.Cookie{{Name: "session", Value: token}}
 
@@ -605,7 +605,7 @@ func TestFullyFree_PendingRebatesEndpoint(t *testing.T) {
 func TestFullyFree_EarningsShowNewStatuses(t *testing.T) {
 	server := newTestServer(t)
 
-	server.db.Exec("INSERT INTO users (id, phone, created_at) VALUES ('user-1', '5551234567', datetime('now', '-4 days'))")
+	server.db.Exec("INSERT INTO users (id, phone, clerk_user_id, created_at) VALUES ('user-1', '5551234567', 'clerk-user-1', datetime('now', '-4 days'))")
 	token, _ := server.sessions.CreateSession("user-1", "5551234567", "phone")
 	cookies := []*http.Cookie{{Name: "session", Value: token}}
 
@@ -739,7 +739,7 @@ func TestFullyFree_BrandPortalValidation(t *testing.T) {
 func TestFullyFree_VerifyMissingRebateID(t *testing.T) {
 	server := newTestServer(t)
 
-	server.db.Exec("INSERT INTO users (id, phone, created_at) VALUES ('user-1', '5551234567', datetime('now', '-4 days'))")
+	server.db.Exec("INSERT INTO users (id, phone, clerk_user_id, created_at) VALUES ('user-1', '5551234567', 'clerk-user-1', datetime('now', '-4 days'))")
 	token, _ := server.sessions.CreateSession("user-1", "5551234567", "phone")
 	cookies := []*http.Cookie{{Name: "session", Value: token}}
 
@@ -753,7 +753,7 @@ func TestFullyFree_VerifyMissingRebateID(t *testing.T) {
 func TestFullyFree_VerifyNonexistentRebate(t *testing.T) {
 	server := newTestServer(t)
 
-	server.db.Exec("INSERT INTO users (id, phone, created_at) VALUES ('user-1', '5551234567', datetime('now', '-4 days'))")
+	server.db.Exec("INSERT INTO users (id, phone, clerk_user_id, created_at) VALUES ('user-1', '5551234567', 'clerk-user-1', datetime('now', '-4 days'))")
 	token, _ := server.sessions.CreateSession("user-1", "5551234567", "phone")
 	cookies := []*http.Cookie{{Name: "session", Value: token}}
 
