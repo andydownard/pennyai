@@ -221,18 +221,29 @@ func (s *Server) handleJoin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := tx.Commit(); err != nil {
+	// Award points to the inviter, once per joiner for life, in this
+	// transaction: a failure here rolls back the join.
+	credited := false
+	if createdBy != "" {
+		credited, err = claimReferralCreditTx(tx, createdBy, session.UserID)
+		if err != nil {
+			dbError(w, err, "We couldn't join you to this household. Please try again.")
+			return
+		}
+	}
+	// M2d: Track referral source
+	if _, err := tx.Exec("UPDATE users SET referral_source = 'invite' WHERE id = ? AND referral_source = ''", session.UserID); err != nil {
 		dbError(w, err, "We couldn't join you to this household. Please try again.")
 		return
 	}
 
-	// Award points to inviter for household invite
-	if createdBy != "" {
-		s.db.Exec("UPDATE users SET referral_points = COALESCE(referral_points, 0) + ? WHERE id = ?", referralPointsPerInvite, createdBy)
+	if err := tx.Commit(); err != nil {
+		dbError(w, err, "We couldn't join you to this household. Please try again.")
+		return
+	}
+	if credited {
 		log.Printf("[invite] awarded %d points to user %s for household invite", referralPointsPerInvite, createdBy)
 	}
-	// M2d: Track referral source
-	s.db.Exec("UPDATE users SET referral_source = 'invite' WHERE id = ? AND referral_source = ''", session.UserID)
 
 	// M2b: Penny acknowledges new household member
 	var joinerName string
