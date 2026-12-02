@@ -421,3 +421,42 @@ func TestParse_AsyncHeader_HasSSEClientMatchesTheUserOnly(t *testing.T) {
 		t.Error("every stream closed, hasSSEClient = true")
 	}
 }
+
+// Rate limit: the per-user parse limit (30 an hour) runs before X-Async is read,
+// so the header cannot dodge it and the synchronous fallback is not unmetered.
+// A user who has used the hour is refused with a stream (would be 202) and
+// without one (would be 201), and nothing runs. Passes before and after the fix.
+func TestParse_AsyncHeader_RateLimitStillApplies(t *testing.T) {
+	server := newTestServer(t)
+	cookie, userID := loginUser(t, server, "5557001010")
+	stream := addSSEClient(server, getUserHouseholdID(server.db, userID), userID)
+	createListItem(t, server.db, userID, "Bread", "Bakery")
+	calls := asyncGuardCommands(server)
+
+	val, _ := server.parseLimiter.LoadOrStore(userID, &rateBucket{})
+	bucket := val.(*rateBucket)
+	bucket.mu.Lock()
+	for i := 0; i < 30; i++ {
+		bucket.times = append(bucket.times, time.Now().Add(-time.Duration(i)*time.Second))
+	}
+	bucket.mu.Unlock()
+
+	for _, withStream := range []bool{true, false} {
+		if !withStream {
+			server.sseClients.Delete(stream)
+		}
+		rr := asyncGuardPost(server, cookie, "remove Bread", "1")
+		if rr.Code != http.StatusTooManyRequests {
+			t.Fatalf("stream open = %v: status = %d, want 429 (body %s)", withStream, rr.Code, rr.Body.String())
+		}
+	}
+	if got := atomic.LoadInt32(calls); got != 0 {
+		t.Errorf("parseCommand ran %d times for rate-limited requests, want 0", got)
+	}
+	if n := asyncGuardItemCount(t, server, userID, "Bread"); n != 1 {
+		t.Errorf("Bread rows = %d, want 1 (untouched)", n)
+	}
+	if got := drain(stream); len(got) != 0 {
+		t.Errorf("rate-limited requests pushed frames: %q", got)
+	}
+}
