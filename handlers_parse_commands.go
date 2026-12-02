@@ -110,7 +110,9 @@ func (s *Server) handleTextCommand(w http.ResponseWriter, r *http.Request, sessi
 	// --- FULL PATH: commands, searches, updates, etc. ---
 	// If the client requests async processing (has SSE connection), return 202
 	// immediately and process in the background. Otherwise process synchronously.
-	wantAsync := r.Header.Get("X-Async") == "1"
+	// The 202 is honoured only while this user has a live stream: the result is
+	// pushed to that stream alone, so without one the answer must be in the response.
+	wantAsync := r.Header.Get("X-Async") == "1" && s.hasSSEClient(session.UserID)
 	if wantAsync {
 		writeJSON(w, http.StatusAccepted, ParseResponse{
 			Action:  "processing",

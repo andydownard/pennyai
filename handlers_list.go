@@ -880,6 +880,22 @@ func (s *Server) broadcastListUpdate(householdID int64, userID string) {
 	})
 }
 
+// hasSSEClient reports whether userID has at least one live stream registered.
+// broadcastCommandResult reaches only those streams, so a command may be
+// answered "202 processing" only while this is true; with no stream the reply
+// would be dropped and the user would never see it.
+func (s *Server) hasSSEClient(userID string) bool {
+	found := false
+	s.sseClients.Range(func(key, _ any) bool {
+		if key.(*sseClient).userID == userID {
+			found = true
+			return false
+		}
+		return true
+	})
+	return found
+}
+
 // broadcastCommandResult sends a command-result SSE event to a specific user.
 // Used for async command processing — the result of a slow Claude parse is pushed
 // to the client after the HTTP response has already been sent.
