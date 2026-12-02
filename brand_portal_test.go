@@ -350,6 +350,7 @@ func TestBrandPortal_DashboardDaysFilter(t *testing.T) {
 
 func TestBrandPortal_Deposit(t *testing.T) {
 	server := newTestServer(t)
+	server.config.TestMode = true // the direct credit is the TEST_MODE-only fallback
 	cookie, _ := brandRegister(t, server, "deposit@brand.com", "password1234", "DepositCo")
 
 	// Deposit $100 (10000 cents)
@@ -388,6 +389,7 @@ func TestBrandPortal_Deposit(t *testing.T) {
 
 func TestBrandPortal_DepositMinimum(t *testing.T) {
 	server := newTestServer(t)
+	server.config.TestMode = true // the direct credit is the TEST_MODE-only fallback
 	cookie, _ := brandRegister(t, server, "mindepo@brand.com", "password1234", "MinDepoCo")
 
 	// Try to deposit $49.99 (4999 cents) - below $50 minimum
@@ -423,6 +425,7 @@ func TestBrandPortal_DepositMinimum(t *testing.T) {
 
 func TestBrandPortal_StripeWebhookIdempotent(t *testing.T) {
 	server := newTestServer(t)
+	server.config.StripeWebhookSecret = "whsec_test"
 	_, brandUserID := brandRegister(t, server, "stripe@brand.com", "password1234", "StripeCo")
 
 	// Build a payment_intent.succeeded webhook payload
@@ -433,17 +436,15 @@ func TestBrandPortal_StripeWebhookIdempotent(t *testing.T) {
 				"id": "pi_test_idempotent_123",
 				"amount": 25000,
 				"metadata": {
-					"brand_user_id": "%d"
+					"brand_user_id": "%d",
+					"source": "pennyai"
 				}
 			}
 		}
 	}`, brandUserID)
 
 	// First webhook delivery
-	req1 := httptest.NewRequest("POST", "/brand/stripe-webhook", strings.NewReader(payload))
-	req1.Header.Set("Content-Type", "application/json")
-	rr1 := httptest.NewRecorder()
-	server.handleStripeWebhook(rr1, req1)
+	rr1 := postSignedStripeWebhook(server, "whsec_test", payload)
 	if rr1.Code != http.StatusOK {
 		t.Fatalf("First webhook: expected 200, got %d", rr1.Code)
 	}
@@ -456,10 +457,7 @@ func TestBrandPortal_StripeWebhookIdempotent(t *testing.T) {
 	}
 
 	// Second webhook delivery (duplicate/retry) with same payment_intent ID
-	req2 := httptest.NewRequest("POST", "/brand/stripe-webhook", strings.NewReader(payload))
-	req2.Header.Set("Content-Type", "application/json")
-	rr2 := httptest.NewRecorder()
-	server.handleStripeWebhook(rr2, req2)
+	rr2 := postSignedStripeWebhook(server, "whsec_test", payload)
 	if rr2.Code != http.StatusOK {
 		t.Fatalf("Second webhook: expected 200, got %d", rr2.Code)
 	}
@@ -488,7 +486,8 @@ func stripeWebhookPayload(piID string, amountCents, brandUserID int) string {
 				"id": "%s",
 				"amount": %d,
 				"metadata": {
-					"brand_user_id": "%d"
+					"brand_user_id": "%d",
+					"source": "pennyai"
 				}
 			}
 		}
@@ -502,6 +501,7 @@ func stripeWebhookPayload(piID string, amountCents, brandUserID int) string {
 // money when two deliveries interleave.
 func TestBrandPortal_StripeWebhookConcurrentDelivery(t *testing.T) {
 	server := newTestServer(t)
+	server.config.StripeWebhookSecret = "whsec_test"
 	_, brandUserID := brandRegister(t, server, "race@brand.com", "password1234", "RaceCo")
 
 	payload := stripeWebhookPayload("pi_test_race_1", 25000, brandUserID)
@@ -509,11 +509,7 @@ func TestBrandPortal_StripeWebhookConcurrentDelivery(t *testing.T) {
 	const n = 8
 	codes := make([]int, n)
 	hammer(t, n, func(i int) {
-		req := httptest.NewRequest("POST", "/brand/stripe-webhook", strings.NewReader(payload))
-		req.Header.Set("Content-Type", "application/json")
-		rr := httptest.NewRecorder()
-		server.handleStripeWebhook(rr, req)
-		codes[i] = rr.Code
+		codes[i] = postSignedStripeWebhook(server, "whsec_test", payload).Code
 	})
 
 	for i, c := range codes {
@@ -540,6 +536,7 @@ func TestBrandPortal_StripeWebhookConcurrentDelivery(t *testing.T) {
 // credit nothing and still return 200.
 func TestBrandPortal_StripeWebhookPreSeededLedgerRow(t *testing.T) {
 	server := newTestServer(t)
+	server.config.StripeWebhookSecret = "whsec_test"
 	_, brandUserID := brandRegister(t, server, "seeded@brand.com", "password1234", "SeededCo")
 
 	// A prior delivery already landed the ledger row and credited the balance.
@@ -551,11 +548,7 @@ func TestBrandPortal_StripeWebhookPreSeededLedgerRow(t *testing.T) {
 		t.Fatalf("seeding balance: %v", err)
 	}
 
-	req := httptest.NewRequest("POST", "/brand/stripe-webhook",
-		strings.NewReader(stripeWebhookPayload("pi_test_seeded_1", 25000, brandUserID)))
-	req.Header.Set("Content-Type", "application/json")
-	rr := httptest.NewRecorder()
-	server.handleStripeWebhook(rr, req)
+	rr := postSignedStripeWebhook(server, "whsec_test", stripeWebhookPayload("pi_test_seeded_1", 25000, brandUserID))
 
 	if rr.Code != http.StatusOK {
 		t.Errorf("duplicate delivery: expected 200, got %d", rr.Code)
@@ -577,17 +570,14 @@ func TestBrandPortal_StripeWebhookPreSeededLedgerRow(t *testing.T) {
 // silently swallowed when the brand_balance row is absent.
 func TestBrandPortal_StripeWebhookMissingBalanceRow(t *testing.T) {
 	server := newTestServer(t)
+	server.config.StripeWebhookSecret = "whsec_test"
 	_, brandUserID := brandRegister(t, server, "nobal@brand.com", "password1234", "NoBalCo")
 
 	if _, err := server.db.Exec("DELETE FROM brand_balance WHERE brand_user_id = ?", brandUserID); err != nil {
 		t.Fatalf("removing balance row: %v", err)
 	}
 
-	req := httptest.NewRequest("POST", "/brand/stripe-webhook",
-		strings.NewReader(stripeWebhookPayload("pi_test_nobal_1", 7700, brandUserID)))
-	req.Header.Set("Content-Type", "application/json")
-	rr := httptest.NewRecorder()
-	server.handleStripeWebhook(rr, req)
+	postSignedStripeWebhook(server, "whsec_test", stripeWebhookPayload("pi_test_nobal_1", 7700, brandUserID))
 
 	var balance int
 	err := server.db.QueryRow("SELECT balance_cents FROM brand_balance WHERE brand_user_id = ?", brandUserID).Scan(&balance)
