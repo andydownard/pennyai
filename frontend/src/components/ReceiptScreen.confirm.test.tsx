@@ -16,7 +16,7 @@ vi.mock('./PennyAvatar', () => ({ PennyAvatar: () => null }))
 import { fetchAPI } from '../api'
 import { ReceiptScreen } from './ReceiptScreen'
 
-const SAVE = 'Confirm matches'
+const SAVE = 'Save'
 
 const receipt = (over: Record<string, unknown> = {}) => ({
   id: 7, image_hash: 'h', items_found: 9, items_matched: 6, store_name: 'Kroger',
@@ -272,6 +272,61 @@ describe('receipt review: unsure matches start undecided', () => {
       // One act(): React has not re-rendered between the clicks, so only a ref can stop the second.
       act(() => { button.click(); button.click() })
       expect(confirmCalls()).toHaveLength(1)
+    })
+  })
+
+  // Customer Panel copy (Nadia: Strunk & White; Linda: a failed save is never silent).
+  describe('the words', () => {
+    it('asks "Did I get them right?" about several unsure lines', async () => {
+      await openKroger(twoUnsure())
+      expect(screen.getByText("I found 2 items I'm not sure about. Did I get them right?")).toBeInTheDocument()
+      expect(screen.queryByText(/Can you confirm/)).not.toBeInTheDocument()
+    })
+
+    it('asks "Did I get it right?" about one', async () => {
+      await openKroger([low(1), item(2)])
+      expect(screen.getByText("I found 1 item I'm not sure about. Did I get it right?")).toBeInTheDocument()
+      expect(screen.queryByText(/Can you confirm/)).not.toBeInTheDocument()
+    })
+
+    it('calls the button Save, and it stays true when she has only tapped no', async () => {
+      await openKroger(twoUnsure())
+      expect(screen.queryByRole('button', { name: 'Confirm matches' })).not.toBeInTheDocument()
+      expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled()
+      fireEvent.click(no('Match 1'))
+      expect(screen.getByRole('button', { name: 'Save' })).toBeEnabled()
+    })
+
+    it('says so when a save did not go through, and only then', async () => {
+      await openKroger(twoUnsure(), () => null)
+      expect(screen.queryByText('That did not save. Try again.')).not.toBeInTheDocument()
+      fireEvent.click(yes('Match 1'))
+      fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+      expect(await screen.findByRole('alert')).toHaveTextContent('That did not save. Try again.')
+      expect(screen.getByRole('button', { name: 'Save' })).toBeEnabled()
+    })
+
+    it('takes the failure line away when she tries again, and when she leaves the receipt', async () => {
+      let answer: unknown = null
+      await openKroger(twoUnsure(), () => answer)
+      fireEvent.click(yes('Match 1'))
+      fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+      await screen.findByRole('alert')
+
+      answer = { confirmed: 1 }
+      fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+      await waitFor(() => expect(screen.queryByRole('alert')).not.toBeInTheDocument())
+      // The save went through and the receipt reloaded: nothing is answered, so Save is off again.
+      await waitFor(() => expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled())
+
+      answer = null
+      fireEvent.click(yes('Match 1'))
+      fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+      await screen.findByRole('alert')
+      fireEvent.click(screen.getByRole('button', { name: 'Receipts' }))
+      fireEvent.click(await screen.findByRole('button', { name: /Kroger/ }))
+      await screen.findByText('RAW 1')
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument()
     })
   })
 

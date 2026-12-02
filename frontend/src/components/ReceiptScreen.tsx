@@ -19,6 +19,7 @@ export function ReceiptScreen({ onSnapReceipt, hasAcceptedSwaps = true }: Receip
   // answered is absent: nothing is decided for her.
   const [confirmingItems, setConfirmingItems] = useState<Record<number, boolean>>({})
   const [submitting, setSubmitting] = useState(false)
+  const [saveFailed, setSaveFailed] = useState(false)
   const submittingRef = useRef(false)
   const loadedRef = useRef(false)
 
@@ -50,6 +51,7 @@ export function ReceiptScreen({ onSnapReceipt, hasAcceptedSwaps = true }: Receip
     // Nothing is decided on open, and answers from another receipt never carry over,
     // even if these lines fail to load below.
     setConfirmingItems({})
+    setSaveFailed(false)
     setLineItemsLoading(true)
     const result = await fetchAPI(`/api/receipts/${receipt.id}/items`)
     if (Array.isArray(result)) {
@@ -74,6 +76,7 @@ export function ReceiptScreen({ onSnapReceipt, hasAcceptedSwaps = true }: Receip
     // A ref as well as the disabled button: two clicks in one tick land before React re-renders.
     submittingRef.current = true
     setSubmitting(true)
+    setSaveFailed(false)
     try {
       let saved = false
       try {
@@ -86,8 +89,9 @@ export function ReceiptScreen({ onSnapReceipt, hasAcceptedSwaps = true }: Receip
       } catch {
         saved = false
       }
-      // Reload only after a save; a failed one leaves her answers where they are.
+      // Reload only after a save; a failed one leaves her answers where they are, and says so.
       if (saved) await openReceipt(selectedReceipt)
+      else setSaveFailed(true)
     } finally {
       submittingRef.current = false
       setSubmitting(false)
@@ -110,7 +114,7 @@ export function ReceiptScreen({ onSnapReceipt, hasAcceptedSwaps = true }: Receip
       <div style={{ padding: '0 16px 20px' }}>
         {/* Back button */}
         <button
-          onClick={() => { setSelectedReceipt(null); setLineItems([]); setConfirmingItems({}) }}
+          onClick={() => { setSelectedReceipt(null); setLineItems([]); setConfirmingItems({}); setSaveFailed(false) }}
           style={{
             background: 'none', border: 'none', padding: '12px 0', cursor: 'pointer',
             fontFamily: FONT, fontSize: FONT_SM, color: 'var(--brand)', fontWeight: 500,
@@ -172,7 +176,7 @@ export function ReceiptScreen({ onSnapReceipt, hasAcceptedSwaps = true }: Receip
               Help Penny learn
             </div>
             <div style={{ fontFamily: FONT, fontSize: FONT_XS, color: 'var(--text)', lineHeight: '1.5', marginBottom: '12px' }}>
-              I found {lowConfidenceItems.length} item{lowConfidenceItems.length !== 1 ? 's' : ''} I'm not sure about. Can you confirm?
+              I found {lowConfidenceItems.length} item{lowConfidenceItems.length !== 1 ? 's' : ''} I'm not sure about. {lowConfidenceItems.length === 1 ? 'Did I get it right?' : 'Did I get them right?'}
             </div>
             {lowConfidenceItems.map(item => (
               <div key={item.id} style={{
@@ -234,8 +238,15 @@ export function ReceiptScreen({ onSnapReceipt, hasAcceptedSwaps = true }: Receip
                 opacity: saveDisabled ? 0.6 : 1,
               }}
             >
-              {submitting ? 'Saving...' : 'Confirm matches'}
+              {submitting ? 'Saving...' : 'Save'}
             </button>
+            {saveFailed && (
+              <div role="alert" style={{
+                fontFamily: FONT, fontSize: FONT_XS, color: 'var(--error)', textAlign: 'center', marginTop: '8px',
+              }}>
+                That did not save. Try again.
+              </div>
+            )}
           </div>
         )}
 
