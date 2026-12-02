@@ -25,6 +25,7 @@ import { useSettingsState } from './hooks/useSettingsState'
 import { useSwapState, type SkippedItem } from './hooks/useSwapState'
 import { useListState } from './hooks/useListState'
 import { useChatState } from './hooks/useChatState'
+import { useListStream } from './hooks/useListStream'
 
 import { PennyAvatar } from './components/PennyAvatar'
 import { ActionSheet } from './components/ActionSheet'
@@ -1180,62 +1181,17 @@ function AppInner() {
     return () => document.removeEventListener('visibilitychange', onVisible)
   }, [screen])
 
-  // SSE — Real-time list synchronization via Server-Sent Events.
-  // Connects when on the home screen, falls back to polling on failure.
-  const sseRef = useRef<EventSource | null>(null)
-  const sseDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null)
-  useEffect(() => {
-    if (screen !== 'home') {
-      // Close SSE when navigating away from home
-      if (sseRef.current) {
-        sseRef.current.close()
-        sseRef.current = null
-      }
-      return
-    }
-
-    // Try to connect to SSE stream
-    let es: EventSource
-    try {
-      es = new EventSource('/api/list/stream')
-    } catch {
-      return // SSE not supported — polling fallback handles it
-    }
-    sseRef.current = es
-
-    es.addEventListener('list-update', () => {
-      // Debounce: rapid mutations shouldn't cause excessive re-fetches
-      if (sseDebounceRef.current) clearTimeout(sseDebounceRef.current)
-      sseDebounceRef.current = setTimeout(() => {
-        reloadList().catch(() => {})
-      }, 500)
-    })
-
-    // Async command results — pushed by the server after slow-path parsing completes
-    es.addEventListener('command-result', (event: MessageEvent) => {
-      try {
-        const data = JSON.parse(event.data)
-        processParseResult(data)
-      } catch (err) {
-        console.error('[sse] failed to parse command-result:', err)
-      }
-    })
-
-    es.onerror = () => {
-      // On error, close and let the existing polling/visibility fallback handle it.
-      // The browser will NOT auto-reconnect since we close explicitly on error.
-      if (sseRef.current) {
-        sseRef.current.close()
-        sseRef.current = null
-      }
-    }
-
-    return () => {
-      if (sseDebounceRef.current) clearTimeout(sseDebounceRef.current)
-      es.close()
-      sseRef.current = null
-    }
-  }, [screen])
+  // SSE — Real-time list synchronization via Server-Sent Events, while on the home screen.
+  // It reconnects after an error and reloads the list when it comes back (useListStream).
+  // Bumping the epoch closes the stream and opens a fresh one, as a change of household needs
+  // (FE-5 does that; the setter is underscored until then because noUnusedLocals is on).
+  const [sseEpoch, _setSseEpoch] = useState(0)
+  useListStream({
+    enabled: screen === 'home',
+    epoch: sseEpoch,
+    onListUpdate: () => { reloadList().catch(() => {}) },
+    onCommandResult: processParseResult,
+  })
 
   // Preload adjacent screen chunks after home loads (improves tab switching)
   const preloadedRef = useRef(false)
