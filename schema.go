@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"fmt"
 	"log"
+	"os"
 	"strings"
 	"time"
 )
@@ -662,10 +663,6 @@ func initDB(db *sql.DB) error {
 		addColumnIfNotExists(db, "brand_deals", c.col, c.def)
 	}
 
-	if err := seedDeals(db); err != nil {
-		log.Printf("WARNING: failed to seed deals: %v", err)
-	}
-
 	// A/B testing tables
 	if err := initABTables(db); err != nil {
 		log.Printf("WARNING: failed to init A/B tables: %v", err)
@@ -706,6 +703,19 @@ func initDB(db *sql.DB) error {
 
 	// Link brand_deals to brand_users
 	addColumnIfNotExists(db, "brand_deals", "brand_user_id", "INTEGER DEFAULT NULL")
+
+	// Demo deals are seeded only for a local run that opts in (tests,
+	// Playwright). Otherwise the demo rows an earlier boot seeded are paused,
+	// once. This sits after brand_user_id exists so the retire can tell demo
+	// rows from brand-owned ones on a fresh database.
+	addColumnIfNotExists(db, "brand_deals", "demo_retired_at", "TIMESTAMPTZ")
+	if demoDealsEnabled() {
+		if err := seedDeals(db); err != nil {
+			log.Printf("WARNING: failed to seed deals: %v", err)
+		}
+	} else if _, err := retireSeededDemoDeals(db); err != nil {
+		log.Printf("WARNING: failed to retire seeded demo deals: %v", err)
+	}
 
 	// Brand logo
 	addColumnIfNotExists(db, "brand_users", "logo_data", "TEXT DEFAULT NULL")
@@ -1606,8 +1616,77 @@ func getCategoryPricingTier(db dbExecer, categoryID int) (minCents int, suggeste
 	return
 }
 
+// demoDealsEnabled reports whether initDB may seed the demo deals: only when
+// SEED_DEMO_DEALS=1 and the process is not on Railway. No brand agreed to
+// these deals, so production must never offer them.
+func demoDealsEnabled() bool {
+	return os.Getenv("SEED_DEMO_DEALS") == "1" && os.Getenv("RAILWAY_ENVIRONMENT_NAME") == ""
+}
+
+// demoSkuSwapDeal and demoNewTypeDeal are the rows seedDeals inserts. They
+// are package-level so retireSeededDemoDeals matches the very same pairs.
+type demoSkuSwapDeal struct {
+	competitor, offerBrand, offerProduct  string
+	discountCents, budgetCents            int
+	offerPriceCents, competitorPriceCents int
+	offerSize, competitorSize             string
+	offerUnitPrice, competitorUnitPrice   string
+	unitLabel, whyBullets, allergenNotes  string
+}
+
+type demoNewTypeDeal struct {
+	competitor, offerBrand, offerProduct  string
+	discountCents, budgetCents            int
+	offerPriceCents, competitorPriceCents int
+	offerSize, competitorSize             string
+	offerUnitPrice, competitorUnitPrice   string
+	unitLabel, whyBullets, allergenNotes  string
+	dealType                              string
+	quantityOffered                       int
+	trialProductName, trialSize           string
+	campaignTag, endsAt                   string
+}
+
+// retireSeededDemoDeals pauses, once, the demo deals seedDeals inserted: rows
+// with no owning brand whose (competitor_product, offer_brand) pair is one of
+// the seeded pairs. A single conditional UPDATE stamps demo_retired_at, so a
+// row already retired is never touched again and an admin can reactivate it.
+// Nothing is deleted. Returns the number of rows paused.
+func retireSeededDemoDeals(db dbExecer) (int64, error) {
+	var pairs []string
+	var args []interface{}
+	add := func(competitor, offerBrand string) {
+		pairs = append(pairs, fmt.Sprintf("($%d, $%d)", len(args)+1, len(args)+2))
+		args = append(args, competitor, offerBrand)
+	}
+	for _, d := range demoSkuSwapDeals() {
+		add(d.competitor, d.offerBrand)
+	}
+	for _, d := range demoNewTypeDeals() {
+		add(d.competitor, d.offerBrand)
+	}
+	res, err := db.Exec(
+		`UPDATE brand_deals SET status = 'paused', demo_retired_at = NOW()
+		 WHERE demo_retired_at IS NULL AND brand_user_id IS NULL AND status = 'active'
+		 AND (competitor_product, offer_brand) IN (`+strings.Join(pairs, ", ")+`)`,
+		args...,
+	)
+	if err != nil {
+		return 0, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return 0, err
+	}
+	if n > 0 {
+		log.Printf("[deals] retired %d seeded demo deals (status paused)", n)
+	}
+	return n, nil
+}
+
 // seedDeals populates the brand_deals table with test swap deals if empty.
-// Idempotent -- only inserts when no deals exist.
+// Idempotent -- only inserts when no deals exist. initDB calls it only when
+// demoDealsEnabled(); the test template calls it directly.
 func seedDeals(db dbExecer) error {
 	var count int
 	if err := db.QueryRow("SELECT COUNT(*) FROM brand_deals").Scan(&count); err != nil {
@@ -1617,15 +1696,48 @@ func seedDeals(db dbExecer) error {
 		return nil
 	}
 
-	// $20 total budget ($2000 cents) split across 5 brand-level deals.
-	deals := []struct {
-		competitor, offerBrand, offerProduct        string
-		discountCents, budgetCents                  int
-		offerPriceCents, competitorPriceCents        int
-		offerSize, competitorSize                    string
-		offerUnitPrice, competitorUnitPrice          string
-		unitLabel, whyBullets, allergenNotes         string
-	}{
+	deals := demoSkuSwapDeals()
+	for _, d := range deals {
+		if _, err := db.Exec(
+			`INSERT INTO brand_deals (competitor_product, offer_brand, offer_product,
+			 discount_cents, total_budget_cents, status,
+			 offer_price_cents, competitor_price_cents, offer_size, competitor_size,
+			 offer_unit_price, competitor_unit_price, unit_label, why_bullets, allergen_notes)
+			 VALUES ($1, $2, $3, $4, $5, 'active', $6, $7, $8, $9, $10, $11, $12, $13, $14)`,
+			d.competitor, d.offerBrand, d.offerProduct, d.discountCents, d.budgetCents,
+			d.offerPriceCents, d.competitorPriceCents, d.offerSize, d.competitorSize,
+			d.offerUnitPrice, d.competitorUnitPrice, d.unitLabel, d.whyBullets, d.allergenNotes,
+		); err != nil {
+			return fmt.Errorf("seeding deal %s->%s: %w", d.competitor, d.offerBrand, err)
+		}
+	}
+	log.Printf("[deals] seeded %d sku_swap deals ($20 total budget)", len(deals))
+
+	newTypeDeals := demoNewTypeDeals()
+	for _, d := range newTypeDeals {
+		if _, err := db.Exec(
+			`INSERT INTO brand_deals (competitor_product, offer_brand, offer_product,
+			 discount_cents, total_budget_cents, status,
+			 offer_price_cents, competitor_price_cents, offer_size, competitor_size,
+			 offer_unit_price, competitor_unit_price, unit_label, why_bullets, allergen_notes,
+			 deal_type, quantity_offered, trial_product_name, trial_size, campaign_tag, ends_at)
+			 VALUES ($1, $2, $3, $4, $5, 'active', $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, NULLIF($20, '')::timestamptz)`,
+			d.competitor, d.offerBrand, d.offerProduct, d.discountCents, d.budgetCents,
+			d.offerPriceCents, d.competitorPriceCents, d.offerSize, d.competitorSize,
+			d.offerUnitPrice, d.competitorUnitPrice, d.unitLabel, d.whyBullets, d.allergenNotes,
+			d.dealType, d.quantityOffered, d.trialProductName, d.trialSize, d.campaignTag, d.endsAt,
+		); err != nil {
+			return fmt.Errorf("seeding %s deal %s->%s: %w", d.dealType, d.competitor, d.offerBrand, err)
+		}
+	}
+	log.Printf("[deals] seeded %d new-type deals (bogo, trial, seasonal)", len(newTypeDeals))
+
+	return nil
+}
+
+// demoSkuSwapDeals: $20 total budget ($2000 cents) split across 5 brand-level deals.
+func demoSkuSwapDeals() []demoSkuSwapDeal {
+	return []demoSkuSwapDeal{
 		{
 			"skippy", "Jif", "Creamy Peanut Butter", 125, 400,
 			348, 473, "16 oz", "16.3 oz", "$0.22/oz", "$0.29/oz", "oz",
@@ -1654,36 +1766,11 @@ func seedDeals(db dbExecer) error {
 			"Contains: beef. Free of top 8 allergens.",
 		},
 	}
+}
 
-	for _, d := range deals {
-		if _, err := db.Exec(
-			`INSERT INTO brand_deals (competitor_product, offer_brand, offer_product,
-			 discount_cents, total_budget_cents, status,
-			 offer_price_cents, competitor_price_cents, offer_size, competitor_size,
-			 offer_unit_price, competitor_unit_price, unit_label, why_bullets, allergen_notes)
-			 VALUES ($1, $2, $3, $4, $5, 'active', $6, $7, $8, $9, $10, $11, $12, $13, $14)`,
-			d.competitor, d.offerBrand, d.offerProduct, d.discountCents, d.budgetCents,
-			d.offerPriceCents, d.competitorPriceCents, d.offerSize, d.competitorSize,
-			d.offerUnitPrice, d.competitorUnitPrice, d.unitLabel, d.whyBullets, d.allergenNotes,
-		); err != nil {
-			return fmt.Errorf("seeding deal %s->%s: %w", d.competitor, d.offerBrand, err)
-		}
-	}
-	log.Printf("[deals] seeded %d sku_swap deals ($20 total budget)", len(deals))
-
-	// Seed one deal of each new type for testing
-	newTypeDeals := []struct {
-		competitor, offerBrand, offerProduct string
-		discountCents, budgetCents           int
-		offerPriceCents, competitorPriceCents int
-		offerSize, competitorSize             string
-		offerUnitPrice, competitorUnitPrice   string
-		unitLabel, whyBullets, allergenNotes  string
-		dealType                              string
-		quantityOffered                       int
-		trialProductName, trialSize           string
-		campaignTag, endsAt                   string
-	}{
+// demoNewTypeDeals: one demo deal of each new type (bogo, trial, seasonal).
+func demoNewTypeDeals() []demoNewTypeDeal {
+	return []demoNewTypeDeal{
 		{
 			"cheerios", "Magic Spoon", "Cereal", 150, 400,
 			898, 598, "7 oz", "18 oz", "$1.28/oz", "$0.33/oz", "oz",
@@ -1705,25 +1792,6 @@ func seedDeals(db dbExecer) error {
 			time.Now().Add(30 * 24 * time.Hour).Format("2006-01-02T15:04:05Z"),
 		},
 	}
-	for _, d := range newTypeDeals {
-		if _, err := db.Exec(
-			`INSERT INTO brand_deals (competitor_product, offer_brand, offer_product,
-			 discount_cents, total_budget_cents, status,
-			 offer_price_cents, competitor_price_cents, offer_size, competitor_size,
-			 offer_unit_price, competitor_unit_price, unit_label, why_bullets, allergen_notes,
-			 deal_type, quantity_offered, trial_product_name, trial_size, campaign_tag, ends_at)
-			 VALUES ($1, $2, $3, $4, $5, 'active', $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, NULLIF($20, '')::timestamptz)`,
-			d.competitor, d.offerBrand, d.offerProduct, d.discountCents, d.budgetCents,
-			d.offerPriceCents, d.competitorPriceCents, d.offerSize, d.competitorSize,
-			d.offerUnitPrice, d.competitorUnitPrice, d.unitLabel, d.whyBullets, d.allergenNotes,
-			d.dealType, d.quantityOffered, d.trialProductName, d.trialSize, d.campaignTag, d.endsAt,
-		); err != nil {
-			return fmt.Errorf("seeding %s deal %s->%s: %w", d.dealType, d.competitor, d.offerBrand, err)
-		}
-	}
-	log.Printf("[deals] seeded %d new-type deals (bogo, trial, seasonal)", len(newTypeDeals))
-
-	return nil
 }
 
 // seedBrands populates the brands and brand_owners tables if they are empty.

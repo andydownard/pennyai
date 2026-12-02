@@ -98,6 +98,12 @@ func pgBuildTemplate(adminURL string) (string, error) {
 		tmpl.Close()
 		return "", fmt.Errorf("initDB on template: %w", err)
 	}
+	// initDB no longer seeds demo deals unless SEED_DEMO_DEALS=1; the suite
+	// relies on them (the seeded skippy->Jif deal above all), so seed here.
+	if err := seedDeals(tmpl); err != nil {
+		tmpl.Close()
+		return "", fmt.Errorf("seeding demo deals on template: %w", err)
+	}
 	// Fixtures insert rows with explicit small ids, which
 	// does not advance a PostgreSQL sequence. Start every sequence well above
 	// them so generated ids never collide with fixture ids.
