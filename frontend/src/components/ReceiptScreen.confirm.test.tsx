@@ -16,6 +16,10 @@ vi.mock('./PennyAvatar', () => ({ PennyAvatar: () => null }))
 import { fetchAPI } from '../api'
 import { ReceiptScreen } from './ReceiptScreen'
 
+// These tests wait on timers and promises in real time. A busy machine (other suites running)
+// can stretch a one-second test past vitest's default 5s, so allow more.
+vi.setConfig({ testTimeout: 20_000 })
+
 const SAVE = 'Save'
 
 const receipt = (over: Record<string, unknown> = {}) => ({

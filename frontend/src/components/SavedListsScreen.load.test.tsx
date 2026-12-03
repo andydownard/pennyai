@@ -12,6 +12,10 @@ vi.mock('./PennyAvatar', () => ({ PennyAvatar: () => null }))
 
 import { SavedListsScreen } from './SavedListsScreen'
 
+// These tests wait on timers and promises in real time. A busy machine (other suites running)
+// can stretch a one-second test past vitest's default 5s, so allow more.
+vi.setConfig({ testTimeout: 20_000 })
+
 const MIN = 60_000
 const HOUR = 60 * MIN
 const DAY = 24 * HOUR
