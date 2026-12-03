@@ -631,6 +631,8 @@ func TestBrandPortal_CategoryIntel(t *testing.T) {
 		"discount_cents":     150,
 		"daily_budget_cents": 5000,
 	}, []*http.Cookie{cookie})
+	// Intel shows live deals only (BRN-6): approve the new deal
+	server.db.Exec("UPDATE brand_deals SET status = 'active', review_status = 'approved' WHERE competitor_product = 'Generic Cola 12pk'")
 
 	// Query category intel for "cola"
 	rr := doRequest(server.handleCategoryIntel, "GET", "/brand/category-intel/cola", nil, []*http.Cookie{cookie})
@@ -1819,7 +1821,7 @@ func TestCategoryReport_PremiumTier(t *testing.T) {
 
 func TestBrandSubscription_GetAndSet(t *testing.T) {
 	server := newTestServer(t)
-	cookie, _ := brandRegister(t, server, "sub@example.com", "password123", "SubCo")
+	cookie, brandUserID := brandRegister(t, server, "sub@example.com", "password123", "SubCo")
 
 	// GET — default tier should be free
 	rr := doRequest(server.handleBrandSubscription, "GET", "/brand/subscription", nil, []*http.Cookie{cookie})
@@ -1831,16 +1833,15 @@ func TestBrandSubscription_GetAndSet(t *testing.T) {
 		t.Errorf("expected default tier=free, got %v", body["tier"])
 	}
 
-	// POST — upgrade to premium
+	// POST — a brand cannot grant itself premium (BRN-4)
 	rr = doRequest(server.handleBrandSubscription, "POST", "/brand/subscription",
 		map[string]string{"tier": "premium"}, []*http.Cookie{cookie})
-	if rr.Code != http.StatusOK {
-		t.Fatalf("POST subscription: expected 200, got %d: %s", rr.Code, rr.Body.String())
+	if rr.Code != http.StatusForbidden {
+		t.Fatalf("POST subscription premium: expected 403, got %d: %s", rr.Code, rr.Body.String())
 	}
-	body = parseJSON(rr)
-	if body["tier"] != "premium" {
-		t.Errorf("expected tier=premium after upgrade, got %v", body["tier"])
-	}
+
+	// Premium is granted out of band
+	server.db.Exec(`INSERT INTO brand_subscriptions (brand_user_id, tier) VALUES (?, 'premium')`, brandUserID)
 
 	// GET — should now be premium
 	rr = doRequest(server.handleBrandSubscription, "GET", "/brand/subscription", nil, []*http.Cookie{cookie})
