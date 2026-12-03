@@ -2,6 +2,7 @@ package main
 
 import (
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -196,6 +197,14 @@ type Server struct {
 	// Per-user Google Places limiter: userID -> *rateBucket (60/min) and
 	// "day:"+userID -> *rateBucket (500/day), shared by autocomplete and detail.
 	placesLimiter sync.Map
+	// Per-IP limiter on Logo.dev fetches made by the public /api/logo proxy:
+	// IP -> []time.Time (60/min). Cached and stored logos are never limited.
+	logoFetchLimiter sync.Map
+	// Logo.dev misses: lower-cased domain -> time.Time of the miss. A miss
+	// younger than logoMissTTL answers 404 without another fetch.
+	logoMiss sync.Map
+	// Number of keys in logoCache; storeLogo stops adding at logoCacheMaxEntries.
+	logoCacheCount atomic.Int64
 }
 
 // BrandDeal represents an active swap deal from the brand_deals table.

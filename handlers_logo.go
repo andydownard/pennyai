@@ -59,6 +59,13 @@ func (s *Server) handleLogoProxy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// A recent Logo.dev miss: answer the same 404 without DB or network work.
+	if v, ok := s.logoMiss.Load(cacheKey); ok && time.Since(v.(time.Time)) < logoMissTTL {
+		w.Header().Set("Cache-Control", "public, max-age=3600")
+		w.WriteHeader(http.StatusNotFound)
+		return
+	}
+
 	// Layer 2: database BLOB
 	var logoData []byte
 	var contentType string
@@ -67,7 +74,7 @@ func (s *Server) handleLogoProxy(w http.ResponseWriter, r *http.Request) {
 		domain,
 	).Scan(&logoData, &contentType)
 	if err == nil && len(logoData) > 0 {
-		s.logoCache.Store(cacheKey, &cachedLogo{data: logoData, contentType: contentType})
+		s.storeLogo(cacheKey, &cachedLogo{data: logoData, contentType: contentType})
 		w.Header().Set("Content-Type", contentType)
 		w.Header().Set("Cache-Control", fmt.Sprintf("public, max-age=%d", logoCacheMaxAge))
 		w.Write(logoData)
@@ -79,6 +86,12 @@ func (s *Server) handleLogoProxy(w http.ResponseWriter, r *http.Request) {
 	var brandName string
 	s.db.QueryRow("SELECT id, name FROM brands WHERE LOWER(domain) = LOWER(?)", domain).Scan(&brandID, &brandName)
 
+	// Only this layer spends the Logo.dev token, so only it is rate limited.
+	if checkRateLimit(&s.logoFetchLimiter, getClientIP(r), time.Minute, logoFetchPerMinute) {
+		w.Header().Set("Cache-Control", "no-store")
+		w.WriteHeader(http.StatusTooManyRequests)
+		return
+	}
 	logoData, contentType = fetchBrandLogo(domain, s.config.LogoDevSecret, s.config.LogoDevToken)
 	if logoData != nil {
 		// Store in the database if brand exists (async)
@@ -91,14 +104,15 @@ func (s *Server) handleLogoProxy(w http.ResponseWriter, r *http.Request) {
 				)
 			}(brandID, logoData, contentType)
 		}
-		s.logoCache.Store(cacheKey, &cachedLogo{data: logoData, contentType: contentType})
+		s.storeLogo(cacheKey, &cachedLogo{data: logoData, contentType: contentType})
 		w.Header().Set("Content-Type", contentType)
 		w.Header().Set("Cache-Control", fmt.Sprintf("public, max-age=%d", logoCacheMaxAge))
 		w.Write(logoData)
 		return
 	}
 
-	// No real logo found — return 404 so frontend falls back to emoji
+	// No real logo found — remember the miss, return 404 so frontend falls back to emoji
+	s.logoMiss.Store(cacheKey, time.Now())
 	w.Header().Set("Cache-Control", "public, max-age=3600")
 	w.WriteHeader(http.StatusNotFound)
 }
@@ -163,7 +177,7 @@ func (s *Server) warmLogoCache() {
 			var domain, ct string
 			var data []byte
 			if rows.Scan(&domain, &data, &ct) == nil {
-				s.logoCache.Store(strings.ToLower(domain), &cachedLogo{data: data, contentType: ct})
+				s.storeLogo(strings.ToLower(domain), &cachedLogo{data: data, contentType: ct})
 				count++
 			}
 		}
@@ -204,7 +218,7 @@ func (s *Server) warmLogoCache() {
 					ON CONFLICT(brand_id) DO UPDATE SET logo_data = excluded.logo_data, content_type = excluded.content_type, fetched_at = excluded.fetched_at, source = excluded.source`,
 				mb.id, data, ct,
 			)
-			s.logoCache.Store(strings.ToLower(mb.domain), &cachedLogo{data: data, contentType: ct})
+			s.storeLogo(strings.ToLower(mb.domain), &cachedLogo{data: data, contentType: ct})
 			log.Printf("[logos] fetched logo for %s (%s)", mb.name, mb.domain)
 		}
 		if s.config.LogoDevToken != "" {
@@ -241,6 +255,40 @@ func (s *Server) handleBrands(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "public, max-age=3600")
 	json.NewEncoder(w).Encode(result)
+}
+
+// Bounds on the public logo proxy. Variables so tests can lower them.
+var (
+	logoCacheMaxEntries int64 = 5000      // keys kept in the in-memory logo cache
+	logoMissTTL               = time.Hour // how long a Logo.dev miss is remembered
+	logoFetchPerMinute        = 60        // Logo.dev fetches per client IP per minute
+)
+
+// storeLogo caches a logo in memory. Replacing an existing key always works; a
+// new key is added only while the cache holds fewer than logoCacheMaxEntries.
+// Logos that do not fit are still served from brand_logos or Logo.dev.
+func (s *Server) storeLogo(key string, cl *cachedLogo) {
+	if _, ok := s.logoCache.Load(key); ok {
+		s.logoCache.Store(key, cl)
+		return
+	}
+	if s.logoCacheCount.Add(1) > logoCacheMaxEntries {
+		s.logoCacheCount.Add(-1)
+		return
+	}
+	if _, loaded := s.logoCache.LoadOrStore(key, cl); loaded {
+		s.logoCacheCount.Add(-1)
+	}
+}
+
+// pruneLogoMisses drops misses older than logoMissTTL.
+func (s *Server) pruneLogoMisses() {
+	s.logoMiss.Range(func(k, v any) bool {
+		if time.Since(v.(time.Time)) >= logoMissTTL {
+			s.logoMiss.Delete(k)
+		}
+		return true
+	})
 }
 
 // logoDevImageBaseURL is the Logo.dev image CDN. A variable so tests can point
