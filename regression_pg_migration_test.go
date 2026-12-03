@@ -135,7 +135,11 @@ func TestRegression_AvatarGetAcceptsUUIDPath(t *testing.T) {
 		uid, makeJPEG(40), "image/jpeg",
 	)
 
-	rr := doRequest(server.handleAvatarGet, "GET", "/api/avatar/"+uid, nil, nil)
+	token, err := server.sessions.CreateSession(uid, "", "test")
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	rr := doRequest(server.handleAvatarGet, "GET", "/api/avatar/"+uid, nil, []*http.Cookie{{Name: "session", Value: token}})
 	// Pre-fix this returned 400 because handleAvatarGet called strconv.Atoi.
 	if rr.Code != http.StatusOK {
 		t.Errorf("expected 200 for valid UUID path, got %d", rr.Code)

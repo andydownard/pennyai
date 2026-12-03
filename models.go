@@ -193,6 +193,9 @@ type Server struct {
 	inviteLimiter sync.Map
 	// Per-IP Rally sign-in exchange limiter: IP -> []time.Time (20 req/10min)
 	clerkExchangeIPLimiter sync.Map
+	// Per-user Google Places limiter: userID -> *rateBucket (60/min) and
+	// "day:"+userID -> *rateBucket (500/day), shared by autocomplete and detail.
+	placesLimiter sync.Map
 }
 
 // BrandDeal represents an active swap deal from the brand_deals table.

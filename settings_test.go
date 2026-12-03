@@ -3493,8 +3493,9 @@ func TestAvatarUpload_InvalidFormat(t *testing.T) {
 
 func TestAvatarGet_NotFound(t *testing.T) {
 	server := newTestServer(t)
+	cookie, _ := loginUser(t, server, "5550140201")
 
-	rr := doRequest(server.handleAvatarGet, "GET", "/api/avatar/99999", nil, nil)
+	rr := doRequest(server.handleAvatarGet, "GET", "/api/avatar/99999", nil, []*http.Cookie{cookie})
 	if rr.Code != http.StatusNotFound {
 		t.Errorf("Status: got %d, want 404", rr.Code)
 	}
@@ -3502,8 +3503,9 @@ func TestAvatarGet_NotFound(t *testing.T) {
 
 func TestAvatarGet_EmptyID(t *testing.T) {
 	server := newTestServer(t)
+	cookie, _ := loginUser(t, server, "5550140201")
 
-	rr := doRequest(server.handleAvatarGet, "GET", "/api/avatar/", nil, nil)
+	rr := doRequest(server.handleAvatarGet, "GET", "/api/avatar/", nil, []*http.Cookie{cookie})
 	if rr.Code != http.StatusBadRequest {
 		t.Errorf("Status: got %d, want 400", rr.Code)
 	}

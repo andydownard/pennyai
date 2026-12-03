@@ -654,6 +654,7 @@ func main() {
 			pruneBucketLimiter(&server.parseLimiter, time.Hour)
 			pruneBucketLimiter(&server.earningsUploadLimiter, time.Hour)
 			pruneBucketLimiter(&server.npsSubmitLimiter, time.Hour)
+			pruneBucketLimiter(&server.placesLimiter, 24*time.Hour)
 			pruneTimeLimiter(&server.inviteLimiter, inviteLinkWindow)
 		}
 	}()
