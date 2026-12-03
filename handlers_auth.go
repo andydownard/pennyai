@@ -7,8 +7,17 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
+)
+
+// sendGridURL and sendGridHTTPClient are variables so tests can point the send
+// path at a local server. The client has a timeout so a stalled SendGrid never
+// blocks the caller (the brand digest loop) forever.
+var (
+	sendGridURL        = "https://api.sendgrid.com/v3/mail/send"
+	sendGridHTTPClient = &http.Client{Timeout: 15 * time.Second}
 )
 
 // sendTransactionalEmail sends an HTML email via SendGrid. subject and htmlBody
@@ -30,14 +39,14 @@ func (s *Server) sendTransactionalEmail(to, subject, htmlBody string) error {
 		},
 	}
 	body, _ := json.Marshal(payload)
-	req, err := http.NewRequest("POST", "https://api.sendgrid.com/v3/mail/send", strings.NewReader(string(body)))
+	req, err := http.NewRequest("POST", sendGridURL, strings.NewReader(string(body)))
 	if err != nil {
 		return fmt.Errorf("creating SendGrid request: %w", err)
 	}
 	req.Header.Set("Authorization", "Bearer "+s.config.SendGridAPIKey)
 	req.Header.Set("Content-Type", "application/json")
 
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := sendGridHTTPClient.Do(req)
 	if err != nil {
 		return fmt.Errorf("SendGrid request: %w", err)
 	}
