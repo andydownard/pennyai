@@ -347,3 +347,29 @@ func TestTrackABEvent_ResolvedTestRecordsNothing(t *testing.T) {
 		t.Errorf("events after the HTTP call = %d, want still 1", n)
 	}
 }
+
+// The resolve flow on a production-shaped handle (plain pgx driver wrapped in
+// PGDB, see newPlainPgxServer): validate, resolve once, repeat, refuse another
+// winner, and serve the winner.
+func TestResolveABTest_PlainPgx(t *testing.T) {
+	server := newPlainPgxServer(t)
+	cookie := loginAdmin(t, server)
+	mux := hyg15Mux(server)
+	hyg15CreateTest(t, server, "plain", `["control","b"]`, 100)
+
+	if rr := hyg15Resolve(mux, cookie, "plain", "zzz"); rr.Code != http.StatusBadRequest {
+		t.Errorf("winner that is not a variant: got %d, want 400", rr.Code)
+	}
+	if rr := hyg15Resolve(mux, cookie, "plain", "b"); rr.Code != http.StatusOK {
+		t.Fatalf("resolve: got %d, want 200: %s", rr.Code, rr.Body.String())
+	}
+	if rr := hyg15Resolve(mux, cookie, "plain", "b"); rr.Code != http.StatusOK {
+		t.Errorf("repeat resolve with the same winner: got %d, want 200", rr.Code)
+	}
+	if rr := hyg15Resolve(mux, cookie, "plain", "control"); rr.Code != http.StatusConflict {
+		t.Errorf("resolve with another winner: got %d, want 409", rr.Code)
+	}
+	if v, err := getVariant(server.db, "plain", "user-1"); err != nil || v != "b" {
+		t.Errorf("getVariant after resolve = %q, %v; want b", v, err)
+	}
+}

@@ -252,3 +252,21 @@ func TestProcessCategoryAlerts_CategoryHeatingDedupes(t *testing.T) {
 		t.Errorf("rising_star rows = %d, want 1 (a category alert does not block a brand alert)", n)
 	}
 }
+
+// The same idempotency check on a production-shaped handle (plain pgx driver
+// wrapped in PGDB, see newPlainPgxServer): the conditional insert must reach
+// PostgreSQL converted by the wrapper alone.
+func TestProcessCategoryAlerts_SecondRunAddsNoRows_PlainPgx(t *testing.T) {
+	server := newPlainPgxServer(t)
+	hyg4SeedRisingStar(t, server)
+
+	server.processCategoryAlerts()
+	first := hyg4AlertCount(t, server, "")
+	if first != 2 {
+		t.Fatalf("category_alerts rows after run 1 = %d, want 2 (rising_star and category_heating)", first)
+	}
+	server.processCategoryAlerts()
+	if second := hyg4AlertCount(t, server, ""); second != first {
+		t.Errorf("category_alerts rows after run 2 = %d, after run 1 = %d: a repeat run must add none", second, first)
+	}
+}
