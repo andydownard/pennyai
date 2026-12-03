@@ -103,8 +103,8 @@ func TestAdminDashboard_WorksOnPlainPgxDriver(t *testing.T) {
 	wantActive := opsNativeCount(t, server, "SELECT COUNT(DISTINCT id) FROM users WHERE last_active >= NOW() - INTERVAL '7 days'")
 	wantNew := opsNativeCount(t, server, "SELECT COUNT(*) FROM users WHERE created_at >= NOW() - INTERVAL '7 days'")
 	wantTotal := opsNativeCount(t, server, "SELECT COUNT(*) FROM users")
-	if wantActive < 2 || wantNew < 2 || wantTotal != wantNew+1 {
-		t.Fatalf("fixture: active=%d new=%d total=%d, want active>=2, new>=2, total=new+1", wantActive, wantNew, wantTotal)
+	if wantActive < 2 || wantNew < 2 || wantTotal <= wantNew {
+		t.Fatalf("fixture: active=%d new=%d total=%d, want active>=2, new>=2, total>new (the 60-day-old user is outside the window)", wantActive, wantNew, wantTotal)
 	}
 
 	rr := doRequest(server.handleAdminDashboard, "GET", "/api/admin/dashboard?days=7", nil, []*http.Cookie{adminCookie})
