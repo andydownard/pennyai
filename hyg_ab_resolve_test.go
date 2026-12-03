@@ -373,3 +373,47 @@ func TestResolveABTest_PlainPgx(t *testing.T) {
 		t.Errorf("getVariant after resolve = %q, %v; want b", v, err)
 	}
 }
+
+// Rate limit: resolve is a write, so an admin gets abResolveMax calls per window
+// and the next is refused with 429 before anything is read or written. The calls
+// that fill the bucket carry an invalid winner, so none of them changes the row.
+func TestResolveABTest_RateLimited(t *testing.T) {
+	server := newTestServer(t)
+	cookie := loginAdmin(t, server)
+	mux := hyg15Mux(server)
+	hyg15CreateTest(t, server, "throttled", `["control","b"]`, 100)
+
+	for i := 0; i < abResolveMax; i++ {
+		if rr := hyg15Resolve(mux, cookie, "throttled", "zzz"); rr.Code != http.StatusBadRequest {
+			t.Fatalf("call %d of %d: got %d, want 400", i+1, abResolveMax, rr.Code)
+		}
+	}
+	rr := hyg15Resolve(mux, cookie, "throttled", "b")
+	if rr.Code != http.StatusTooManyRequests {
+		t.Fatalf("call %d: got %d, want 429: %s", abResolveMax+1, rr.Code, rr.Body.String())
+	}
+	if status, winner, _ := hyg15State(t, server, "throttled"); status != "active" || winner != "" {
+		t.Errorf("a throttled call changed the test: status %q, winner %q", status, winner)
+	}
+}
+
+// The bucket belongs to one admin: another admin is not throttled by it.
+func TestResolveABTest_RateLimitIsPerAdmin(t *testing.T) {
+	server := newTestServer(t)
+	first := loginAdmin(t, server)
+	server.config.AdminClerkUserIDs = append(server.config.AdminClerkUserIDs, "user_test_second_admin")
+	secondCookie, secondID := loginUser(t, server, "5550321004")
+	hyg15Exec(t, server, "UPDATE users SET clerk_user_id = ? WHERE id = ?", "user_test_second_admin", secondID)
+	mux := hyg15Mux(server)
+	hyg15CreateTest(t, server, "two_admins", `["control","b"]`, 100)
+
+	for i := 0; i < abResolveMax; i++ {
+		hyg15Resolve(mux, first, "two_admins", "zzz")
+	}
+	if rr := hyg15Resolve(mux, first, "two_admins", "b"); rr.Code != http.StatusTooManyRequests {
+		t.Fatalf("first admin past the limit: got %d, want 429", rr.Code)
+	}
+	if rr := hyg15Resolve(mux, secondCookie, "two_admins", "b"); rr.Code != http.StatusOK {
+		t.Errorf("second admin: got %d, want 200 (a separate bucket): %s", rr.Code, rr.Body.String())
+	}
+}

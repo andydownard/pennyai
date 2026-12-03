@@ -8,6 +8,7 @@ import (
 	"math"
 	"net/http"
 	"slices"
+	"sync"
 	"time"
 )
 
@@ -426,6 +427,20 @@ func handleABTestResults(s *Server) http.HandlerFunc {
 	}
 }
 
+// abResolveLimiter caps resolve POSTs per admin. Keyed by server and admin user
+// so separate Server instances never share a bucket.
+var abResolveLimiter sync.Map
+
+type abResolveKey struct {
+	srv     *Server
+	adminID string
+}
+
+const (
+	abResolveWindow = 10 * time.Minute
+	abResolveMax    = 60
+)
+
 // handleResolveABTest marks a test as resolved with a winner (admin only)
 // POST /api/admin/ab-tests/:name/resolve  { "winner": "variant" }
 //
@@ -433,10 +448,15 @@ func handleABTestResults(s *Server) http.HandlerFunc {
 // for any other winner). A test resolves once: the UPDATE only matches an active
 // test, so a second resolve never rewrites the winner. Repeating the same winner
 // is a retry and answers 200 with the same body; a different winner answers 409
-// with the winner on record.
+// with the winner on record. An admin gets abResolveMax calls per window, then 429.
 func handleResolveABTest(s *Server) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if _, ok := s.requireAdmin(w, r); !ok {
+		admin, ok := s.requireAdmin(w, r)
+		if !ok {
+			return
+		}
+		if checkRateLimitBucket(&abResolveLimiter, abResolveKey{s, admin.UserID}, abResolveWindow, abResolveMax) {
+			writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "Too many resolve requests. Try again later."})
 			return
 		}
 		testName := r.PathValue("name")
