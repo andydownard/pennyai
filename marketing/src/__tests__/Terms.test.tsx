@@ -55,18 +55,22 @@ describe('Terms page', () => {
       expect(screen.getByText(/Your account and the Rally ecosystem/)).toBeInTheDocument()
     })
 
-    it('has an SMS messaging program section with Twilio-required disclosures', () => {
+    it('has a No texting section instead of an SMS messaging program', () => {
       renderTerms()
-      expect(screen.getByText(/SMS messaging program/)).toBeInTheDocument()
-      expect(screen.getByText(/Message frequency varies/)).toBeInTheDocument()
-      expect(screen.getByText(/Message and data rates may apply\./)).toBeInTheDocument()
-      expect(screen.getByText(/STOP/)).toBeInTheDocument()
-      expect(screen.getByText(/HELP/)).toBeInTheDocument()
+      expect(
+        screen.getByRole('heading', { level: 2, name: /No texting/ })
+      ).toBeInTheDocument()
+      expect(screen.getByText(/Groflo does not send or receive text messages\./)).toBeInTheDocument()
+      expect(screen.queryAllByText(/SMS messaging program/)).toHaveLength(0)
+      expect(screen.queryAllByText(/Message frequency varies/)).toHaveLength(0)
+      expect(screen.queryAllByText(/Message and data rates/)).toHaveLength(0)
+      expect(screen.queryAllByText(/STOP/)).toHaveLength(0)
+      expect(screen.queryAllByText(/HELP/)).toHaveLength(0)
     })
 
-    it('promises frequency control in Settings', () => {
+    it('promises no texting frequency control, because Penny does not text', () => {
       renderTerms()
-      expect(screen.getByText(/change how often Penny texts you/i)).toBeInTheDocument()
+      expect(screen.queryAllByText(/change how often Penny texts you/i)).toHaveLength(0)
     })
 
     it('has a Your content section', () => {
@@ -88,13 +92,13 @@ describe('Terms page', () => {
       ).toBeInTheDocument()
     })
 
-    it('has an eligibility section that names US mobile phones', () => {
+    it('has an eligibility section that asks for age only, not a mobile phone', () => {
       renderTerms()
       expect(
         screen.getByRole('heading', { level: 2, name: /Eligibility/ })
       ).toBeInTheDocument()
       expect(screen.getByText(/at least 13 years old/)).toBeInTheDocument()
-      expect(screen.getByText(/US mobile phone/)).toBeInTheDocument()
+      expect(screen.queryAllByText(/mobile phone/)).toHaveLength(0)
     })
 
     it('has a termination section', () => {
