@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"net/http"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -170,6 +171,44 @@ func TestUpdatePreference_SetsExactItem(t *testing.T) {
 	}
 	if resp.Message != "Got it!" {
 		t.Errorf("message = %q, want Penny's own message", resp.Message)
+	}
+}
+
+// Idempotency: the same preference said twice leaves the same list and one
+// preference row. (The other items stay untouched on the second pass too; on the
+// base both passes rebrand them.)
+func TestUpdatePreference_Twice_SameResult(t *testing.T) {
+	server := newTestServer(t)
+	cookie, userID := loginUser(t, server, "5552800014")
+	milkID := createListItem(t, server.db, userID, "Milk", "Dairy & Eggs")
+	oatID := createListItem(t, server.db, userID, "Oat Milk", "Dairy & Eggs")
+	l28SetBrand(t, server, oatID, "Oatly")
+	l28Command(server, ParsedCommand{
+		Action:  "update_preference",
+		Items:   []ParsedItem{{Name: "milk", Brand: "Horizon"}},
+		Message: "Got it! I'll remember Horizon for milk.",
+	})
+
+	first := l28Say(t, server, cookie, "I prefer Horizon milk")
+	afterFirst := l28ListState(t, server)
+	second := l28Say(t, server, cookie, "I prefer Horizon milk")
+
+	if afterSecond := l28ListState(t, server); !reflect.DeepEqual(afterFirst, afterSecond) {
+		t.Errorf("the second identical command changed the list:\nafter first  %q\nafter second %q", afterFirst, afterSecond)
+	}
+	if first.Message != second.Message {
+		t.Errorf("replies differ: %q then %q", first.Message, second.Message)
+	}
+	if got := l28ItemBrand(t, server, milkID); got != "Horizon" {
+		t.Errorf("Milk brand = %q, want Horizon", got)
+	}
+	if got := l28ItemBrand(t, server, oatID); got != "Oatly" {
+		t.Errorf("Oat Milk brand = %q, want Oatly (untouched)", got)
+	}
+	var prefs int
+	server.db.QueryRow("SELECT COUNT(*) FROM brand_preferences WHERE user_id = ? AND product_category = 'milk'", userID).Scan(&prefs)
+	if prefs != 1 {
+		t.Errorf("brand_preferences rows for milk = %d, want 1", prefs)
 	}
 }
 
