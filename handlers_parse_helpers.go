@@ -341,7 +341,7 @@ func isMealPhrase(text string) bool {
 	lower := strings.ToLower(strings.TrimSpace(text))
 	mealWords := []string{"dinner", "lunch", "breakfast", "meal", "recipe", "cook", "make", "what should", "supper", "brunch"}
 	for _, word := range mealWords {
-		if strings.Contains(lower, word) {
+		if containsPhrase(lower, word) {
 			return true
 		}
 	}

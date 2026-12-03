@@ -7,7 +7,43 @@ import (
 	"net/http"
 	"strings"
 	"time"
+	"unicode"
 )
+
+// containsPhrase reports whether phrase occurs in lower as a run of whole words.
+// Both are split on whitespace and each word loses the punctuation around it, so
+// "jalapeno peppers" does not contain "no", "oatmeal" does not contain "meal", and
+// "Remove, the milk" (lower-cased) contains "remove". Multi-word phrases such as
+// "take off" must appear as consecutive words. lower must already be lower-cased.
+func containsPhrase(lower, phrase string) bool {
+	words, want := phraseWords(lower), phraseWords(phrase)
+	if len(want) == 0 {
+		return false
+	}
+	for i := 0; i+len(want) <= len(words); i++ {
+		j := 0
+		for j < len(want) && words[i+j] == want[j] {
+			j++
+		}
+		if j == len(want) {
+			return true
+		}
+	}
+	return false
+}
+
+// phraseWords splits s on whitespace and trims punctuation and symbols from both
+// ends of each word. A word that is nothing but those ("&", "...") is dropped.
+func phraseWords(s string) []string {
+	var words []string
+	for _, field := range strings.Fields(s) {
+		w := strings.TrimFunc(field, func(r rune) bool { return unicode.IsPunct(r) || unicode.IsSymbol(r) })
+		if w != "" {
+			words = append(words, w)
+		}
+	}
+	return words
+}
 
 // isSimpleAddInput returns true if the text looks like plain grocery items to add
 // (not a command like remove/check/save/search/recipe). This enables a fast path
@@ -19,7 +55,8 @@ func isSimpleAddInput(text string) bool {
 		return false
 	}
 
-	// Command keywords that require the full parser
+	// Command words and phrases that require the full parser. They match as whole
+	// words, so "jalapeno peppers" is not a "no" and "Marketside" is not a "mark".
 	commandPrefixes := []string{
 		"remove", "delete", "drop", "take off", "take out",
 		"check", "uncheck", "mark", "got the", "we got",
@@ -34,7 +71,7 @@ func isSimpleAddInput(text string) bool {
 		"actually", "wait", "no ",
 	}
 	for _, prefix := range commandPrefixes {
-		if strings.HasPrefix(lower, prefix) || strings.Contains(lower, prefix) {
+		if containsPhrase(lower, strings.TrimSpace(prefix)) {
 			return false
 		}
 	}
