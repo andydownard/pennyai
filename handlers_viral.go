@@ -155,10 +155,13 @@ func (s *Server) handleAdminBackup(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// adminDB returns the primary database connection.
-// With PostgreSQL, there is no separate reporting clone — all queries use the same connection.
-func (s *Server) adminDB() *sql.DB {
-	return s.db.DB
+// adminDB returns the primary database handle, as the PGDB wrapper. With
+// PostgreSQL there is no separate reporting clone, so every query uses the same
+// connection. It must stay the wrapper, never the embedded raw *sql.DB: the
+// admin reporting SQL is in the legacy dialect (`?` placeholders,
+// datetime('now', ?)), which only the wrapper converts for PostgreSQL.
+func (s *Server) adminDB() *PGDB {
+	return s.db
 }
 
 // Savings milestone thresholds in cents
