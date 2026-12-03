@@ -2844,8 +2844,18 @@ func TestUpdateBrandDeal_SuccessfulUpdate(t *testing.T) {
 	newWhy := "Better taste, better price"
 	newAllergen := "Contains soy"
 
+	// BRN-9: status and content change in separate requests.
 	rr := doRequest(server.handleBrandDeals, "PUT", fmt.Sprintf("/brand/deals/%d", dealID), map[string]interface{}{
-		"status":           newStatus,
+		"status": newStatus,
+	}, []*http.Cookie{cookie})
+	if rr.Code != http.StatusOK {
+		t.Fatalf("expected 200 for status update, got %d: %s", rr.Code, rr.Body.String())
+	}
+	if body := parseJSON(rr); body["message"] != "Deal updated" {
+		t.Errorf("unexpected message: %v", body["message"])
+	}
+
+	rr = doRequest(server.handleBrandDeals, "PUT", fmt.Sprintf("/brand/deals/%d", dealID), map[string]interface{}{
 		"discount_cents":   newDiscount,
 		"daily_budget_cents": newBudget,
 		"why_bullets":      newWhy,
@@ -2856,9 +2866,11 @@ func TestUpdateBrandDeal_SuccessfulUpdate(t *testing.T) {
 		t.Fatalf("expected 200 for successful update, got %d: %s", rr.Code, rr.Body.String())
 	}
 	body := parseJSON(rr)
-	if body["message"] != "Deal updated" {
+	// BRN-9: a content edit on an approved deal sends it back to review.
+	if body["message"] != "Deal updated and sent for review. It is offline until approved." {
 		t.Errorf("unexpected message: %v", body["message"])
 	}
+	newStatus = "pending_review"
 
 	// Verify the fields actually changed in DB
 	var status, why, allergen string

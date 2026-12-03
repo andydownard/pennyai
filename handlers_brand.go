@@ -2,11 +2,15 @@ package main
 
 import (
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"log"
 	"net/http"
+	"reflect"
 	"strconv"
 	"strings"
+	"sync"
+	"time"
 )
 
 
@@ -14,9 +18,61 @@ import (
 // BRAND DEALS (CRUD for brand portal users)
 // =============================================================================
 
+// Deal money bounds (BRN-9 defaults; Andy decides the real caps).
+const (
+	maxDealDiscountCents = 10000     // $100.00
+	maxDealBudgetCents   = 100000000 // $1,000,000.00
+	minPlatformFeeCents  = 100       // a brand cannot lower Groflo's $1.00 fee
+)
+
+// brandDealWriteLimiter caps deal creates and edits per brand user. Keyed by
+// server and brand user so separate Server instances never share a bucket.
+var brandDealWriteLimiter sync.Map
+
+type brandDealWriteKey struct {
+	srv         *Server
+	brandUserID string
+}
+
+const (
+	brandDealWriteWindow = time.Hour
+	brandDealWriteMax    = 60
+)
+
+// validateDealMoney checks a deal's discount and budget against the category
+// tier minimum and the caps. It returns nil when they are valid, otherwise the
+// 400 body to send.
+func validateDealMoney(db dbExecer, categoryID, discountCents, budgetCents int) map[string]interface{} {
+	minCents, _, tierLabel := getCategoryPricingTier(db, categoryID)
+	if discountCents < minCents {
+		return map[string]interface{}{
+			"error":              fmt.Sprintf("Minimum discount for %s tier categories is $%.2f", tierLabel, float64(minCents)/100),
+			"min_discount_cents": minCents,
+			"tier":               tierLabel,
+			"category_id":        categoryID,
+		}
+	}
+	if discountCents > maxDealDiscountCents {
+		return map[string]interface{}{"error": "Discount cannot exceed $100.00."}
+	}
+	if budgetCents > maxDealBudgetCents {
+		return map[string]interface{}{"error": "Budget cannot exceed $1,000,000.00."}
+	}
+	if budgetCents < discountCents {
+		return map[string]interface{}{"error": "Budget must be at least the discount."}
+	}
+	return nil
+}
+
 func (s *Server) handleBrandDeals(w http.ResponseWriter, r *http.Request) {
 	bs, ok := s.requireBrandSession(w, r)
 	if !ok {
+		return
+	}
+
+	if r.Method != http.MethodGet && r.Method != http.MethodDelete &&
+		checkRateLimitBucket(&brandDealWriteLimiter, brandDealWriteKey{s, bs.BrandUserID}, brandDealWriteWindow, brandDealWriteMax) {
+		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "Too many deal changes. Try again later."})
 		return
 	}
 
@@ -186,9 +242,9 @@ func (s *Server) createBrandDeal(w http.ResponseWriter, r *http.Request, bs Bran
 			writeBadRequest(w, "upc is required for fully_free deals")
 			return
 		}
-		// Default platform fee to $1 (100 cents)
-		if req.PlatformFeeCents <= 0 {
-			req.PlatformFeeCents = 100
+		// Platform fee is at least $1 (100 cents); a brand cannot lower it.
+		if req.PlatformFeeCents < minPlatformFeeCents {
+			req.PlatformFeeCents = minPlatformFeeCents
 		}
 		if req.ReceiptGraceDays <= 0 {
 			req.ReceiptGraceDays = 7
@@ -197,13 +253,6 @@ func (s *Server) createBrandDeal(w http.ResponseWriter, r *http.Request, bs Bran
 		if req.DiscountCents == 0 {
 			req.DiscountCents = req.MaxRebateCents
 		}
-	}
-
-	// Check balance — brand must have enough to cover at least one swap
-	var balanceCents int
-	s.db.QueryRow("SELECT balance_cents FROM brand_balance WHERE brand_user_id = ?", bs.BrandUserID).Scan(&balanceCents)
-	if balanceCents < req.DiscountCents && req.TotalBudgetCents > 0 {
-		// Allow creating deals even without balance (they'll auto-pause at $0)
 	}
 
 	if req.DealType == "" {
@@ -219,15 +268,10 @@ func (s *Server) createBrandDeal(w http.ResponseWriter, r *http.Request, bs Bran
 		categoryID = categorizeProduct(s.db, req.CompetitorProduct)
 	}
 
-	// Enforce category-tiered minimum pricing
-	minCents, _, tierLabel := getCategoryPricingTier(s.db, categoryID)
-	if req.DiscountCents < minCents {
-		writeJSON(w, http.StatusBadRequest, map[string]interface{}{
-			"error":            fmt.Sprintf("Minimum discount for %s tier categories is $%.2f", tierLabel, float64(minCents)/100),
-			"min_discount_cents": minCents,
-			"tier":             tierLabel,
-			"category_id":     categoryID,
-		})
+	// Enforce the category tier minimum, the caps, and a budget that covers
+	// at least one swap (no unlimited budgets).
+	if refusal := validateDealMoney(s.db, categoryID, req.DiscountCents, req.TotalBudgetCents); refusal != nil {
+		writeJSON(w, http.StatusBadRequest, refusal)
 		return
 	}
 
@@ -268,19 +312,33 @@ func (s *Server) createBrandDeal(w http.ResponseWriter, r *http.Request, bs Bran
 	dealID, _ := result.LastInsertId()
 	log.Printf("[brand-portal] brand user %s created deal %d (pending review)", bs.BrandUserID, dealID)
 
-	writeJSON(w, http.StatusCreated, map[string]interface{}{
+	resp := map[string]interface{}{
 		"id":      dealID,
 		"status":  "pending_review",
 		"message": "Deal created and submitted for review. It will go live once approved.",
-	})
+	}
+	if req.DealType == "fully_free" {
+		resp["platform_fee_cents"] = req.PlatformFeeCents // the fee the brand will pay
+	}
+	writeJSON(w, http.StatusCreated, resp)
 }
 
 func (s *Server) updateBrandDeal(w http.ResponseWriter, r *http.Request, bs BrandSession, dealID int) {
-	// Verify ownership
-	var ownerID sql.NullString
-	err := s.db.QueryRow("SELECT brand_user_id FROM brand_deals WHERE id = ?", dealID).Scan(&ownerID)
-	if err != nil || !ownerID.Valid || ownerID.String != bs.BrandUserID {
+	// Load the deal, scoped to its owner. Another brand's deal is not found.
+	var status, reviewStatus, allergenNotes, whyBullets string
+	var categoryID, discountCents, budgetCents int
+	err := s.db.QueryRow(
+		`SELECT status, COALESCE(review_status,''), COALESCE(category_id,0), discount_cents, total_budget_cents,
+		        COALESCE(allergen_notes,''), COALESCE(why_bullets::text,'[]')
+		 FROM brand_deals WHERE id = ? AND brand_user_id = ?`,
+		dealID, bs.BrandUserID,
+	).Scan(&status, &reviewStatus, &categoryID, &discountCents, &budgetCents, &allergenNotes, &whyBullets)
+	if err == sql.ErrNoRows {
 		writeNotFound(w, "Deal not found")
+		return
+	}
+	if err != nil {
+		dbError(w, err, "Failed to load deal")
 		return
 	}
 
@@ -295,52 +353,173 @@ func (s *Server) updateBrandDeal(w http.ResponseWriter, r *http.Request, bs Bran
 		return
 	}
 
+	hasEdit := req.DiscountCents != nil || req.TotalBudgetCents != nil || req.WhyBullets != nil || req.AllergenNotes != nil
+	if req.Status != nil {
+		if hasEdit {
+			writeBadRequest(w, "Change status and content in separate requests.")
+			return
+		}
+		s.setBrandDealStatus(w, bs, dealID, *req.Status, reviewStatus)
+		return
+	}
+	if !hasEdit {
+		writeBadRequest(w, "No fields to update")
+		return
+	}
+	if status == "deleted" || status == "rejected" {
+		writeConflict(w, "Deal can no longer be edited.")
+		return
+	}
+
+	// Money: validate the new values merged over the stored ones.
+	if req.DiscountCents != nil || req.TotalBudgetCents != nil {
+		newDiscount, newBudget := discountCents, budgetCents
+		if req.DiscountCents != nil {
+			newDiscount = *req.DiscountCents
+		}
+		if req.TotalBudgetCents != nil {
+			newBudget = *req.TotalBudgetCents
+		}
+		if refusal := validateDealMoney(s.db, categoryID, newDiscount, newBudget); refusal != nil {
+			writeJSON(w, http.StatusBadRequest, refusal)
+			return
+		}
+	}
+
 	sets := []string{}
 	args := []interface{}{}
-	if req.Status != nil {
-		// Brands cannot self-approve: only admin review can set status to 'active'
-		if *req.Status == "active" {
-			// Check current review_status — only allow resume if already approved
-			var reviewStatus string
-			s.db.QueryRow("SELECT COALESCE(review_status,'') FROM brand_deals WHERE id = ?", dealID).Scan(&reviewStatus)
-			if reviewStatus != "approved" {
-				writeJSON(w, http.StatusForbidden, map[string]string{"error": "Deal must be approved by admin before it can go live"})
-				return
-			}
-		}
-		sets = append(sets, "status = ?")
-		args = append(args, *req.Status)
-	}
+	changedSQL := []string{} // content columns whose new value differs from the row
+	changedArgs := []interface{}{}
+	changedFields := []string{} // for the log line
 	if req.DiscountCents != nil {
 		sets = append(sets, "discount_cents = ?")
 		args = append(args, *req.DiscountCents)
+		changedSQL = append(changedSQL, "discount_cents IS DISTINCT FROM ?")
+		changedArgs = append(changedArgs, *req.DiscountCents)
+		if *req.DiscountCents != discountCents {
+			changedFields = append(changedFields, "discount_cents")
+		}
 	}
 	if req.TotalBudgetCents != nil {
 		sets = append(sets, "total_budget_cents = ?")
 		args = append(args, *req.TotalBudgetCents)
 	}
 	if req.WhyBullets != nil {
-		sets = append(sets, "why_bullets = ?")
-		args = append(args, jsonArrayText(*req.WhyBullets))
+		bullets := jsonArrayText(*req.WhyBullets)
+		sets = append(sets, "why_bullets = CAST(? AS JSONB)")
+		args = append(args, bullets)
+		changedSQL = append(changedSQL, "why_bullets IS DISTINCT FROM CAST(? AS JSONB)")
+		changedArgs = append(changedArgs, bullets)
+		if !sameJSON(bullets, whyBullets) {
+			changedFields = append(changedFields, "why_bullets")
+		}
 	}
 	if req.AllergenNotes != nil {
 		sets = append(sets, "allergen_notes = ?")
 		args = append(args, *req.AllergenNotes)
+		changedSQL = append(changedSQL, "allergen_notes IS DISTINCT FROM ?")
+		changedArgs = append(changedArgs, *req.AllergenNotes)
+		if *req.AllergenNotes != allergenNotes {
+			changedFields = append(changedFields, "allergen_notes")
+		}
 	}
 
-	if len(sets) == 0 {
-		writeBadRequest(w, "No fields to update")
+	// Re-review: a real change to discount, why bullets or allergen notes on
+	// an approved deal (active or paused) takes it offline until an admin
+	// approves it again. Decided by the UPDATE itself from the row it writes,
+	// not from the read above. The prior review fields are left as they are.
+	if len(changedSQL) > 0 {
+		cond := "review_status = 'approved' AND (" + strings.Join(changedSQL, " OR ") + ")"
+		for _, col := range []struct{ name, value string }{
+			{"status", "'pending_review'"},
+			{"review_status", "'pending'"},
+			{"submitted_at", "CURRENT_TIMESTAMP"},
+		} {
+			sets = append(sets, fmt.Sprintf("%s = CASE WHEN %s THEN %s ELSE %s END", col.name, cond, col.value, col.name))
+			args = append(args, changedArgs...)
+		}
+	}
+
+	where := "id = ? AND brand_user_id = ? AND status NOT IN ('deleted', 'rejected')"
+	args = append(args, dealID, bs.BrandUserID)
+	// Keep budget >= discount against a concurrent edit of the other field.
+	if req.DiscountCents != nil && req.TotalBudgetCents == nil {
+		where += " AND ? <= total_budget_cents"
+		args = append(args, *req.DiscountCents)
+	} else if req.TotalBudgetCents != nil && req.DiscountCents == nil {
+		where += " AND discount_cents <= ?"
+		args = append(args, *req.TotalBudgetCents)
+	}
+
+	var newStatus, newReviewStatus string
+	err = s.db.QueryRow(
+		fmt.Sprintf("UPDATE brand_deals SET %s WHERE %s RETURNING status, COALESCE(review_status,'')", strings.Join(sets, ", "), where),
+		args...,
+	).Scan(&newStatus, &newReviewStatus)
+	if err == sql.ErrNoRows {
+		var now string
+		if s.db.QueryRow("SELECT status FROM brand_deals WHERE id = ? AND brand_user_id = ?", dealID, bs.BrandUserID).Scan(&now) != nil ||
+			now == "deleted" || now == "rejected" {
+			writeConflict(w, "Deal can no longer be edited.")
+			return
+		}
+		writeBadRequest(w, "Budget must be at least the discount.")
 		return
 	}
-
-	args = append(args, dealID)
-	_, err = s.db.Exec(fmt.Sprintf("UPDATE brand_deals SET %s WHERE id = ?", strings.Join(sets, ", ")), args...)
 	if err != nil {
 		dbError(w, err, "Failed to update deal")
 		return
 	}
 
+	if reviewStatus == "approved" && newReviewStatus == "pending" {
+		log.Printf("[brand-portal] deal %d sent back to review: brand user %s changed %s", dealID, bs.BrandUserID, strings.Join(changedFields, ", "))
+		writeJSON(w, http.StatusOK, map[string]string{
+			"message": "Deal updated and sent for review. It is offline until approved.",
+			"status":  "pending_review",
+		})
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]string{"message": "Deal updated"})
+}
+
+// setBrandDealStatus pauses or resumes a brand's deal. Pause is allowed from
+// 'active' only; resume from 'paused' with an approved review only. The
+// UPDATE enforces the from-state, so two concurrent requests cannot both win.
+func (s *Server) setBrandDealStatus(w http.ResponseWriter, bs BrandSession, dealID int, to, reviewStatus string) {
+	var query string
+	switch to {
+	case "paused":
+		query = "UPDATE brand_deals SET status = 'paused' WHERE id = ? AND brand_user_id = ? AND status = 'active'"
+	case "active":
+		// Brands cannot self-approve: only admin review can set status to 'active'
+		if reviewStatus != "approved" {
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "Deal must be approved by admin before it can go live"})
+			return
+		}
+		query = "UPDATE brand_deals SET status = 'active' WHERE id = ? AND brand_user_id = ? AND status = 'paused' AND review_status = 'approved'"
+	default:
+		writeBadRequest(w, "Status must be active or paused.")
+		return
+	}
+	res, err := s.db.Exec(query, dealID, bs.BrandUserID)
+	if err != nil {
+		dbError(w, err, "Failed to update deal")
+		return
+	}
+	if n, err := res.RowsAffected(); err != nil || n == 0 {
+		writeConflict(w, "Deal cannot be paused or resumed from its current status.")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"message": "Deal updated"})
+}
+
+// sameJSON reports whether two JSON texts hold the same value.
+func sameJSON(a, b string) bool {
+	var va, vb interface{}
+	if json.Unmarshal([]byte(a), &va) != nil || json.Unmarshal([]byte(b), &vb) != nil {
+		return a == b
+	}
+	return reflect.DeepEqual(va, vb)
 }
 
 func (s *Server) deleteBrandDeal(w http.ResponseWriter, bs BrandSession, dealID int) {
@@ -573,6 +752,15 @@ func (s *Server) handleCategoryIntel(w http.ResponseWriter, r *http.Request) {
 // BUG REPORTS (consumer app endpoint)
 // =============================================================================
 
+// bugReportLimiter caps bug reports per user. Keyed by server and user so
+// separate Server instances never share a bucket.
+var bugReportLimiter sync.Map
+
+type bugReportKey struct {
+	srv    *Server
+	userID string
+}
+
 func (s *Server) handleBugReport(w http.ResponseWriter, r *http.Request) {
 	if !requireMethod(w, r, http.MethodPost) {
 		return
@@ -599,7 +787,29 @@ func (s *Server) handleBugReport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	_, err := s.db.Exec("INSERT INTO bug_reports (user_id, description) VALUES (?, ?)", session.UserID, req.Description)
+	if checkRateLimitBucket(&bugReportLimiter, bugReportKey{s, session.UserID}, time.Hour, 5) {
+		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "Too many reports. Try again later."})
+		return
+	}
+
+	// The same text from the same user within ten minutes is stored once. A
+	// per-user advisory lock serialises the check and the insert.
+	tx, err := s.db.Begin()
+	if err != nil {
+		dbError(w, err, "Failed to submit report")
+		return
+	}
+	defer tx.Rollback()
+	if _, err = tx.Exec("SELECT pg_advisory_xact_lock(hashtext(?))", "bug_report:"+session.UserID); err == nil {
+		_, err = tx.Exec(
+			`INSERT INTO bug_reports (user_id, description)
+			 SELECT ?, ? WHERE NOT EXISTS (
+			   SELECT 1 FROM bug_reports WHERE user_id = ? AND description = ? AND created_at > datetime('now', '-10 minutes'))`,
+			session.UserID, req.Description, session.UserID, req.Description)
+	}
+	if err == nil {
+		err = tx.Commit()
+	}
 	if err != nil {
 		dbError(w, err, "Failed to submit report")
 		return
