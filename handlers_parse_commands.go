@@ -84,6 +84,26 @@ func isSimpleAddInput(text string) bool {
 	return true
 }
 
+// parseFailedMessage is Penny's reply when the command parser fails and the text is
+// not one short plain item. It says the list is unchanged because it is.
+const parseFailedMessage = "I couldn't do that just now. Your list is unchanged. Please try again in a minute."
+
+// fallbackItemName returns the one list item to write when the command parser has
+// failed, or "" when nothing may be written. Only a short plain item qualifies: not
+// a command or meal request, no comma or newline, 60 bytes at most. The name is the
+// text with tags stripped and trimmed, and it must itself still read as a plain item
+// (so tags cannot hide a command, and "<b></b>" is nothing).
+func fallbackItemName(text string) string {
+	if !isSimpleAddInput(text) || len(text) > 60 || strings.ContainsAny(text, ",\n") {
+		return ""
+	}
+	name := strings.TrimSpace(stripHTML(text))
+	if !isSimpleAddInput(name) {
+		return ""
+	}
+	return name
+}
+
 // handleTextCommand processes natural language text commands via Claude parsing.
 func (s *Server) handleTextCommand(w http.ResponseWriter, r *http.Request, session Session, text string, hhIDs []string) {
 	start := time.Now()
@@ -206,22 +226,36 @@ func (s *Server) buildSlowPathResponse(session Session, text string, hhIDs []str
 	needsEnrichment := false
 	cmd, err := s.parseCommand(s.config.AnthropicAPIKey, text, currentItems, firstName, learningCtx)
 	if err != nil {
-		log.Printf("[parse] command error for user %s: %v — falling back to raw add", session.UserID, err)
+		// None of these branches logs the user's text: the cause is the error.
 		if isMealPhrase(text) {
 			// Don't add meal phrases as literal list items — give a helpful response instead
+			log.Printf("[parse] command error for user %s: %v — meal phrase, nothing added", session.UserID, err)
 			cmd = &ParsedCommand{
 				Action:  "search",
 				Items:   []ParsedItem{},
 				Message: "I'd love to help with that! Try telling me the specific ingredients you need — like 'chicken, rice, broccoli, soy sauce'. I'll add them to your list right away!",
 			}
-		} else {
-			// Fallback: add the raw text as an item instead of showing an error
+		} else if name := fallbackItemName(text); name != "" {
+			// One short plain item survives an outage: add it, and let the enrichment
+			// retry fill in its department, brand and emoji.
+			log.Printf("[parse] command error for user %s: %v — adding it as one plain item", session.UserID, err)
 			cmd = &ParsedCommand{
 				Action:  "add",
-				Items:   []ParsedItem{{Name: text, Department: "Other", Quantity: 1}},
-				Message: fmt.Sprintf("Added %s to your list!", text),
+				Items:   []ParsedItem{{Name: name, Department: "Other", Quantity: 1}},
+				Message: fmt.Sprintf("Added %s to your list!", name),
 			}
 			needsEnrichment = true
+		} else {
+			// A command, a list or a paragraph cannot be written as one item: it would
+			// put the sentence on the shared list, or do the opposite of what was asked
+			// ("remove the bread" becoming an item named "remove the bread"). Change
+			// nothing, in the same non-mutating shape the meal-phrase reply uses.
+			log.Printf("[parse] command error for user %s: %v — nothing added", session.UserID, err)
+			cmd = &ParsedCommand{
+				Action:  "search",
+				Items:   []ParsedItem{},
+				Message: parseFailedMessage,
+			}
 		}
 	}
 
