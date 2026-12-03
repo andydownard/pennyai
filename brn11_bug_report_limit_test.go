@@ -35,8 +35,9 @@ func TestBugReport_RateLimited(t *testing.T) {
 			t.Fatalf("report %d: got %d, want 201", i, code)
 		}
 	}
-	if code := brn11Report(server, cookie, "Problem number 6"); code != http.StatusTooManyRequests {
-		t.Errorf("sixth report: got %d, want 429", code)
+	rr := doRequest(server.handleBugReport, "POST", "/api/bug-report", map[string]string{"description": "Problem number 6"}, []*http.Cookie{cookie})
+	if body := parseJSON(rr); rr.Code != http.StatusTooManyRequests || body["error"] != "Too many reports. Try again later." {
+		t.Errorf("sixth report: got %d %v, want 429 %q", rr.Code, body, "Too many reports. Try again later.")
 	}
 	if n := brn11Rows(t, server, userID); n != 5 {
 		t.Errorf("bug_reports rows: got %d, want 5", n)

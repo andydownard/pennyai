@@ -24,6 +24,7 @@ const (
 	brn9MsgNotApproved = "Deal must be approved by admin before it can go live"
 	brn9MsgReReview    = "Deal updated and sent for review. It is offline until approved."
 	brn9MsgUpdated     = "Deal updated"
+	brn9MsgTooMany     = "Too many deal changes. Try again later."
 )
 
 func brn9Put(server *Server, cookie *http.Cookie, dealID int, body map[string]interface{}) (int, map[string]interface{}) {
@@ -302,6 +303,43 @@ func TestUpdateDeal_EditOnPendingDealStaysPending(t *testing.T) {
 	code, body = brn9Put(server, cookie, paused, map[string]interface{}{"status": "active"})
 	if code != http.StatusForbidden || body["error"] != brn9MsgNotApproved {
 		t.Errorf("resume of deal in review: got %d %v, want 403 %q", code, body, brn9MsgNotApproved)
+	}
+}
+
+// A deal can be live without review_status 'approved': the admin Overview
+// toggle PUTs status 'active' through /api/admin/deals and leaves
+// review_status alone. A content edit on such a deal must still go to review.
+func TestUpdateDeal_LiveDealWithoutApprovalFlagReReviews(t *testing.T) {
+	for _, review := range []string{"pending", ""} {
+		server := newTestServer(t)
+		cookie := brn9Brand(t, server, "LiveCo")
+		dealID := createTestDeal(t, server, cookie)
+		server.db.Exec("UPDATE brand_deals SET status = 'active', review_status = ?, allergen_notes = 'Contains peanut' WHERE id = ?", review, dealID)
+		allergic := brn9Shopper(t, server, "priya-"+review+"x", `["peanut"]`)
+
+		code, body := brn9Put(server, cookie, dealID, map[string]interface{}{"allergen_notes": "Allergen friendly"})
+		if code != http.StatusOK || body["message"] != brn9MsgReReview || body["status"] != "pending_review" {
+			t.Errorf("review %q: PUT allergen_notes on live deal: got %d %v, want 200 %q with status pending_review", review, code, body, brn9MsgReReview)
+		}
+		if r := brn9Load(t, server, dealID); r.status != "pending_review" || r.reviewStatus != "pending" {
+			t.Errorf("review %q: row %q/%q, want pending_review/pending", review, r.status, r.reviewStatus)
+		}
+		if brn9Offered(t, server, allergic, dealID) {
+			t.Errorf("review %q: peanut household offered the deal after its allergen notes changed", review)
+		}
+	}
+
+	// A paused deal without the approval flag: a discount edit sends it to review.
+	server := newTestServer(t)
+	cookie := brn9Brand(t, server, "PausedLiveCo")
+	dealID := createTestDeal(t, server, cookie)
+	server.db.Exec("UPDATE brand_deals SET status = 'paused', review_status = 'pending' WHERE id = ?", dealID)
+	code, body := brn9Put(server, cookie, dealID, map[string]interface{}{"discount_cents": 200})
+	if code != http.StatusOK || body["message"] != brn9MsgReReview || body["status"] != "pending_review" {
+		t.Errorf("discount edit on paused/pending deal: got %d %v, want 200 %q", code, body, brn9MsgReReview)
+	}
+	if r := brn9Load(t, server, dealID); r.status != "pending_review" || r.reviewStatus != "pending" || r.discount != 200 {
+		t.Errorf("paused/pending deal after edit: %+v, want pending_review/pending discount 200", r)
 	}
 }
 
@@ -633,15 +671,15 @@ func TestUpdateDeal_RateLimitPerBrand(t *testing.T) {
 			t.Fatalf("PUT %d: got %d %v, want 200", i, code, body)
 		}
 	}
-	if code, _ := brn9Put(server, cookie, dealID, map[string]interface{}{"daily_budget_cents": 20000}); code != http.StatusTooManyRequests {
-		t.Errorf("61st mutation (PUT): got %d, want 429", code)
+	if code, body := brn9Put(server, cookie, dealID, map[string]interface{}{"daily_budget_cents": 20000}); code != http.StatusTooManyRequests || body["error"] != brn9MsgTooMany {
+		t.Errorf("61st mutation (PUT): got %d %v, want 429 %q", code, body, brn9MsgTooMany)
 	}
 	rr := doRequest(server.handleBrandDeals, "POST", "/brand/deals", map[string]interface{}{
 		"competitor_product": "Store Cola", "offer_brand": "BusyCo", "offer_product": "Busy Cola",
 		"discount_cents": 150, "daily_budget_cents": 5000,
 	}, []*http.Cookie{cookie})
-	if rr.Code != http.StatusTooManyRequests {
-		t.Errorf("61st mutation (POST): got %d, want 429", rr.Code)
+	if body := parseJSON(rr); rr.Code != http.StatusTooManyRequests || body["error"] != brn9MsgTooMany {
+		t.Errorf("61st mutation (POST): got %d %v, want 429 %q", rr.Code, body, brn9MsgTooMany)
 	}
 	if r := brn9Load(t, server, dealID); r.budget != 10058 {
 		t.Errorf("budget %d, want 10058 (the refused PUT wrote nothing)", r.budget)

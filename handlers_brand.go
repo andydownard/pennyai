@@ -425,11 +425,13 @@ func (s *Server) updateBrandDeal(w http.ResponseWriter, r *http.Request, bs Bran
 	}
 
 	// Re-review: a real change to discount, why bullets or allergen notes on
-	// an approved deal (active or paused) takes it offline until an admin
-	// approves it again. Decided by the UPDATE itself from the row it writes,
-	// not from the read above. The prior review fields are left as they are.
+	// an approved deal, or on any live or resumable deal (active or paused,
+	// whatever its review flag: an admin can set status without touching
+	// review_status), takes it offline until an admin approves it again.
+	// Decided by the UPDATE itself from the row it writes, not from the read
+	// above. The prior review fields are left as they are.
 	if len(changedSQL) > 0 {
-		cond := "review_status = 'approved' AND (" + strings.Join(changedSQL, " OR ") + ")"
+		cond := "(review_status = 'approved' OR status IN ('active', 'paused')) AND (" + strings.Join(changedSQL, " OR ") + ")"
 		for _, col := range []struct{ name, value string }{
 			{"status", "'pending_review'"},
 			{"review_status", "'pending'"},
@@ -471,7 +473,8 @@ func (s *Server) updateBrandDeal(w http.ResponseWriter, r *http.Request, bs Bran
 		return
 	}
 
-	if reviewStatus == "approved" && newReviewStatus == "pending" {
+	// Decided from the row the UPDATE wrote, not from the earlier read.
+	if newStatus == "pending_review" && status != "pending_review" {
 		log.Printf("[brand-portal] deal %d sent back to review: brand user %s changed %s", dealID, bs.BrandUserID, strings.Join(changedFields, ", "))
 		writeJSON(w, http.StatusOK, map[string]string{
 			"message": "Deal updated and sent for review. It is offline until approved.",
