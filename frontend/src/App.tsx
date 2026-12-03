@@ -106,6 +106,11 @@ const SCREEN_PATHS: Record<Screen, string> = {
   'saved-lists': '/saved-lists',
 }
 
+// Screens that draw the toast themselves, so withFeedbackFAB must not draw a second one.
+// Home shows it in Penny's bar; My Lists, Share & Earn, the Dashboard and Receipts call
+// renderPennyToast() on their own. Every other signed-in screen gets it from withFeedbackFAB.
+const TOAST_OWN_SCREENS: Screen[] = ['home', 'saved-lists', 'settings-share', 'admin', 'receipts']
+
 const SCREEN_TITLES: Record<Screen, string> = {
   login: 'Sign In — Groflo',
   home: 'Shopping List — Groflo',
@@ -1978,18 +1983,6 @@ function AppInner() {
   // SHARED HELPERS — menu, toast, feedback FAB (extracted to avoid duplication)
   // =========================================================================
 
-  // CRUFT FOR REMOVAL (2026-04-16) — local FeedbackWidget disabled pending
-  // adoption of the unified autovibe widget served from
-  // https://www.rallytasks.com/shared/feedback-fab@1.js (data-auth-mode="external").
-  // See the rallytasks board Need-column P0 task for install instructions.
-  // This product has NO functional feedback widget until the unified one ships.
-  const withFeedbackFAB = (content: React.ReactNode) => (
-    <>
-      {content}
-      {false && canSubmitFeedback && <FeedbackWidget onSubmit={handleFeedbackSubmit} />}
-    </>
-  )
-
   const getActiveNav = (s: Screen): NavScreen => {
     switch (s) {
       case 'home': case 'earnings': case 'receipts': return 'home'
@@ -2061,6 +2054,22 @@ function AppInner() {
       >×</button>
     </div>
   ) : null
+
+  // CRUFT FOR REMOVAL (2026-04-16) — local FeedbackWidget disabled pending
+  // adoption of the unified autovibe widget served from
+  // https://www.rallytasks.com/shared/feedback-fab@1.js (data-auth-mode="external").
+  // See the rallytasks board Need-column P0 task for install instructions.
+  // This product has NO functional feedback widget until the unified one ships.
+  //
+  // This wrapper also draws the toast for the screens that do not draw their own (Profile, Settings,
+  // Help, Savings). Before, an error raised on one of them was never seen.
+  const withFeedbackFAB = (content: React.ReactNode) => (
+    <>
+      {content}
+      {!TOAST_OWN_SCREENS.includes(screen) && renderPennyToast()}
+      {false && canSubmitFeedback && <FeedbackWidget onSubmit={handleFeedbackSubmit} />}
+    </>
+  )
 
   const pageIcons: Record<string, React.ReactNode> = {
     'Shopping List': <PageIcon name="list" />,
