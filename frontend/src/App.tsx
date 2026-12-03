@@ -25,6 +25,7 @@ import { useSettingsState } from './hooks/useSettingsState'
 import { useSwapState, type SkippedItem } from './hooks/useSwapState'
 import { useListState } from './hooks/useListState'
 import { useChatState } from './hooks/useChatState'
+import { useListStream } from './hooks/useListStream'
 
 import { PennyAvatar } from './components/PennyAvatar'
 import { ActionSheet } from './components/ActionSheet'
@@ -269,6 +270,9 @@ function QuantityControl({ value, onChange }: {
 function AppInner() {
   // --- State ---
   const [screen, setScreenRaw] = useState<Screen>('login')
+  // The screen as of the latest render, for work that finishes after the user has moved on.
+  const screenRef = useRef(screen)
+  screenRef.current = screen
   const [navMenuOpen, setNavMenuOpen] = useState(false)
   const scrollPositions = useRef<Record<string, number>>({})
   const listAreaRef = useRef<HTMLDivElement>(null)
@@ -375,7 +379,8 @@ function AppInner() {
   })
   // Onboarding refs + syncOnboardingFlags — extracted to useChatState hook
 
-  const [pendingReceiptMode, setPendingReceiptMode] = useState(false)
+  // Bumped when a receipt has been read, so the Receipts screen loads its list again.
+  const [receiptsVersion, setReceiptsVersion] = useState(0)
 
   // --- Admin state ---
   const [isAdmin, setIsAdmin] = useState(false)
@@ -617,7 +622,6 @@ function AppInner() {
     pendingImages, setPendingImages,
     setFloatingLabels,
     setShowDoneToast, setShowFireworks,
-    setPendingReceiptMode,
     receiptInputRef,
     setEarningsTotalCents,
   })
@@ -1180,62 +1184,17 @@ function AppInner() {
     return () => document.removeEventListener('visibilitychange', onVisible)
   }, [screen])
 
-  // SSE — Real-time list synchronization via Server-Sent Events.
-  // Connects when on the home screen, falls back to polling on failure.
-  const sseRef = useRef<EventSource | null>(null)
-  const sseDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null)
-  useEffect(() => {
-    if (screen !== 'home') {
-      // Close SSE when navigating away from home
-      if (sseRef.current) {
-        sseRef.current.close()
-        sseRef.current = null
-      }
-      return
-    }
-
-    // Try to connect to SSE stream
-    let es: EventSource
-    try {
-      es = new EventSource('/api/list/stream')
-    } catch {
-      return // SSE not supported — polling fallback handles it
-    }
-    sseRef.current = es
-
-    es.addEventListener('list-update', () => {
-      // Debounce: rapid mutations shouldn't cause excessive re-fetches
-      if (sseDebounceRef.current) clearTimeout(sseDebounceRef.current)
-      sseDebounceRef.current = setTimeout(() => {
-        reloadList().catch(() => {})
-      }, 500)
-    })
-
-    // Async command results — pushed by the server after slow-path parsing completes
-    es.addEventListener('command-result', (event: MessageEvent) => {
-      try {
-        const data = JSON.parse(event.data)
-        processParseResult(data)
-      } catch (err) {
-        console.error('[sse] failed to parse command-result:', err)
-      }
-    })
-
-    es.onerror = () => {
-      // On error, close and let the existing polling/visibility fallback handle it.
-      // The browser will NOT auto-reconnect since we close explicitly on error.
-      if (sseRef.current) {
-        sseRef.current.close()
-        sseRef.current = null
-      }
-    }
-
-    return () => {
-      if (sseDebounceRef.current) clearTimeout(sseDebounceRef.current)
-      es.close()
-      sseRef.current = null
-    }
-  }, [screen])
+  // SSE — Real-time list synchronization via Server-Sent Events, while on the home screen.
+  // It reconnects after an error and reloads the list when it comes back (useListStream).
+  // Bumping the epoch closes the stream and opens a fresh one, as a change of household needs
+  // (FE-5 does that; the setter is underscored until then because noUnusedLocals is on).
+  const [sseEpoch, _setSseEpoch] = useState(0)
+  useListStream({
+    enabled: screen === 'home',
+    epoch: sseEpoch,
+    onListUpdate: () => { reloadList().catch(() => {}) },
+    onCommandResult: processParseResult,
+  })
 
   // Preload adjacent screen chunks after home loads (improves tab switching)
   const preloadedRef = useRef(false)
@@ -1714,19 +1673,6 @@ function AppInner() {
     if (!files) return
     const isCamera = e.target === cameraInputRef.current
 
-    // Receipt mode: send photo directly as receipt
-    if (pendingReceiptMode && files.length > 0) {
-      const file = files[0]
-      const reader = new FileReader()
-      reader.onload = () => {
-        const dataUrl = reader.result as string
-        handleReceiptSubmit([dataUrl])
-      }
-      reader.readAsDataURL(file)
-      e.target.value = ''
-      return
-    }
-
     // Continuous camera mode: auto-submit and re-open
     if (isCamera && cameraModeRef.current && files.length > 0) {
       cameraPhotoTakenRef.current = true
@@ -1772,6 +1718,12 @@ function AppInner() {
     haptic.tap()
     setChatLoading(true)
     typePennyHome('Reading your receipt...')
+    // Penny's bar is on the home screen only. Started from the Receipts screen, the
+    // answer is also a message there, and the list of receipts is read again.
+    const answer = (msg: string, type: 'success' | 'error' = 'success') => {
+      typePennyHome(msg)
+      if (screenRef.current === 'receipts') showToast(msg, type)
+    }
     try {
       const res = await fetch('/api/list/parse', {
         method: 'POST',
@@ -1784,21 +1736,47 @@ function AppInner() {
         if (data.checked?.length > 0) {
           const checkedIds = new Set(data.checked.map((i: ListItem) => i.id))
           setItems(prev => sortItems(prev.map(i => checkedIds.has(i.id) ? { ...i, checked: true } : i)))
-          typePennyHome(`Found ${data.checked.length} item${data.checked.length !== 1 ? 's' : ''} on your receipt — checked them off!`)
+          answer(`Found ${data.checked.length} item${data.checked.length !== 1 ? 's' : ''} on your receipt — checked them off!`)
         } else {
-          typePennyHome(data.message || 'Receipt processed!')
+          answer(data.message || 'Receipt processed!')
         }
+        if (screenRef.current === 'receipts') setReceiptsVersion(v => v + 1)
       } else {
-        typePennyHome('Hmm, I couldn\'t read that receipt. Try a clearer photo?')
+        answer('Hmm, I couldn\'t read that receipt. Try a clearer photo?', 'error')
       }
     } catch {
-      typePennyHome('Connection hiccup — try again in a moment.')
+      answer('Connection hiccup — try again in a moment.', 'error')
     }
     finally {
       setChatLoading(false)
-      setPendingReceiptMode(false)
     }
   }
+
+  // A photo chosen for a receipt. Only this input sends a receipt, and it does so for the
+  // photo it was given. No mode is left armed, so a picker that is cancelled changes nothing
+  // and the list photo inputs can never post a receipt.
+  const handleReceiptFile = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0]
+    e.target.value = ''
+    if (!file) return
+    const reader = new FileReader()
+    reader.onload = () => { handleReceiptSubmit([reader.result as string]) }
+    reader.readAsDataURL(file)
+  }
+
+  // The hidden rear-camera input for receipts. The home screen and the Receipts screen each
+  // render one, so Snap works from both.
+  const renderReceiptInput = () => (
+    <input
+      ref={receiptInputRef}
+      type="file"
+      accept="image/*"
+      capture="environment"
+      onChange={handleReceiptFile}
+      style={{ display: 'none' }}
+      aria-label="Capture receipt"
+    />
+  )
 
   // handleToggle, handleUrgentToggle, handleClaim — extracted to useListState hook
   // advanceDisambig, auto-confirm effect, handleBrandPick — extracted to useSwapState hook
@@ -2406,13 +2384,13 @@ function AppInner() {
         {renderPageHeader('Receipts', 'receipts')}
         <div style={{ flex: 1, overflowY: 'auto', overscrollBehavior: 'none', WebkitOverflowScrolling: 'touch' }}>
           <ReceiptScreen
+            key={receiptsVersion}
             hasAcceptedSwaps={Object.keys(swapsByItemId).length > 0 || earningsTotalCents > 0}
-            onSnapReceipt={() => {
-              setPendingReceiptMode(true)
-              receiptInputRef.current?.click()
-            }}
+            onSnapReceipt={() => receiptInputRef.current?.click()}
           />
         </div>
+        {renderReceiptInput()}
+        {renderPennyToast()}
         {renderNavMenu()}
       </div>
       </ScreenTransition>
@@ -2949,10 +2927,7 @@ function AppInner() {
             if (firstTrip) setShowFireworks(true)
             typePennyHome('Trip complete — great job!')
           }}
-          onSnapReceipt={() => {
-            setPendingReceiptMode(true)
-            receiptInputRef.current?.click()
-          }}
+          onSnapReceipt={() => receiptInputRef.current?.click()}
           hasSwapsToClaim={earningsTotalCents > 0}
         />
       )}
@@ -2969,7 +2944,7 @@ function AppInner() {
                 <div style={{ fontSize: '1.5rem', fontWeight: 600, lineHeight: 1.1, fontVariantNumeric: 'tabular-nums' }}>${(tripSavings / 100).toFixed(2)}</div>
                 <div style={{ fontSize: FONT_BASE, lineHeight: 1.4 }}>You're done! Snap your receipt to claim your savings.</div>
                 <button
-                  onClick={() => { setShowDoneOverlay(false); setPendingReceiptMode(true); receiptInputRef.current?.click() }}
+                  onClick={() => { setShowDoneOverlay(false); receiptInputRef.current?.click() }}
                   style={{ minHeight: '44px', marginTop: '4px', border: 'none', borderRadius: '12px', backgroundColor: 'var(--surface)', color: 'var(--brand)', fontFamily: FONT, fontSize: FONT_LG, fontWeight: 600, cursor: 'pointer' }}
                 >Snap receipt</button>
                 <button
@@ -3060,15 +3035,7 @@ function AppInner() {
         aria-label="Take photo"
       />
       {/* Separate hidden input for receipt capture — rear camera */}
-      <input
-        ref={receiptInputRef}
-        type="file"
-        accept="image/*"
-        capture="environment"
-        onChange={handlePhotoSelect}
-        style={{ display: 'none' }}
-        aria-label="Capture receipt"
-      />
+      {renderReceiptInput()}
 
       {/* Desktop webcam capture modal */}
       {showWebcam && (

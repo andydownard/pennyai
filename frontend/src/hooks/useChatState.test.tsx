@@ -55,7 +55,6 @@ function makeOptions(over: Record<string, unknown> = {}) {
     setFloatingLabels: vi.fn(),
     setShowDoneToast: vi.fn(),
     setShowFireworks: vi.fn(),
-    setPendingReceiptMode: vi.fn(),
     receiptInputRef: { current: null } as Any,
     setEarningsTotalCents: vi.fn(),
     ...over,
@@ -533,11 +532,10 @@ describe('processParseResult: non-add actions', () => {
 
   it('done_shopping offers Snap receipt and Skip', () => {
     const click = vi.fn()
-    const { result, opts } = setup({ receiptInputRef: { current: { click } } })
+    const { result } = setup({ receiptInputRef: { current: { click } } })
     run(() => result.current.processParseResult({ action: 'done_shopping' }))
     expect(result.current.homePennyBtns.map(b => b.label)).toEqual(['Snap receipt', 'Skip'])
     run(() => result.current.homePennyBtns[0].onClick())
-    expect(opts.setPendingReceiptMode).toHaveBeenCalledWith(true)
     expect(click).toHaveBeenCalledTimes(1)
   })
 
@@ -555,25 +553,22 @@ describe('processParseResult: non-add actions', () => {
     expect(() => run(() => result.current.homePennyBtns[0].onClick())).not.toThrow()
   })
 
-  it('receipt_processed checks off matched items and leaves receipt mode', () => {
+  it('receipt_processed checks off matched items', () => {
     const { result, opts } = setup()
     run(() => result.current.processParseResult({ action: 'receipt_processed', checked: [{ id: 1, checked: true }], message: 'Checked' }))
     const updater = opts.setItems.mock.calls[0][0] as (p: ListItem[]) => ListItem[]
     expect(updater([mkItem(1), mkItem(2)]).map(i => i.checked)).toEqual([true, false])
-    expect(opts.setPendingReceiptMode).toHaveBeenCalledWith(false)
   })
 
-  it('receipt_processed with nothing matched still leaves receipt mode', () => {
+  it('receipt_processed with nothing matched changes no items', () => {
     const { result, opts } = setup()
     run(() => result.current.processParseResult({ action: 'receipt_processed' }))
     expect(opts.setItems).not.toHaveBeenCalled()
-    expect(opts.setPendingReceiptMode).toHaveBeenCalledWith(false)
   })
 
-  it('receipt_duplicate leaves receipt mode and changes no items', () => {
+  it('receipt_duplicate changes no items', () => {
     const { result, opts } = setup()
     run(() => result.current.processParseResult({ action: 'receipt_duplicate', message: 'Seen that one.' }))
-    expect(opts.setPendingReceiptMode).toHaveBeenCalledWith(false)
     expect(opts.setItems).not.toHaveBeenCalled()
   })
 
