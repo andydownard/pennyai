@@ -141,3 +141,50 @@ func TestSendTransactionalEmail_NoKey_NoRequest(t *testing.T) {
 		t.Errorf("requests = %d, want 0 without an API key", len(*calls))
 	}
 }
+
+// Regression (L24 x L11 merge): the timeout client must still send through
+// http.DefaultClient's transport, or test helpers that observe sends there
+// (countSendGrid in the brand digest tests) silently count zero and the
+// negative digest tests pass vacuously. Also proves the real SendGrid host is
+// never dialled while that transport is stubbed.
+func TestSendTransactionalEmail_UsesDefaultClientTransport(t *testing.T) {
+	server := newTestServer(t)
+	server.config.SendGridAPIKey = "test-key"
+	var seen []string
+	stubDefaultClient(t, func(r *http.Request) (*http.Response, error) {
+		seen = append(seen, r.URL.Host)
+		return stubResponse(202, ""), nil
+	})
+	if err := server.sendTransactionalEmail("a@example.com", "Hi", "<p>x</p>"); err != nil {
+		t.Fatalf("send: %v", err)
+	}
+	if len(seen) != 1 || seen[0] != "api.sendgrid.com" {
+		t.Fatalf("DefaultClient transport saw %v, want exactly [api.sendgrid.com]", seen)
+	}
+	if sendGridHTTPClient.Timeout != 15*time.Second {
+		t.Fatalf("timeout = %v, want 15s", sendGridHTTPClient.Timeout)
+	}
+}
+
+// With no DefaultClient transport set, the client falls back to
+// http.DefaultTransport, as http.DefaultClient does.
+func TestSendTransactionalEmail_FallsBackToDefaultTransport(t *testing.T) {
+	server := newTestServer(t)
+	server.config.SendGridAPIKey = "test-key"
+	oldClientT := http.DefaultClient.Transport
+	http.DefaultClient.Transport = nil
+	t.Cleanup(func() { http.DefaultClient.Transport = oldClientT })
+	n := 0
+	oldT := http.DefaultTransport
+	http.DefaultTransport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		n++
+		return stubResponse(202, ""), nil
+	})
+	t.Cleanup(func() { http.DefaultTransport = oldT })
+	if err := server.sendTransactionalEmail("a@example.com", "Hi", "<p>x</p>"); err != nil {
+		t.Fatalf("send: %v", err)
+	}
+	if n != 1 {
+		t.Fatalf("DefaultTransport saw %d requests, want 1", n)
+	}
+}

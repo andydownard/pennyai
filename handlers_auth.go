@@ -14,11 +14,26 @@ import (
 
 // sendGridURL and sendGridHTTPClient are variables so tests can point the send
 // path at a local server. The client has a timeout so a stalled SendGrid never
-// blocks the caller (the brand digest loop) forever.
+// blocks the caller (the brand digest loop) forever. It sends through the same
+// transport as http.DefaultClient (see defaultClientTransport), so the send
+// path behaves exactly as before apart from the timeout.
 var (
 	sendGridURL        = "https://api.sendgrid.com/v3/mail/send"
-	sendGridHTTPClient = &http.Client{Timeout: 15 * time.Second}
+	sendGridHTTPClient = &http.Client{Timeout: 15 * time.Second, Transport: defaultClientTransport{}}
 )
+
+// defaultClientTransport sends each request through http.DefaultClient's
+// Transport, read at call time, or http.DefaultTransport when that is nil.
+// That is the transport http.DefaultClient.Do used, so anything that observes
+// or replaces either one still sees every SendGrid request.
+type defaultClientTransport struct{}
+
+func (defaultClientTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	if t := http.DefaultClient.Transport; t != nil {
+		return t.RoundTrip(r)
+	}
+	return http.DefaultTransport.RoundTrip(r)
+}
 
 // sendTransactionalEmail sends an HTML email via SendGrid. subject and htmlBody
 // are caller-provided; the from address is always noreply@groflo.io.
