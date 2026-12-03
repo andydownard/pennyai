@@ -357,3 +357,26 @@ func TestLegalPages_UntouchedTextIsByteIdentical(t *testing.T) {
 		})
 	}
 }
+
+// TestLegalPages_OneConstantFeedsTheEffectiveDate: the Effective date is written
+// once, as a constant, and both handlers splice it in, so the two pages cannot
+// drift apart. No handler holds a date of its own. The check reads the source as
+// text so this file still compiles against the code that predates the constant.
+func TestLegalPages_OneConstantFeedsTheEffectiveDate(t *testing.T) {
+	raw, err := os.ReadFile("handlers_admin.go")
+	if err != nil {
+		t.Fatalf("read handlers_admin.go: %v", err)
+	}
+	src := string(raw)
+
+	defs := regexp.MustCompile(`(?m)^const legalEffectiveDate = "[A-Z][a-z]+ \d{1,2}, \d{4}"$`).FindAllString(src, -1)
+	if len(defs) != 1 {
+		t.Errorf("handlers_admin.go defines the Effective date %d times, want exactly one const legalEffectiveDate", len(defs))
+	}
+	if n := strings.Count(src, "`+legalEffectiveDate+`"); n != 2 {
+		t.Errorf("legalEffectiveDate is spliced into %d pages, want 2 (privacy and terms)", n)
+	}
+	if lit := regexp.MustCompile(`Effective: [A-Z][a-z]+ \d{1,2}, \d{4}`).FindString(src); lit != "" {
+		t.Errorf("a page holds its own literal date %q; both must use legalEffectiveDate", lit)
+	}
+}
