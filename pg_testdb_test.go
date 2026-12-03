@@ -176,6 +176,9 @@ func openPostgresTestDB(t *testing.T, adminURL string) (*sql.DB, *PGDB) {
 
 // TestMain drops the template database after the run.
 func TestMain(m *testing.M) {
+	// Older redeem tests exercise the enabled path; the paused default is
+	// covered in pts_redeem_test.go.
+	os.Setenv("REFERRAL_REDEEM_ENABLED", "1")
 	code := m.Run()
 	if pgTemplateName != "" {
 		if admin, err := sql.Open("pgx", postgresTestURL()); err == nil {
