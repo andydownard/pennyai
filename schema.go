@@ -560,6 +560,20 @@ func initDB(db *sql.DB) error {
 		return fmt.Errorf("creating profile_photos table: %w", err)
 	}
 
+	// inbound_emails: one claim per (user, Message-ID) so a redelivered
+	// inbound email is processed once.
+	_, err = db.Exec(`
+		CREATE TABLE IF NOT EXISTS inbound_emails (
+			user_id     TEXT NOT NULL REFERENCES users(id),
+			message_key TEXT NOT NULL,
+			created_at  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+			PRIMARY KEY (user_id, message_key)
+		)
+	`)
+	if err != nil {
+		return fmt.Errorf("creating inbound_emails table: %w", err)
+	}
+
 	// receipts: tracks receipt photo submissions for dedup
 	_, err = db.Exec(`
 		CREATE TABLE IF NOT EXISTS receipts (
