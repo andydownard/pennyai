@@ -1182,15 +1182,27 @@ function AppInner() {
 
   // SSE — Real-time list synchronization via Server-Sent Events, while on the home screen.
   // It reconnects after an error and reloads the list when it comes back (useListStream).
-  // Bumping the epoch closes the stream and opens a fresh one, as a change of household needs
-  // (FE-5 does that; the setter is underscored until then because noUnusedLocals is on).
-  const [sseEpoch, _setSseEpoch] = useState(0)
+  // Bumping the epoch closes the stream and opens a fresh one, as a change of household needs.
+  const [sseEpoch, setSseEpoch] = useState(0)
   useListStream({
     enabled: screen === 'home',
     epoch: sseEpoch,
     onListUpdate: () => { reloadList().catch(() => {}) },
     onCommandResult: processParseResult,
   })
+
+  // Joining or leaving a household changes whose list this is. Everything that was read for the
+  // old one is read again: the list, who shares it, and the stream that carries their changes
+  // (the server binds a stream to the household as of the moment it connects).
+  const refreshAfterHouseholdChange = () => {
+    reloadList().catch(() => {})
+    loadSettings()
+    setSseEpoch(e => e + 1)
+  }
+  const afterJoin = (message: string) => {
+    typePennyHome(message)
+    refreshAfterHouseholdChange()
+  }
 
   // Preload adjacent screen chunks after home loads (improves tab switching)
   const preloadedRef = useRef(false)
@@ -2210,7 +2222,7 @@ function AppInner() {
                 if (res.status === 401) { handleSessionExpired(); return }
                 if (res.ok) {
                   showToast('You left the shared list')
-                  loadSettings()
+                  refreshAfterHouseholdChange()
                 } else {
                   res.json().then(d => showToast(d?.error || 'Something went wrong — please try again', 'error')).catch(() => showToast('Something went wrong — please try again', 'error'))
                 }
@@ -3125,7 +3137,7 @@ function AppInner() {
           code={joinPromptCode}
           inHousehold={joinPromptInHousehold}
           source={joinPromptSource}
-          onJoined={(msg) => typePennyHome(msg)}
+          onJoined={afterJoin}
           onError={(msg) => showToast(msg, 'error')}
           onClose={() => setShowJoinPrompt(false)}
         />
