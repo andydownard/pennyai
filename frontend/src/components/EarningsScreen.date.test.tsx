@@ -3,7 +3,7 @@
 // "Invalid Date". Rows written by the old SQLite code are zone-less
 // ("2026-11-03 10:00:00", UTC) and must keep working.
 
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { render, screen } from '@testing-library/react'
 
 vi.mock('../api', () => ({ fetchAPI: vi.fn() }))
@@ -31,6 +31,7 @@ const dated = (month: string, day: number, year: number) =>
 
 describe('EarningsScreen dates', () => {
   beforeEach(() => vi.mocked(fetchAPI).mockReset())
+  afterEach(() => vi.unstubAllEnvs())
 
   it('shows the date of an RFC 3339 timestamp with a Z, fractional seconds and all', async () => {
     load([tx(1, '2026-11-05T12:00:00.123456Z')])
@@ -56,11 +57,13 @@ describe('EarningsScreen dates', () => {
   })
 
   it('reads a zone-less timestamp as UTC, whatever the browser would assume', async () => {
-    // 02:00 UTC on Nov 3 is still Nov 2 anywhere west of UTC-2, where a browser that
-    // reads a zone-less string as local time would show Nov 3. (In UTC and east of it
-    // both readings agree, so this only bites on machines west of UTC-2.)
-    const asUtc = new Date('2026-11-03T02:00:00Z')
-      .toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })
+    // Pin a zone west of UTC so the test bites on any machine (CI runs in UTC, where both
+    // readings agree): 02:00 UTC on Nov 3 is still Nov 2 in Los Angeles, and a browser that
+    // reads a zone-less string as local time would show Nov 3.
+    vi.stubEnv('TZ', 'America/Los_Angeles')
+    const show = (d: Date) => d.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })
+    const asUtc = show(new Date('2026-11-03T02:00:00Z'))
+    expect(show(new Date('2026-11-03 02:00:00'))).not.toBe(asUtc) // the premise: the two readings differ here
     load([tx(1, '2026-11-03 02:00:00')])
     expect(await screen.findByText(asUtc)).toBeInTheDocument()
   })

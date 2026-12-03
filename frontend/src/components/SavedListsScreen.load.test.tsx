@@ -49,7 +49,10 @@ function setup() {
 
 const loadCalls = (f: ReturnType<typeof vi.fn>) => f.mock.calls.filter(c => String(c[0]).endsWith('/load'))
 
-afterEach(() => { vi.unstubAllGlobals() })
+afterEach(() => {
+  vi.unstubAllGlobals()
+  vi.unstubAllEnvs()
+})
 
 describe('SavedListsScreen age', () => {
   it('shows how long ago a list was made when the server sends only created_at', async () => {
@@ -74,7 +77,9 @@ describe('SavedListsScreen age', () => {
   })
 
   it('reads a legacy zone-less timestamp as UTC', async () => {
-    // Read as local time this would be off by the machine's whole UTC offset.
+    // Pin a zone away from UTC so the test bites on any machine (CI runs in UTC): read as
+    // local time, this string would be hours in the future and show "just now".
+    vi.stubEnv('TZ', 'America/Los_Angeles')
     const zoneless = new Date(Date.now() - 5 * MIN).toISOString().slice(0, 19).replace('T', ' ')
     mockFetch(() => resp(true, [row({ created_at: zoneless })]))
     setup()
