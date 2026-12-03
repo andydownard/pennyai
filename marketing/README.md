@@ -9,7 +9,7 @@ Canonical Netlify-deployed marketing site for **Groflo** (formerly Thriftly), an
 | Path | Purpose | Deploys to |
 |---|---|---|
 | `src/` | React 19 + TypeScript + Vite SPA — pages, components, hooks, styles | `groflo.io` (Netlify) |
-| `netlify/functions/` | Serverless functions (`feedback.mts`, `campaign-lead.mts`) | Netlify Functions |
+| `netlify/functions/` | Serverless functions: `campaign-lead.mts`; `feedback.mts` is retired and answers 410 (2026-12-02) | Netlify Functions |
 | `supabase/migrations/` | SQL migrations for the Supabase tables the functions write to | Supabase project |
 | `deck/` | Investor deck — Node.js + SQLite, Twilio Verify SMS auth | Railway (separate service) |
 | `archive/` | Historical panel reviews + marketing decisions | — |

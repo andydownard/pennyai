@@ -3,6 +3,8 @@
 > **Status:** Draft v1 — March 2026
 > **Author:** Product Team (PM, UX, Architect, Staff Dev)
 > **Based on:** 3 focus group panels (18 participants total): 6 grocery shoppers, 6 CPG brand PMs, 6 receipt/fraud/compliance specialists
+>
+> Sections 1 to 11 are the March 2026 design. What the code does today, after the 2026-12-02 remediation, is in [section 12](#12-as-built-2026-12-02); where they differ, section 12 wins.
 
 ---
 
@@ -690,3 +692,45 @@ These emerged across all three focus groups as trust-destroying behaviors:
 - **User confirmation flywheel:** Confirmations feed abbreviation DB → matching improves → fewer confirmations needed → better UX. Build the feedback loop in MVP.
 - **30-day payout delay as MVP fraud defense:** Simple, effective, no engineering complexity. Buys time to build more sophisticated fraud detection.
 - **Thriftly as trusted intermediary:** The privacy boundary (brands never see receipt images) is a competitive moat, not just compliance. Emphasize in brand sales.
+
+---
+
+## 12. As built (2026-12-02)
+
+What the code does after the 2026-12-02 remediation. The endpoints differ from section 3.5 and 4.4: swaps are accepted through `POST /api/list/parse` with the text `accept_swap`, and offers are listed by `GET /api/list/swaps`.
+
+### 12.1 Offers and accepts
+
+- **Offer listing.** `GET /api/list/swaps` lists only offers whose deal is `status = 'active'`, has started (`starts_at <= now`), has not ended (`ends_at` null or `>= now`) and is under budget (`total_budget_cents = 0`, or `budget_spent_cents < total_budget_cents`). This is the offer generator's rule in `handlers_swap.go`. Expired or exhausted deals keep `status = 'active'` in the database; nothing sweeps them, and they are filtered at read time.
+- **Accept needs a live offer.** `accept_swap` answers 400 "Deal no longer available" unless all of these hold: `swap_item_id > 0`; the item is on the caller's household list; the deal is active and inside its `starts_at`/`ends_at` window; and an `offered` `swap_events` row exists for this user, deal and item with no later `declined` row. An offer whose list item was deleted or re-created can no longer be accepted. The JSON shape is unchanged.
+- **Gates inside the transaction.** The accept re-checks, inside its transaction, the fully_free fraud gates (72-hour account age, which fails closed when `created_at` cannot be read; a Clerk identity when `require_verified_identity = 1`; one accept per household per deal, serialised by the advisory lock `swap_ff:h:<household>:<deal>` or `swap_ff:u:<user>:<deal>`) and the allergen hard filter. An ineligible accept answers 400 "Deal no longer available".
+- **Allergen hard filter.** Matches singular forms and a fixed synonym map (`allergenSynonyms`, `handlers_swap.go`), ignores blank allergens, and blocks any deal with blank `allergen_notes` for a household that has declared an allergen (REB-11 default; open decision for Andy).
+- **Decline** (`decline_swap`) is unchanged: it still stores a client-supplied item and deal id with no offer check (REB-D7).
+
+### 12.2 Receipt confirmation
+
+- `POST /api/receipts/{id}/confirm` accepts the request field `matched_name` and ignores it. Confirming can only promote the server's own match (confidence low or medium to high), and only once; a replay answers `confirmed: 0`. Only server values feed `retailer_abbreviations`. 30 requests per user per hour (429 over that).
+- `verifySwapPurchases` is still check-then-insert and matches a line by substring on `offer_product` or `offer_brand`; storage-level uniqueness is REB-6 (next run).
+
+### 12.3 fully_free verification
+
+- `POST /api/receipt/verify` needs a server-side `verified` `swap_claims` row for the rebate's swap event, owned by the caller, on a receipt the caller scanned. The receipt needs a high or medium confidence line with `price_cents > 0` whose `matched_name` contains the offer product or brand. Without one it answers 409 `{error: "Scan your receipt first"}` and writes nothing; the rate-limit slot stays consumed.
+- The rebate amount is the cheapest qualifying receipt line price, capped at `max_rebate_cents`. `receipt_price_cents` and `receipt_image` are accepted and ignored; `swap_rebates.receipt_image_url` is written as `''`. Response keys are unchanged.
+- No client calls this endpoint yet (REB-D1), so shoppers cannot complete a fully_free rebate in the app.
+
+### 12.4 Payouts
+
+- **Payable rule.** A `pending` swap rebate is payable only when a `verified` `swap_claims` row for the same `swap_event_id` and `user_id` has `payout_held_until <= NOW()`. A `verified` fully_free rebate is payable once `verified_at` is at least 30 days old (`rebateHoldDays`, `handlers_admin.go`). A `verified` row with a NULL `verified_at`, and any `pending_purchase` row, is never payable. Nothing changes at accept time: the rebate row, `swap_credits_cents` and the "saved" message stay as before.
+- `GET /api/admin/payouts` lists payable rebates per user; each entry gains `rebate_ids` (ascending).
+- `POST /api/admin/payouts` takes optional `rebate_ids` (int array, at most 500, distinct, positive) and `expected_total_cents`. With `rebate_ids` it issues exactly those rows in one transaction, or answers 409 `{error: "Payout list changed. Reload and try again."}` when any id is missing, belongs to another user, is not payable, or the sum differs from `expected_total_cents`. The response gains `total_cents`. The legacy `{user_id}` body still issues every payable rebate of that user. 60 POSTs per admin per 10 minutes. Admin "Mark Paid" sends `{user_id, rebate_ids, expected_total_cents}`. Issuing moves no money and writes no ledger row; payment is still a manual step.
+- `GET /api/admin/dashboard` adds `rebates_verified_cents` and `rebates_pending_purchase_cents`; `rebates_pending_cents` and `rebates_issued_cents` are unchanged (the pending figure still includes unproven rows).
+- `GET /api/earnings`: `original_item_name` is empty unless the swapped item belongs to someone in the caller's household.
+
+### 12.5 Schema added
+
+- `swap_rebates.issued_at` (TIMESTAMPTZ) and `swap_rebates.issued_by` (TEXT NOT NULL DEFAULT '', the admin's `users.id`), set when a rebate is marked issued.
+- `brand_deals.demo_retired_at` (TIMESTAMPTZ, nullable). See [DEPLOYMENT.md](./DEPLOYMENT.md), "Demo swap deals".
+
+### 12.6 Not yet decided
+
+How brands are charged for accepted swaps (REB-13, BRN-12), what counts as proof of purchase (REB-5), and the payout rule for swaps that are not fully_free (REB-9) are open decisions for Andy, listed in [INBOX.md](./INBOX.md).

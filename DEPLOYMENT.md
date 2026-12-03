@@ -52,7 +52,7 @@ gh pr create --base main --head feature/your-feature-name --title "Short descrip
 
 ### 4. Merge into `main`
 
-Review, then squash-merge via GitHub. CI (GitHub Actions) runs: Go tests on a `postgres:16` service container, test-to-code ratio, `go vet`, frontend typecheck and tests. A failing Go test now fails the job.
+Review, then squash-merge via GitHub. CI (GitHub Actions) runs four jobs; see CI Checks below. A failing test fails its job.
 
 ### 5. Railway Deploys `main`
 
@@ -74,6 +74,30 @@ curl -s https://groflo.rallytasks.com/health
 - **Platform:** Railway, project `rally`, service `pennyai` (auto-deploy from `main`; `railway.toml` selects the Dockerfile builder)
 - **URL:** `https://groflo.rallytasks.com`
 - **Not attached to any service:** `app.groflo.io`, `brands.groflo.io`, `penny.rallytasks.com`, `groflo.io`. The brand portal and the marketing site therefore have no host.
+- **Service worker** (`frontend/public/sw.js`): same-origin GET only; cross-origin requests (Clerk, image CDNs) and non-GET requests are never intercepted. Cache name `groflo-v8`: bump it whenever the caching policy changes, because activation purges every other cache. Only ok responses are cached (navigations: ok; stale-while-revalidate images: ok and basic).
+- **List stream:** `GET /api/list/stream` (SSE). The frontend hook `useListStream` (`enabled`, `epoch`, `onListUpdate`, `onCommandResult`) leaves the browser's own retry alone while the stream is CONNECTING; once it is CLOSED it opens a new stream after 1 s, doubling to 30 s, one attempt at a time, and reloads the list after an error to catch up. A 401 cannot be seen on an EventSource; the next ordinary request handles it.
+
+### Schema additions (2026-12-02)
+
+All are additive (`CREATE TABLE IF NOT EXISTS` / `addColumnIfNotExists`) and run on boot.
+
+| Table / column | Type | Purpose |
+|---|---|---|
+| `users.referred_by` | TEXT NOT NULL DEFAULT '' | Who first earned Share & Earn points for this user. `initDB` backfills it from `referrals` (earliest row) and `household_members.invited_by`. |
+| `brand_deals.demo_retired_at` | TIMESTAMPTZ, nullable | Set once when a seeded demo deal is paused on boot; a stamped row is never touched again. |
+| `swap_rebates.issued_at`, `swap_rebates.issued_by` | TIMESTAMPTZ; TEXT NOT NULL DEFAULT '' | When, and by which admin (`users.id`), a rebate was marked issued. |
+| `inbound_emails` | `user_id TEXT REFERENCES users(id)`, `message_key TEXT`, `created_at TIMESTAMPTZ`, PK `(user_id, message_key)` | One claim per inbound email per user. Never pruned yet. |
+
+### API contract changes (2026-12-02)
+
+Money, swap and payout endpoints: [TECH_DESIGN_PENNY_SWAPS.md](./TECH_DESIGN_PENNY_SWAPS.md), section 12. Security-relevant endpoints (inbound email, Stripe, brand accounts, avatars, places, invites, share links, points): [SECURITY.md](./SECURITY.md). List endpoints:
+
+- **`POST /api/list/parse` with `X-Async: 1`** answers 202 `{action: "processing"}` only while the same user has a live list stream (a housemate's stream does not count); the real ParseResponse then arrives once as the SSE event `command-result`. With no live stream for that user, the command runs in the request and returns the full ParseResponse with 201. A missing header, or any value other than `1`, is always synchronous.
+- **`PATCH /api/list/{id}/toggle`, `/urgent`, `/claim`** accept an optional JSON body `{"checked": bool}`, `{"urgent": bool}` or `{"claimed": bool}`. With the key, the server sets that state, and a repeat changes nothing and records no history. Without a body, or with an invalid one, the old flip applies. `claimed: false` releases only the caller's own claim. All three answer 404 for an item outside the caller's household.
+- **`PATCH /api/list/{id}`** answers 404 and records no history for an item outside the household; 400 for a name over 200 bytes, brand over 100, size over 100 or notes over 500.
+- **`POST /api/list/brand-resolve`**: 60 calls per user per hour (429 over that).
+- **`POST /api/saved-lists`**: 400 for more than 500 items ("Too many items.") or a name over 200 bytes ("Name is too long"). **`POST /api/saved-lists/{id}/merge`**: 400 for more than 500 items. Both skip any item whose name is over 200 bytes.
+- **Natural-language update:** an update that leaves out the department or quantity keeps the item's current values; an update naming an invalid department is ignored instead of moving the item to Other.
 
 ---
 
@@ -94,13 +118,18 @@ The build validates frontend output — checks for `index.html`, JS bundles, and
 
 Runs on push to `main` and PRs to `main`:
 
-| Check | Command | Requirement |
-|-------|---------|-------------|
-| Go tests (PostgreSQL 16) | `go test -count=1 -race -timeout 20m ./...` | Zero failures |
-| Test-to-code ratio | `bash scripts/check-test-ratio.sh --ci` | >= 1.3x |
-| Go vet | `go vet ./...` | Clean |
-| Frontend type check | `tsc --noEmit` | Clean |
-| Frontend build | `vite build` | Succeeds |
+| Job | What it runs | Requirement |
+|-----|--------------|-------------|
+| Go (`test`) | `go test -count=1 -race -timeout 20m ./...` on a `postgres:16` service, `go vet ./...`, `go build`, `bash scripts/check-test-ratio.sh --ci` | Zero failures, clean vet, ratio >= 1.3x |
+| `frontend` | `tsc --noEmit`, vitest, `vite build` | Clean |
+| `frontend-brand` | `npm ci`, `npm run build` | Succeeds |
+| `e2e` | Playwright against a `postgres:16` service; results uploaded on failure | Zero failures |
+
+The workflow token is read-only (`permissions: contents: read`) and checkouts use `persist-credentials: false`. The e2e job has not yet run on GitHub runners; its first runs may fail for environment reasons (the 60-second web server start in `frontend/playwright.config.ts`, a missing `createdb`). Whether `frontend-brand` and `e2e` become required checks is a branch-protection setting for Andy.
+
+`scripts/check-test-ratio.sh` counts git-tracked Go files (a `find` fallback outside git, excluding `.claude` and `node_modules`). `scripts/test-postgres.sh` records each chunk's exit status in `<chunk>.rc`, fails when any chunk did not exit 0, and prints `bad chunks: N`.
+
+The Go test template (`pg_testdb_test.go`) calls `seedDeals` after `initDB`, so tests still see the demo deals; the Playwright web server sets `SEED_DEMO_DEALS=1`.
 
 ---
 
@@ -132,8 +161,16 @@ CLERK_FRONTEND_API_ORIGIN=
 ADMIN_CLERK_USER_IDS=
 
 # Inbound email webhook: the ?secret= on the SendGrid Inbound Parse URL.
-# Required whenever WEBHOOK_BASE_URL is set.
+# Required. Unset means every inbound email is rejected with 403 (except
+# under TEST_MODE), and the boot log warns.
 EMAIL_WEBHOOK_SECRET=
+
+# Stripe (brand deposits). Set both or neither. Without STRIPE_SECRET_KEY,
+# POST /brand/deposit answers 503; without STRIPE_WEBHOOK_SECRET, the
+# webhook answers 503 and paid deposits are not credited (the boot log warns
+# when only the secret key is set).
+STRIPE_SECRET_KEY=
+STRIPE_WEBHOOK_SECRET=
 
 # AI
 ANTHROPIC_API_KEY=
@@ -146,7 +183,19 @@ SENDGRID_API_KEY=
 NPS_INTERVAL_DAYS=
 SENTRY_DSN=
 POSTHOG_API_KEY=
+
+# Leave unset on Railway (see below)
+REFERRAL_REDEEM_ENABLED=
 ```
+
+**Never set on Railway:**
+
+- `REFERRAL_REDEEM_ENABLED`: points redemption is paused (503, nothing written) unless this is exactly `1`. Unset is the production default. Setting it is not a safe rollback: it deducts points again with no payee, no fulfilment and no payout path.
+- `SEED_DEMO_DEALS`: local development only. When it is `1` and `RAILWAY_ENVIRONMENT_NAME` is empty, `initDB` seeds the 8 demo swap deals into an empty `brand_deals` table. On Railway it is ignored.
+
+### Demo swap deals
+
+No brand agreed to the 8 demo deals (skippy→Jif, lacroix→Waterloo, tide→All Free Clear, ragu→Rao's, archer→Chomps, cheerios→Magic Spoon, folgers→Counter Culture, oreo→Partake). A boot without the opt-in sets `status = 'paused'` and `demo_retired_at = NOW()` once on brand-less active rows whose (competitor_product, offer_brand) pair is a demo pair. A stamped row is never touched again, so an admin can reactivate a real agreement and it stays active. Admin-created ownerless deals on other pairs are never touched. A local `go run .` without the opt-in also pauses previously seeded demo deals; set `SEED_DEMO_DEALS=1` to see demo swaps locally. Rollback: revert the commit, then `UPDATE brand_deals SET status='active' WHERE demo_retired_at IS NOT NULL`.
 
 Frontend build values (`VITE_CLERK_PUBLISHABLE_KEY`, `VITE_CLERK_SIGN_IN_URL`, `VITE_CLERK_DOMAIN`, `VITE_ALLOWED_REDIRECT_ORIGINS`, `VITE_APP_URL`, `VITE_BRAND_PORTAL_URL`, `VITE_POSTHOG_KEY`) are Docker build args: Railway passes a service variable to the build only when the Dockerfile declares it as an `ARG`. `VITE_CLERK_DOMAIN` switches the frontend to satellite mode; leave it unset for first-party Clerk.
 
@@ -160,7 +209,27 @@ Frontend build values (`VITE_CLERK_PUBLISHABLE_KEY`, `VITE_CLERK_SIGN_IN_URL`, `
 
 - **Endpoint:** `GET /health` → returns `{"status":"ok","frontend_ok":true,"db_ok":true}`
 - **Railway:** healthcheck timeout 120s, restart on failure (max 5 retries)
-- **Uptime monitor:** `.github/workflows/uptime.yml` checks every 5 minutes. It still points at the retired `app.thrift.ly` host and needs repointing (see [BACKLOG.md](./BACKLOG.md)).
+- **Uptime monitor:** `.github/workflows/uptime.yml` checks `https://groflo.rallytasks.com/health` every 5 minutes through `scripts/uptime-check.sh`, which answers `up`, `blocked` or `down`. A 403 or 429 carrying a Cloudflare header is `blocked`: health unknown, the job stays green with a warning, no redeploy, no issue. The retry runs only after a `down`. The `downtime` issue gets at most one comment per six hours, is skipped at 2,000 comments or more, and says only what the redeploy did. A recovery step closes open `downtime` issues with one "Recovered" note.
+  - Repository variable `UPTIME_AUTO_REDEPLOY`: unset means no redeploy. Set to `true` to redeploy after two `down` checks; that needs the secrets `RAILWAY_TOKEN`, `RAILWAY_SERVICE_ID` and `RAILWAY_ENV_ID`. There is no cooldown, so every 5-minute run that sees two downs redeploys again.
+  - Optional secret `UPTIME_BYPASS_TOKEN`: sent as the `X-Uptime-Token` header. Pair it with a Cloudflare WAF skip rule for `/health` that matches that header; without it the monitor reports `blocked` while Cloudflare challenges GitHub runners.
+
+### Boot warnings
+
+The server logs a warning, and still boots, when `EMAIL_WEBHOOK_SECRET` is empty outside `TEST_MODE`, and when `STRIPE_SECRET_KEY` is set without `STRIPE_WEBHOOK_SECRET` ("deposits will be charged but never credited").
+
+### Operator actions after the 2026-12-02 remediation
+
+1. Set `EMAIL_WEBHOOK_SECRET` on the `pennyai` service and put the same value on the SendGrid Inbound Parse URL as `?secret=...`, or inbound email stops. Make sure Inbound Parse posts the `SPF`, `dkim` and `envelope` fields (the default; not raw mode): mail without an aligned DKIM pass or SPF pass is silently ignored.
+2. If `STRIPE_SECRET_KEY` is set, set `STRIPE_WEBHOOK_SECRET` too, before any brand deposit. Otherwise the webhook answers 503 and Stripe retries for up to 3 days.
+3. Rotate `GEMINI_API_KEY` and `BLUECART_API_KEY` if either was ever set in production: past logs may hold them in request URLs.
+4. Do not set `SEED_DEMO_DEALS` or `REFERRAL_REDEEM_ENABLED` on Railway.
+5. After deploy, look for `[deals] retired N seeded demo deals (status paused)` in the logs (N up to 8 on the first boot, silence later) and check `SELECT status, demo_retired_at FROM brand_deals WHERE brand_user_id IS NULL`. Review the paused deals and anything accrued against them (open decision HYG-1).
+6. Before the first payout run, review `swap_rebates` rows with `status = 'verified'` and `verified_at` over 30 days old: they now appear in the payout queue, and rows verified before the fix have no proof of purchase. Expect the queue to be short until shoppers verify purchases by receipt scan.
+7. Someone with database access runs `SELECT COUNT(*), SUM(amount_cents) FROM redemptions` (and the count `WHERE status = 'pending'`) on production and reports the result to Andy. Each row is a user who was told $10 would be sent.
+8. Optional: check for brand logos with `logo_mime = 'image/svg+xml'`; they now answer 404 and show the monogram.
+9. Optional: review `[Brand Portal]` entries in `CONSIDER_FOR_ROADMAP.md` and `MUST_HAVES.md` added by self-registered brands before the fix.
+10. To grant a brand premium until a grant path exists: `INSERT INTO brand_subscriptions (brand_user_id, tier) VALUES (<id>, 'premium') ON CONFLICT (brand_user_id) DO UPDATE SET tier = 'premium'`.
+11. Uptime: leave `UPTIME_AUTO_REDEPLOY` unset unless Andy decides otherwise; add the Cloudflare skip rule and `UPTIME_BYPASS_TOKEN` if real health checks are wanted; stale `downtime` issues close on the first run that sees the app up, or close them by hand.
 
 ---
 
@@ -177,7 +246,7 @@ Frontend build values (`VITE_CLERK_PUBLISHABLE_KEY`, `VITE_CLERK_SIGN_IN_URL`, `
 
 ## Checklist Before Merging to `main`
 
-- [ ] All Go tests pass (`go test -count=1 ./...` and `scripts/test-postgres.sh`)
+- [ ] All Go tests pass (`go test -count=1 ./...` and `scripts/test-postgres.sh`, which fails on any chunk that did not exit 0)
 - [ ] Test-to-code ratio >= 1.3x
 - [ ] Frontend builds without errors
 - [ ] E2E tests pass

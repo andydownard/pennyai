@@ -10,7 +10,7 @@
 
 ### P0 — Launch Blockers
 
-- **`feedback.mts` idempotency guard.** CLAUDE.md "Idempotency & Mutation Safety" requires it. Documented in `INBOX.md` 2026-04-13 and in test `KNOWN GAP: duplicate POST currently creates two rows`. Three-file change: migration + function + `FeedbackWidget.tsx`. Blocks CLAUDE.md compliance audit.
+- **Moot 2026-12-02: `feedback.mts` is retired and answers 410.** Was: **`feedback.mts` idempotency guard.** CLAUDE.md "Idempotency & Mutation Safety" requires it. Documented in `INBOX.md` 2026-04-13 and in test `KNOWN GAP: duplicate POST currently creates two rows`. Three-file change: migration + function + `FeedbackWidget.tsx`. Blocks CLAUDE.md compliance audit.
 - **Netlify env vars set in production.** `BRAND_PORTAL_URL`, `IP_HASH_SALT`, `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`. Missing any returns 500 from `campaign-lead.mts` to real brand visitors.
 - **Supabase migration `002_campaign_leads.sql` applied to prod.** Required before `campaign-lead.mts` deploy. Idempotent SQL.
 - **Brand-portal lead pickup.** `brands.groflo.io` does not yet read `?from=campaign_signup&lead=<id>`. Without portal-side wiring, brands land on a blank login screen after submitting their brief. Cross-repo: needs work in `pennyai/handlers_brand_auth.go`.
@@ -53,12 +53,12 @@
   - `eslint.config.js` adds `no-unused-vars` `_`-prefix exception (standard convention).
   - `.env.example` + `DEPLOYMENT.md` purged of `VITE_STRIPE_PUBLISHABLE_KEY`; added `VITE_BRAND_PORTAL_URL`, `BRAND_PORTAL_URL`, `IP_HASH_SALT`.
   - Final state: lint clean, build clean, **1002/1002 tests pass** across 18 files.
-- **2026-04-07 — Phase 0 Groflo rebrand.** Privacy + Terms with full A2P 10DLC compliance, marketing copy refresh, `groflo.io` DNS live. Component CTAs route through `VITE_APP_URL` (commit `4505da4`). Remaining phases (Twilio re-vetting, DNS cutover, Rally login federation, Stripe Connect consolidation, internal identifier sweep) tracked in `pennyai/GROFLO_REBRAND_SPRINT.md`.
+- **2026-04-07 — Phase 0 Groflo rebrand.** Privacy + Terms with full A2P 10DLC compliance, marketing copy refresh, `groflo.io` DNS live. Component CTAs route through `VITE_APP_URL` (commit `4505da4`). Remaining phases (Twilio re-vetting, DNS cutover, Rally login federation, Stripe Connect consolidation, internal identifier sweep) tracked in `pennyai/GROFLO_REBRAND_SPRINT.md`. _(Historical. Superseded 2026-12-02: the marketing Privacy and Terms now mirror the app's text in `handlers_admin.go`, with no texting language; `LegalNoTexting.test.tsx` enforces it.)_
 
 ### 2026-03
 
 - **Marketing site multi-page SPA.** Home, For Brands, Pricing, Campaign Signup, About, Privacy, Terms, NotFound. React 19 + TypeScript + Vite + React Router 7. Vanilla CSS with custom properties.
-- **Privacy + Terms canonical legal pages** with CTIA-required language for Twilio A2P 10DLC vetting (12-section Privacy, 13-section Terms). Tests in `__tests__/Privacy.test.tsx` + `Terms.test.tsx` enforce required language.
+- **Privacy + Terms canonical legal pages** with CTIA-required language for Twilio A2P 10DLC vetting (12-section Privacy, 13-section Terms). Tests in `__tests__/Privacy.test.tsx` + `Terms.test.tsx` enforce required language. _(Historical. Superseded 2026-12-02: the marketing Privacy and Terms now mirror the app's text in `handlers_admin.go`, with no texting language; `LegalNoTexting.test.tsx` enforces it.)_
 - **GA4 tracking** — beginning to see funnel data. (Per `archive/MARKETING-PANEL-2026-03-09.md`.)
 - **Investor deck** at `deck/` — Twilio Verify SMS auth, feedback widget with GitHub issue creation, slide view analytics, deployed on Railway.
 - **Deck idempotency + auth hardening.** All state-mutating endpoints (feedback, sessions, audit, slide views) follow CLAUDE.md "Idempotency & Mutation Safety" rules.
