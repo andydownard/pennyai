@@ -6,97 +6,177 @@ on:
     - cron: '*/5 * * * *'
   workflow_dispatch: # Allow manual trigger
 
-# Needed so the "Create GitHub issue on persistent downtime" step can write
-# issues (default GITHUB_TOKEN is read-only → was 403'ing).
+# Needed so the issue steps can write issues (the default GITHUB_TOKEN is
+# read-only). Nothing here needs more.
 permissions:
   issues: write
   contents: read
+
+# One run at a time. Two overlapping runs could each find no open downtime
+# issue and each open one; the second run waits for the first instead.
+concurrency:
+  group: uptime-monitor
+  cancel-in-progress: false
+
+env:
+  HEALTH_URL: https://groflo.rallytasks.com/health
+
+# Settings (repository Settings > Secrets and variables > Actions):
+#   UPTIME_BYPASS_TOKEN   secret, optional. Sent as X-Uptime-Token so a Cloudflare
+#                         skip rule for /health can let this monitor through.
+#                         Without it Cloudflare may answer the runner with a 403
+#                         challenge; the run then ends green with a warning
+#                         ("health unknown"), never as an outage.
+#   UPTIME_AUTO_REDEPLOY  repository variable, unset by default. Set it to 'true'
+#                         to let a confirmed outage redeploy the service. That also
+#                         needs the RAILWAY_TOKEN, RAILWAY_SERVICE_ID and
+#                         RAILWAY_ENV_ID secrets.
 
 jobs:
   health-check:
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      # scripts/uptime-check.sh answers status=up, blocked or down. It exits 0
+      # whatever it saw; the steps below decide what that means.
       - name: Check app health
         id: health
-        run: |
-          HTTP_CODE=$(curl -s -o /tmp/health_response -w "%{http_code}" --max-time 10 https://groflo.rallytasks.com/health || echo "000")
-          echo "http_code=$HTTP_CODE" >> $GITHUB_OUTPUT
-          if [ "$HTTP_CODE" = "200" ]; then
-            echo "✅ App is healthy (HTTP $HTTP_CODE)"
-            cat /tmp/health_response
-          else
-            echo "❌ App is DOWN (HTTP $HTTP_CODE)"
-            cat /tmp/health_response 2>/dev/null || true
-          fi
+        env:
+          UPTIME_BYPASS_TOKEN: ${{ secrets.UPTIME_BYPASS_TOKEN }}
+        run: bash scripts/uptime-check.sh "$HEALTH_URL"
 
-      - name: Retry health check (if first failed)
+      - name: Retry health check (only when the first one saw an outage)
         id: retry
-        if: steps.health.outputs.http_code != '200'
+        if: steps.health.outputs.status == 'down'
+        env:
+          UPTIME_BYPASS_TOKEN: ${{ secrets.UPTIME_BYPASS_TOKEN }}
         run: |
           echo "Waiting 30s before retry..."
           sleep 30
-          HTTP_CODE=$(curl -s -o /tmp/health_retry -w "%{http_code}" --max-time 10 https://groflo.rallytasks.com/health || echo "000")
-          echo "http_code=$HTTP_CODE" >> $GITHUB_OUTPUT
-          if [ "$HTTP_CODE" = "200" ]; then
-            echo "✅ App recovered on retry (HTTP $HTTP_CODE)"
-          else
-            echo "❌ App still DOWN after retry (HTTP $HTTP_CODE)"
-          fi
+          bash scripts/uptime-check.sh "$HEALTH_URL"
 
+      # Cloudflare's challenge to the runner says nothing about the app. End the
+      # job green: no redeploy, no issue.
+      - name: Report a Cloudflare block
+        if: steps.health.outputs.status == 'blocked' || steps.retry.outputs.status == 'blocked'
+        run: echo "::warning::Cloudflare blocked the runner; health unknown"
+
+      # Off unless the repository variable UPTIME_AUTO_REDEPLOY is 'true'. It needs
+      # both checks to say down, and it reports success only after Railway's
+      # answer has been checked.
       - name: Trigger Railway redeploy
-        if: steps.health.outputs.http_code != '200' && steps.retry.outputs.http_code != '200'
+        id: redeploy
+        if: steps.health.outputs.status == 'down' && steps.retry.outputs.status == 'down' && vars.UPTIME_AUTO_REDEPLOY == 'true'
         env:
           RAILWAY_TOKEN: ${{ secrets.RAILWAY_TOKEN }}
+          RAILWAY_SERVICE_ID: ${{ secrets.RAILWAY_SERVICE_ID }}
+          RAILWAY_ENV_ID: ${{ secrets.RAILWAY_ENV_ID }}
+          UPTIME_BYPASS_TOKEN: ${{ secrets.UPTIME_BYPASS_TOKEN }}
         run: |
-          if [ -z "$RAILWAY_TOKEN" ]; then
-            echo "⚠️ RAILWAY_TOKEN not set — cannot auto-redeploy"
+          if [ -z "$RAILWAY_TOKEN" ] || [ -z "$RAILWAY_SERVICE_ID" ] || [ -z "$RAILWAY_ENV_ID" ]; then
+            echo "::error::redeploy failed: RAILWAY_TOKEN, RAILWAY_SERVICE_ID and RAILWAY_ENV_ID must all be set"
             exit 1
           fi
-          echo "🔄 Triggering Railway redeploy..."
-          # Use Railway GraphQL API to trigger a redeploy
-          curl -s -X POST https://backboard.railway.app/graphql/v2 \
-            -H "Authorization: Bearer $RAILWAY_TOKEN" \
-            -H "Content-Type: application/json" \
-            -d '{
-              "query": "mutation { serviceInstanceRedeploy(serviceId: \"'"${{ secrets.RAILWAY_SERVICE_ID }}"'\", environmentId: \"'"${{ secrets.RAILWAY_ENV_ID }}"'\") }"
-            }' | tee /tmp/redeploy_response
-          echo ""
+          echo "Triggering Railway redeploy..."
+          # The ids go in as GraphQL variables, built by jq from the environment.
+          payload=$(jq -n --arg sid "$RAILWAY_SERVICE_ID" --arg eid "$RAILWAY_ENV_ID" '{
+            query: "mutation($serviceId: String!, $environmentId: String!) { serviceInstanceRedeploy(serviceId: $serviceId, environmentId: $environmentId) }",
+            variables: { serviceId: $sid, environmentId: $eid }
+          }')
+          if ! response=$(curl -sf --max-time 30 -X POST https://backboard.railway.app/graphql/v2 \
+              -H "Authorization: Bearer $RAILWAY_TOKEN" \
+              -H "Content-Type: application/json" \
+              -d "$payload"); then
+            echo "::error::redeploy failed: the Railway API did not answer with success"
+            exit 1
+          fi
+          if ! echo "$response" | jq -e '.errors == null' > /dev/null; then
+            echo "::error::redeploy failed: Railway answered with errors"
+            echo "$response" | jq -r '.errors[]?.message // empty'
+            exit 1
+          fi
           echo "Redeploy triggered. Waiting 90s for it to come up..."
           sleep 90
-          HTTP_CODE=$(curl -s -o /dev/null -w "%{http_code}" --max-time 10 https://groflo.rallytasks.com/health || echo "000")
-          if [ "$HTTP_CODE" = "200" ]; then
-            echo "✅ App recovered after redeploy"
+          result=$(bash scripts/uptime-check.sh "$HEALTH_URL")
+          echo "$result"
+          if echo "$result" | grep -qx 'status=up'; then
+            echo "App recovered after redeploy"
           else
-            echo "❌ App still down after redeploy (HTTP $HTTP_CODE) — manual intervention needed"
+            echo "::warning::App is still not healthy after the redeploy; manual intervention needed"
           fi
 
+      # Runs after a failed redeploy step too: the outage still gets its issue.
       - name: Create GitHub issue on persistent downtime
-        if: steps.health.outputs.http_code != '200' && steps.retry.outputs.http_code != '200'
+        if: ${{ !cancelled() && steps.health.outputs.status == 'down' && steps.retry.outputs.status == 'down' }}
+        uses: actions/github-script@v7
+        env:
+          REDEPLOY_OUTCOME: ${{ steps.redeploy.outcome }}
+        with:
+          script: |
+            const { owner, repo } = context.repo;
+            const url = process.env.HEALTH_URL;
+            const THROTTLE_MS = 6 * 60 * 60 * 1000;
+            const now = new Date();
+
+            // Say only what the redeploy step did. It is off unless UPTIME_AUTO_REDEPLOY is 'true'.
+            const redeployNote = {
+              success: 'An automatic redeploy was triggered.',
+              failure: 'An automatic redeploy was attempted and failed.',
+            }[process.env.REDEPLOY_OUTCOME] || 'No automatic redeploy was attempted.';
+
+            // Open downtime issues, newest first. One near GitHub's cap on comments is
+            // skipped, so a long outage moves on to a fresh issue.
+            const open = await github.paginate(github.rest.issues.listForRepo, {
+              owner, repo, state: 'open', labels: 'downtime', per_page: 100,
+            });
+            const target = open.find((i) => !i.pull_request && i.comments < 2000);
+
+            if (target) {
+              // updated_at moves with every comment, so this comments at most once per THROTTLE_MS.
+              const age = now - new Date(target.updated_at);
+              if (age < THROTTLE_MS) {
+                core.info(`Issue #${target.number} was updated ${Math.round(age / 60000)} minutes ago; not commenting again yet.`);
+                return;
+              }
+              await github.rest.issues.createComment({
+                owner, repo, issue_number: target.number,
+                body: `Still down at ${now.toISOString()}. ${redeployNote}`,
+              });
+            } else {
+              await github.rest.issues.create({
+                owner, repo,
+                title: `🚨 App down — ${now.toISOString()}`,
+                body: `The uptime monitor saw ${url} fail two checks in a row.\n\n${redeployNote}\n\nPlease investigate the Railway logs.`,
+                labels: ['downtime'],
+              });
+            }
+
+      - name: Close downtime issues once the app is back
+        if: ${{ !cancelled() && (steps.health.outputs.status == 'up' || steps.retry.outputs.status == 'up') }}
         uses: actions/github-script@v7
         with:
           script: |
-            // Check if there's already an open downtime issue
-            const issues = await github.rest.issues.listForRepo({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              state: 'open',
-              labels: 'downtime'
+            const { owner, repo } = context.repo;
+            const open = await github.paginate(github.rest.issues.listForRepo, {
+              owner, repo, state: 'open', labels: 'downtime', per_page: 100,
             });
-            if (issues.data.length > 0) {
-              // Add a comment to existing issue
-              await github.rest.issues.createComment({
-                owner: context.repo.owner,
-                repo: context.repo.repo,
-                issue_number: issues.data[0].number,
-                body: `⏰ Still down at ${new Date().toISOString()}. Auto-redeploy was attempted.`
+            for (const issue of open) {
+              if (issue.pull_request) continue;
+              // Close first. A closed issue is not listed again, so a note that fails
+              // cannot repeat on the next run.
+              await github.rest.issues.update({
+                owner, repo, issue_number: issue.number, state: 'closed', state_reason: 'completed',
               });
-            } else {
-              // Create new issue
-              await github.rest.issues.create({
-                owner: context.repo.owner,
-                repo: context.repo.repo,
-                title: `🚨 App down — ${new Date().toISOString()}`,
-                body: `The uptime monitor detected that https://groflo.rallytasks.com/health is not returning 200.\n\nAn automatic redeploy was attempted.\n\nPlease investigate Railway logs.`,
-                labels: ['downtime']
-              });
+              try {
+                await github.rest.issues.createComment({
+                  owner, repo, issue_number: issue.number,
+                  body: `Recovered: ${process.env.HEALTH_URL} answered 200 at ${new Date().toISOString()}.`,
+                });
+              } catch (error) {
+                // An issue at GitHub's cap on comments cannot take another. It is closed all the same.
+                core.warning(`Closed #${issue.number}, but could not add the recovery note: ${error.message}`);
+              }
             }

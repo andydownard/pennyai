@@ -43,30 +43,33 @@ describe('Privacy page', () => {
       expect(screen.getByText(/Your account is shared\. Your shopping list is not\./)).toBeInTheDocument()
     })
 
-    it('discloses SMS messaging consent and frequency control', () => {
+    it('says Groflo does not text and collects no phone numbers', () => {
       renderPrivacy()
       expect(
-        screen.getByRole('heading', { level: 2, name: /SMS messages and your consent/ })
+        screen.getByRole('heading', { level: 2, name: /Texting/ })
       ).toBeInTheDocument()
-      expect(screen.getByText(/Message frequency varies/)).toBeInTheDocument()
-      expect(screen.getByText(/change how often Penny texts you in Settings/i)).toBeInTheDocument()
+      expect(
+        screen.getByText('Groflo does not send or receive text messages and does not collect phone numbers.')
+      ).toBeInTheDocument()
+      expect(screen.queryAllByText(/Message frequency varies/)).toHaveLength(0)
     })
 
-    it('includes the Twilio-required mobile information disclosure verbatim', () => {
+    it('has no mobile information disclosure, because there is no SMS program', () => {
       renderPrivacy()
-      expect(screen.getByText(/We will not share your mobile information with third parties or affiliates for marketing or promotional purposes/)).toBeInTheDocument()
+      expect(screen.queryAllByText(/We will not share your mobile information/)).toHaveLength(0)
     })
 
-    it('explains STOP and HELP keywords', () => {
+    it('has no STOP or HELP keywords', () => {
       renderPrivacy()
-      expect(screen.getAllByText(/STOP/).length).toBeGreaterThan(0)
-      expect(screen.getAllByText(/HELP/).length).toBeGreaterThan(0)
+      expect(screen.queryAllByText(/STOP/)).toHaveLength(0)
+      expect(screen.queryAllByText(/HELP/)).toHaveLength(0)
     })
 
     it('lists information collected', () => {
       renderPrivacy()
       expect(screen.getByText(/Information we collect/)).toBeInTheDocument()
-      expect(screen.getByText(/Phone number/)).toBeInTheDocument()
+      expect(screen.getByText(/Email and name/)).toBeInTheDocument()
+      expect(screen.queryAllByText(/Phone number/)).toHaveLength(0)
       expect(screen.getByText(/Shopping list data/)).toBeInTheDocument()
       expect(screen.getByText(/Brand preferences and dietary attributes/)).toBeInTheDocument()
     })
@@ -76,7 +79,8 @@ describe('Privacy page', () => {
       expect(
         screen.getByRole('heading', { level: 2, name: /Service providers/ })
       ).toBeInTheDocument()
-      expect(screen.getByText('Twilio')).toBeInTheDocument()
+      expect(screen.getByText('Clerk')).toBeInTheDocument()
+      expect(screen.queryAllByText('Twilio')).toHaveLength(0)
       expect(screen.getByText('Anthropic')).toBeInTheDocument()
       expect(screen.getAllByText(/Stripe/).length).toBeGreaterThan(0)
     })

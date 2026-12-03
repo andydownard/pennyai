@@ -7,7 +7,7 @@ export default function Terms() {
       <div className="section-inner" style={{ maxWidth: 720, padding: '8rem 2rem 4rem' }}>
         <img src="/logo.svg" alt="Groflo" style={{ height: 24, marginBottom: '1.5rem' }} />
         <h1>Terms of Service</h1>
-        <p className="legal-updated">Effective: April 7, 2026</p>
+        <p className="legal-updated">Effective: December 2, 2026</p>
 
         <p>
           These terms cover your use of <strong>Groflo</strong>, the shared shopping list service operated by Groflo, Inc., and your conversations with <strong>Penny</strong>, our AI assistant. Read them. By using Groflo you accept them.
@@ -15,7 +15,7 @@ export default function Terms() {
 
         <h2>1. The service</h2>
         <p>
-          Groflo lets you and your household share a single shopping list. You can add items by typing in the app, by texting Penny, or by emailing her. Penny uses AI to organize your list, learn your brand preferences, and surface savings.
+          Groflo lets you and your household share a single shopping list. You can add items by typing in the app or by emailing Penny. Penny uses AI to organize your list, learn your brand preferences, and surface savings.
         </p>
 
         <h2>2. Your account and the Rally ecosystem</h2>
@@ -26,19 +26,9 @@ export default function Terms() {
           You are responsible for keeping your account credentials secure. Tell us right away if you think someone else has access to your account.
         </p>
 
-        <h2>3. SMS messaging program</h2>
+        <h2>3. No texting</h2>
         <p>
-          When you give Groflo your phone number you are enrolling in Penny's SMS program. By enrolling, you agree to receive recurring text messages from Penny: replies, list updates from your household, and reminders.
-        </p>
-        <ul>
-          <li><strong>Message frequency varies</strong> based on your usage and your household's activity.</li>
-          <li><strong>Message and data rates may apply.</strong></li>
-          <li>To stop messages, reply <strong>STOP</strong> to any Penny message. To get help, reply <strong>HELP</strong> to any Penny message or email <a href="mailto:support@groflo.io">support@groflo.io</a>.</li>
-          <li>Carriers are not liable for delayed or undelivered messages.</li>
-          <li>You can change how often Penny texts you at any time in Settings.</li>
-        </ul>
-        <p>
-          For details on what we collect and how we use it, see our <a href="/privacy">Privacy Policy</a>.
+          Groflo does not send or receive text messages. For help, email <a href="mailto:support@groflo.io">support@groflo.io</a>.
         </p>
 
         <h2>4. Your content</h2>
@@ -51,7 +41,7 @@ export default function Terms() {
           Groflo is free because brands pay to suggest products on your list. Brand suggestions are always labeled. You are never required to accept a suggestion.
         </p>
         <p>
-          When you accept a swap that includes a rebate, the rebate is paid to your in-app wallet. You can cash out your wallet balance through Stripe. Cash-outs are subject to Stripe's terms and may require identity verification. Rebate amounts and availability may change at any time.
+          When you accept a swap that includes a rebate, the rebate appears in Earnings. We pay rebates after we verify the purchase. Rebate amounts and availability may change at any time.
         </p>
 
         <h2>6. Acceptable use</h2>
@@ -61,7 +51,7 @@ export default function Terms() {
 
         <h2>7. Eligibility</h2>
         <p>
-          You must be at least 13 years old and have a valid US mobile phone number to use Groflo.
+          You must be at least 13 years old to use Groflo.
         </p>
 
         <h2>8. Termination</h2>

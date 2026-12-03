@@ -70,6 +70,10 @@ func TestSharedView_SharerLeftHousehold_OffersNoJoin(t *testing.T) {
 	createListItem(t, server.db, userA, "Milk", "Dairy & Eggs")
 
 	share := siShare(t, server, cookieA)
+	// A solo leave is a no-op (L23 PTS-6), so A shares the household with C
+	// first and the leave is real.
+	cookieC, _ := loginUser(t, server, "5551710013")
+	hbJoin(t, server, cookieC, hbInvite(t, server, cookieA), http.StatusOK)
 	hbLeave(t, server, cookieA)
 
 	for _, c := range []*http.Cookie{nil, cookieB} {

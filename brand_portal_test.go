@@ -722,11 +722,11 @@ func TestBrandPortal_FoundingBadge(t *testing.T) {
 	// Register the first 10 brand users — all should get "founding" badge
 	for i := 0; i < 10; i++ {
 		email := fmt.Sprintf("founding%d@brand.com", i)
-		rr := doRequest(server.handleBrandRegister, "POST", "/brand/register", map[string]string{
+		rr := doRequestFromIP(server.handleBrandRegister, "/brand/register", map[string]string{
 			"email":        email,
 			"password":     "password1234",
 			"company_name": fmt.Sprintf("FoundingCo %d", i),
-		}, nil)
+		}, fmt.Sprintf("10.1.0.%d:1234", i+1)) // distinct address per sign-up (5/hour/IP limit)
 		if rr.Code != http.StatusOK {
 			t.Fatalf("Register founding user %d: expected 200, got %d", i, rr.Code)
 		}
@@ -737,11 +737,11 @@ func TestBrandPortal_FoundingBadge(t *testing.T) {
 	}
 
 	// The 11th user should NOT get the founding badge
-	rr := doRequest(server.handleBrandRegister, "POST", "/brand/register", map[string]string{
+	rr := doRequestFromIP(server.handleBrandRegister, "/brand/register", map[string]string{
 		"email":        "notfounding@brand.com",
 		"password":     "password1234",
 		"company_name": "LateCo",
-	}, nil)
+	}, "10.1.0.200:1234")
 	if rr.Code != http.StatusOK {
 		t.Fatalf("Register 11th user: expected 200, got %d", rr.Code)
 	}

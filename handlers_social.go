@@ -11,8 +11,27 @@ import (
 )
 
 // =============================================================================
-// FAMILY INVITE FLOW
+// HOUSEHOLD INVITE FLOW
 // =============================================================================
+
+// Join, leave-household, referral claim and redeem each allow
+// socialActionsPerUserPerHour calls per user per socialActionWindow. They
+// share s.inviteLimiter under the keys "join:", "leave:", "claim:" and
+// "redeem:" plus the user id; its pruning window (inviteLinkWindow) is longer.
+const (
+	socialActionsPerUserPerHour = 20
+	socialActionWindow          = time.Hour
+)
+
+// socialRateLimited reports whether userID has used up its allowance for
+// action, and if so answers 429.
+func (s *Server) socialRateLimited(w http.ResponseWriter, action, userID string) bool {
+	if !checkRateLimit(&s.inviteLimiter, action+":"+userID, socialActionWindow, socialActionsPerUserPerHour) {
+		return false
+	}
+	writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "Too many tries. Wait a while and try again."})
+	return true
+}
 
 // handleInvite handles POST /api/settings/invite. It creates an invite code and
 // returns the join link for the caller to share. It sends nothing; any body
@@ -149,6 +168,9 @@ func (s *Server) handleLeaveHousehold(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if s.socialRateLimited(w, "leave", session.UserID) {
+		return
+	}
 
 	// Remove from current household and create a new solo one
 	tx, err := s.db.Begin()
@@ -157,6 +179,26 @@ func (s *Server) handleLeaveHousehold(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback()
+
+	// A user already alone in a household has nothing to leave: answer
+	// success and write nothing, so a repeat leave makes no new household.
+	// The row lock serializes one user's concurrent leaves.
+	var curHID int64
+	if err := tx.QueryRow("SELECT COALESCE(household_id, 0) FROM users WHERE id = ? FOR UPDATE", session.UserID).Scan(&curHID); err != nil {
+		dbError(w, err, "Failed to leave household")
+		return
+	}
+	if curHID != 0 {
+		var others int
+		if err := tx.QueryRow("SELECT COUNT(*) FROM household_members WHERE household_id = ? AND user_id <> ?", curHID, session.UserID).Scan(&others); err != nil {
+			dbError(w, err, "Failed to leave household")
+			return
+		}
+		if others == 0 {
+			writeJSON(w, http.StatusOK, map[string]interface{}{"success": true})
+			return
+		}
+	}
 
 	if _, err := tx.Exec("DELETE FROM household_members WHERE user_id = ?", session.UserID); err != nil {
 		dbError(w, err, "Failed to leave household")
@@ -200,6 +242,9 @@ func (s *Server) handleJoin(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if s.socialRateLimited(w, "join", session.UserID) {
+		return
+	}
 
 	var req struct {
 		Code string `json:"code"`
@@ -227,6 +272,16 @@ func (s *Server) handleJoin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// B7: Check if user is already in the target household (don't burn the
+	// invite). It runs before the used and expired checks, so a retried join
+	// by someone who already joined answers 200, not 410. The inviter's own
+	// code still gets the self-join 400 below.
+	curHID := getUserHouseholdID(s.db, session.UserID)
+	if createdBy != session.UserID && curHID != 0 && int(curHID) == householdID {
+		writeJSON(w, http.StatusOK, map[string]string{"message": "You're already in this household."})
+		return
+	}
+
 	if usedBy.Valid {
 		writeJSON(w, http.StatusGone, map[string]string{"error": "This invite has already been used."})
 		return
@@ -239,13 +294,6 @@ func (s *Server) handleJoin(w http.ResponseWriter, r *http.Request) {
 
 	if createdBy == session.UserID {
 		writeBadRequest(w, "You can't join your own household.")
-		return
-	}
-
-	// B7: Check if user is already in the target household (don't burn the invite)
-	curHID := getUserHouseholdID(s.db, session.UserID)
-	if curHID != 0 && int(curHID) == householdID {
-		writeJSON(w, http.StatusOK, map[string]string{"message": "You're already in this household."})
 		return
 	}
 
@@ -323,7 +371,7 @@ func (s *Server) handleJoin(w http.ResponseWriter, r *http.Request) {
 	// M2b: Penny acknowledges new household member
 	var joinerName string
 	s.db.QueryRow("SELECT COALESCE(name,'') FROM users WHERE id = ?", session.UserID).Scan(&joinerName)
-	pennyMsg := "Welcome to the family! You're all sharing one list now."
+	pennyMsg := "Welcome to the household! You're all sharing one list now."
 	if joinerName != "" {
 		pennyMsg = fmt.Sprintf("Welcome aboard, %s! You're all sharing one list now.", joinerName)
 	}

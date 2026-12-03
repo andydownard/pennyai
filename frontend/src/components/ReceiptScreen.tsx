@@ -15,9 +15,21 @@ export function ReceiptScreen({ onSnapReceipt, hasAcceptedSwaps = true }: Receip
   const [selectedReceipt, setSelectedReceipt] = useState<ReceiptSummary | null>(null)
   const [lineItems, setLineItems] = useState<ReceiptLineItem[]>([])
   const [lineItemsLoading, setLineItemsLoading] = useState(false)
+  // What she has answered about Penny's unsure matches, by line id. A line she has not
+  // answered is absent: nothing is decided for her.
   const [confirmingItems, setConfirmingItems] = useState<Record<number, boolean>>({})
   const [submitting, setSubmitting] = useState(false)
+  const [saveFailed, setSaveFailed] = useState(false)
+  const submittingRef = useRef(false)
   const loadedRef = useRef(false)
+
+  // Lines Penny matched with a name but is not sure about. The server decides what is
+  // unsure; the screen only asks about the lines of the receipt that is open.
+  const lowConfidenceItems = lineItems.filter(li => li.confidence === 'low' && li.matched_name)
+  const hasUnconfirmed = lowConfidenceItems.length > 0
+  // Saving needs at least one of those lines answered.
+  const answeredCount = lowConfidenceItems.filter(li => confirmingItems[li.id] !== undefined).length
+  const saveDisabled = submitting || answeredCount === 0
 
   useEffect(() => {
     if (loadedRef.current) return
@@ -36,44 +48,54 @@ export function ReceiptScreen({ onSnapReceipt, hasAcceptedSwaps = true }: Receip
 
   const openReceipt = async (receipt: ReceiptSummary) => {
     setSelectedReceipt(receipt)
+    // Nothing is decided on open, and answers from another receipt never carry over,
+    // even if these lines fail to load below.
+    setConfirmingItems({})
+    setSaveFailed(false)
     setLineItemsLoading(true)
     const result = await fetchAPI(`/api/receipts/${receipt.id}/items`)
     if (Array.isArray(result)) {
       setLineItems(result as ReceiptLineItem[])
-      // Pre-set confirmations for low-confidence items
-      const initial: Record<number, boolean> = {}
-      for (const item of result as ReceiptLineItem[]) {
-        if (item.confidence === 'low' && item.matched_name) {
-          initial[item.id] = true // default to confirmed
-        }
-      }
-      setConfirmingItems(initial)
     }
     setLineItemsLoading(false)
   }
 
   const handleConfirmSubmit = async () => {
-    if (!selectedReceipt) return
+    if (!selectedReceipt || submittingRef.current) return
+
+    // Only the unsure lines of this receipt that she answered, in receipt order.
+    const confirmations = lowConfidenceItems
+      .filter(li => confirmingItems[li.id] !== undefined)
+      .map(li => ({
+        line_item_id: li.id,
+        confirmed: confirmingItems[li.id],
+        matched_name: li.matched_name || '',
+      }))
+    if (confirmations.length === 0) return
+
+    // A ref as well as the disabled button: two clicks in one tick land before React re-renders.
+    submittingRef.current = true
     setSubmitting(true)
-
-    const confirmations = Object.entries(confirmingItems).map(([id, confirmed]) => {
-      const item = lineItems.find(li => li.id === Number(id))
-      return {
-        line_item_id: Number(id),
-        confirmed,
-        matched_name: item?.matched_name || '',
+    setSaveFailed(false)
+    try {
+      let saved = false
+      try {
+        const result = await fetchAPI(`/api/receipts/${selectedReceipt.id}/confirm`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ confirmations }),
+        })
+        saved = result !== null
+      } catch {
+        saved = false
       }
-    })
-
-    await fetchAPI(`/api/receipts/${selectedReceipt.id}/confirm`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ confirmations }),
-    })
-
-    // Reload receipt detail
-    await openReceipt(selectedReceipt)
-    setSubmitting(false)
+      // Reload only after a save; a failed one leaves her answers where they are, and says so.
+      if (saved) await openReceipt(selectedReceipt)
+      else setSaveFailed(true)
+    } finally {
+      submittingRef.current = false
+      setSubmitting(false)
+    }
   }
 
   const formatDate = (dateStr: string) => {
@@ -86,16 +108,13 @@ export function ReceiptScreen({ onSnapReceipt, hasAcceptedSwaps = true }: Receip
     return `$${(cents / 100).toFixed(2)}`
   }
 
-  const lowConfidenceItems = lineItems.filter(li => li.confidence === 'low' && li.matched_name)
-  const hasUnconfirmed = lowConfidenceItems.length > 0
-
   // Receipt detail view
   if (selectedReceipt) {
     return (
       <div style={{ padding: '0 16px 20px' }}>
         {/* Back button */}
         <button
-          onClick={() => { setSelectedReceipt(null); setLineItems([]) }}
+          onClick={() => { setSelectedReceipt(null); setLineItems([]); setConfirmingItems({}); setSaveFailed(false) }}
           style={{
             background: 'none', border: 'none', padding: '12px 0', cursor: 'pointer',
             fontFamily: FONT, fontSize: FONT_SM, color: 'var(--brand)', fontWeight: 500,
@@ -157,14 +176,15 @@ export function ReceiptScreen({ onSnapReceipt, hasAcceptedSwaps = true }: Receip
               Help Penny learn
             </div>
             <div style={{ fontFamily: FONT, fontSize: FONT_XS, color: 'var(--text)', lineHeight: '1.5', marginBottom: '12px' }}>
-              I found {lowConfidenceItems.length} item{lowConfidenceItems.length !== 1 ? 's' : ''} I'm not sure about. Can you confirm?
+              I found {lowConfidenceItems.length} item{lowConfidenceItems.length !== 1 ? 's' : ''} I'm not sure about. {lowConfidenceItems.length === 1 ? 'Did I get it right?' : 'Did I get them right?'}
             </div>
             {lowConfidenceItems.map(item => (
               <div key={item.id} style={{
                 display: 'flex', alignItems: 'center', justifyContent: 'space-between',
                 padding: '8px 0', borderTop: '1px solid color-mix(in srgb, var(--warning) 30%, transparent)',
               }}>
-                <div style={{ flex: 1 }}>
+                {/* The words may shrink below their content and wrap, so the buttons never leave the row. */}
+                <div style={{ flex: 1, minWidth: 0, overflowWrap: 'anywhere' }}>
                   <div style={{ fontFamily: FONT, fontSize: FONT_XS, color: 'var(--text)', fontWeight: 500 }}>
                     "{item.raw_text}"
                   </div>
@@ -172,32 +192,35 @@ export function ReceiptScreen({ onSnapReceipt, hasAcceptedSwaps = true }: Receip
                     = {item.matched_name}?
                   </div>
                 </div>
-                <div style={{ display: 'flex', gap: '6px', flexShrink: 0, marginLeft: '12px' }}>
+                {/* 44px targets, 16px apart (DESIGN_SPEC.md, Touch Targets). Neutral means undecided. */}
+                <div style={{ display: 'flex', gap: '16px', flexShrink: 0, marginLeft: '12px' }}>
                   <button
                     onClick={() => setConfirmingItems(prev => ({ ...prev, [item.id]: true }))}
+                    aria-pressed={confirmingItems[item.id] === true}
                     style={{
-                      width: '32px', height: '32px', borderRadius: '16px', border: 'none',
-                      backgroundColor: confirmingItems[item.id] ? 'var(--success)' : 'var(--neutral-bg)',
-                      color: confirmingItems[item.id] ? '#fff' : 'var(--text-secondary)',
+                      width: '44px', height: '44px', borderRadius: '22px', border: 'none',
+                      backgroundColor: confirmingItems[item.id] === true ? 'var(--success)' : 'var(--neutral-bg)',
+                      color: confirmingItems[item.id] === true ? '#fff' : 'var(--text-secondary)',
                       cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center',
                     }}
                     aria-label={`Confirm ${item.matched_name}`}
                   >
-                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round">
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round">
                       <polyline points="20 6 9 17 4 12"/>
                     </svg>
                   </button>
                   <button
                     onClick={() => setConfirmingItems(prev => ({ ...prev, [item.id]: false }))}
+                    aria-pressed={confirmingItems[item.id] === false}
                     style={{
-                      width: '32px', height: '32px', borderRadius: '16px', border: 'none',
+                      width: '44px', height: '44px', borderRadius: '22px', border: 'none',
                       backgroundColor: confirmingItems[item.id] === false ? 'var(--error)' : 'var(--neutral-bg)',
                       color: confirmingItems[item.id] === false ? '#fff' : 'var(--text-secondary)',
                       cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center',
                     }}
                     aria-label={`Reject ${item.matched_name}`}
                   >
-                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round">
+                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round">
                       <line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/>
                     </svg>
                   </button>
@@ -206,17 +229,24 @@ export function ReceiptScreen({ onSnapReceipt, hasAcceptedSwaps = true }: Receip
             ))}
             <button
               onClick={handleConfirmSubmit}
-              disabled={submitting}
+              disabled={saveDisabled}
               style={{
                 width: '100%', marginTop: '12px', padding: '10px', borderRadius: '8px',
                 border: 'none', backgroundColor: 'var(--brand)', color: '#fff',
                 fontFamily: FONT, fontSize: FONT_SM, fontWeight: 600,
-                cursor: submitting ? 'default' : 'pointer',
-                opacity: submitting ? 0.6 : 1,
+                cursor: saveDisabled ? 'default' : 'pointer',
+                opacity: saveDisabled ? 0.6 : 1,
               }}
             >
-              {submitting ? 'Saving...' : 'Confirm matches'}
+              {submitting ? 'Saving...' : 'Save'}
             </button>
+            {saveFailed && (
+              <div role="alert" style={{
+                fontFamily: FONT, fontSize: FONT_XS, color: 'var(--error)', textAlign: 'center', marginTop: '8px',
+              }}>
+                That did not save. Try again.
+              </div>
+            )}
           </div>
         )}
 
