@@ -1037,18 +1037,37 @@ func (s *Server) processCategoryAlerts() {
 		catRows.Close()
 	}
 
-	// Step 4: Write alerts
+	// Step 4: Write alerts. This job runs after every boot and every 24 hours, so
+	// each insert is conditional and atomic: it adds nothing when an alert with
+	// the same (alert_type, brand, category_id) was raised in the last 7 days. A
+	// condition that lasts surfaces once a week, not once per run and per deploy.
+	// (Two instances running the job at the same instant could still both insert;
+	// the window is rolling, so no unique key can stop that.)
 	if len(alerts) == 0 {
 		return
 	}
 
+	inserted := 0
 	for _, a := range alerts {
-		if _, err := s.db.Exec(`INSERT INTO category_alerts (alert_type, brand, category_id, severity, message, data_json)
-			VALUES (?, ?, ?, ?, ?, ?)`,
-			a.alertType, a.brand, a.categoryID, a.severity, a.message, a.dataJSON); err != nil {
+		res, err := s.db.Exec(`INSERT INTO category_alerts (alert_type, brand, category_id, severity, message, data_json)
+			SELECT ?, ?, ?, ?, ?, ?
+			WHERE NOT EXISTS (
+				SELECT 1 FROM category_alerts
+				WHERE alert_type = ? AND brand = ? AND category_id = ?
+					AND created_at >= datetime('now', '-7 days')
+			)`,
+			a.alertType, a.brand, a.categoryID, a.severity, a.message, a.dataJSON,
+			a.alertType, a.brand, a.categoryID)
+		if err != nil {
 			log.Printf("[alerts] failed to insert alert: %v", err)
+			continue
+		}
+		if n, err := res.RowsAffected(); err == nil && n > 0 {
+			inserted++
 		}
 	}
 
-	log.Printf("[alerts] generated %d category alerts", len(alerts))
+	if inserted > 0 {
+		log.Printf("[alerts] generated %d category alerts", inserted)
+	}
 }
