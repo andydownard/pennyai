@@ -15,6 +15,14 @@ import (
 // SAVED LISTS HANDLERS
 // =============================================================================
 
+const (
+	// savedListMaxItems caps the items one create or merge request may send
+	// (handleListRestore uses the same 500).
+	savedListMaxItems = 500
+	// savedListMaxNameLen caps a saved list's name and each item name, in bytes.
+	savedListMaxNameLen = 200
+)
+
 // handleSavedLists routes requests under /api/saved-lists:
 //
 //	GET    /api/saved-lists          → list all saved lists
@@ -143,12 +151,20 @@ func (s *Server) handleSavedListsCreate(w http.ResponseWriter, r *http.Request) 
 		writeBadRequest(w, "Name is required")
 		return
 	}
+	if len(req.Name) > savedListMaxNameLen {
+		writeBadRequest(w, "Name is too long")
+		return
+	}
+	if len(req.Items) > savedListMaxItems {
+		writeBadRequest(w, "Too many items.")
+		return
+	}
 
 	var itemsToSave []itemData
 	if len(req.Items) > 0 {
 		// Use provided items
 		for _, item := range req.Items {
-			if item.Name == "" {
+			if item.Name == "" || len(item.Name) > savedListMaxNameLen {
 				continue
 			}
 			qty := item.Quantity
@@ -367,6 +383,10 @@ func (s *Server) handleSavedListMerge(w http.ResponseWriter, r *http.Request, id
 	if !decodeJSON(w, r, &req) {
 		return
 	}
+	if len(req.Items) > savedListMaxItems {
+		writeBadRequest(w, "Too many items.")
+		return
+	}
 
 	// Get existing item names in this saved list for dedup
 	existing := make(map[string]bool)
@@ -384,7 +404,7 @@ func (s *Server) handleSavedListMerge(w http.ResponseWriter, r *http.Request, id
 
 	added := 0
 	for _, item := range req.Items {
-		if item.Name == "" {
+		if item.Name == "" || len(item.Name) > savedListMaxNameLen {
 			continue
 		}
 		// Skip duplicates (case-insensitive)
