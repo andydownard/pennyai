@@ -1250,7 +1250,7 @@ func TestCov2_LeaveHousehold_DoubleLeaveSameUser(t *testing.T) {
 	var hid1 int
 	server.db.QueryRow("SELECT household_id FROM users WHERE id = ?", userID).Scan(&hid1)
 
-	// Leave again — idempotent, should succeed with a NEW household
+	// Leave again — idempotent, succeeds and keeps the same household
 	rr = doRequest(server.handleLeaveHousehold, "POST", "/api/settings/leave-household", nil, []*http.Cookie{cookie})
 	if rr.Code != http.StatusOK {
 		t.Fatalf("Second leave: got %d, want 200", rr.Code)
@@ -1260,8 +1260,8 @@ func TestCov2_LeaveHousehold_DoubleLeaveSameUser(t *testing.T) {
 	if hid2 == 0 {
 		t.Error("Should have a household after double leave")
 	}
-	if hid2 == hid1 {
-		t.Error("Double leave should create a different household each time")
+	if hid2 != hid1 {
+		t.Errorf("Double leave of a solo user should keep the household: got %d, want %d", hid2, hid1)
 	}
 }
 
@@ -2257,7 +2257,7 @@ func TestCov2_Join_JoinerWithoutName(t *testing.T) {
 	}
 	body = parseJSON(rr)
 	pennyMsg, _ := body["penny_message"].(string)
-	if !strings.Contains(pennyMsg, "Welcome to the family") {
+	if !strings.Contains(pennyMsg, "Welcome to the household") {
 		t.Errorf("Penny message without name should be generic, got %q", pennyMsg)
 	}
 }
