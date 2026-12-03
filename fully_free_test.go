@@ -107,7 +107,10 @@ func TestFullyFree_ReceiptVerify_BudgetDebit(t *testing.T) {
 	var rebateID int
 	server.db.QueryRow("SELECT id FROM swap_rebates WHERE deal_id = ?", dealID).Scan(&rebateID)
 
-	// Verify the receipt — submit with receipt price matching max rebate
+	// The shopper's scanned receipt produced a verified claim at $4.99 (REB-5).
+	seedVerifiedReceiptClaim(t, server, "user-1", rebateID, 499)
+
+	// Verify the receipt
 	rr = doRequest(server.handleFullyFreeReceiptVerify, "POST", "/api/receipt/verify",
 		map[string]interface{}{"rebate_id": rebateID, "receipt_price_cents": 499}, cookies)
 
@@ -172,6 +175,7 @@ func acceptedFullyFreeRebate(t *testing.T, server *Server, maxRebateCents, budge
 func TestFullyFree_ConcurrentReceiptVerifyDebitsOnce(t *testing.T) {
 	server := newTestServer(t)
 	dealID, rebateID, cookies := acceptedFullyFreeRebate(t, server, 500, 50000)
+	seedVerifiedReceiptClaim(t, server, "user-1", rebateID, 499)
 
 	const n = 4 // the handler allows 5 verifications per user per day
 	codes := make([]int, n)
@@ -209,6 +213,7 @@ func TestFullyFree_ConcurrentReceiptVerifyDebitsOnce(t *testing.T) {
 func TestFullyFree_ReceiptVerifyAlreadyVerified(t *testing.T) {
 	server := newTestServer(t)
 	dealID, rebateID, cookies := acceptedFullyFreeRebate(t, server, 500, 50000)
+	seedVerifiedReceiptClaim(t, server, "user-1", rebateID, 499)
 
 	// A prior verification already settled this rebate and debited the brand.
 	server.db.Exec("UPDATE swap_rebates SET status = 'verified', verified_amount_cents = 499 WHERE id = ?", rebateID)
@@ -255,6 +260,7 @@ func TestFullyFree_ReceiptVerifyRejectionDoesNotBurnRateLimit(t *testing.T) {
 
 	// The user's own genuine verification must still go through.
 	server.db.Exec("UPDATE swap_rebates SET user_id = 'user-1' WHERE id = ?", rebateID)
+	seedVerifiedReceiptClaim(t, server, "user-1", rebateID, 499)
 	rr := doRequest(server.handleFullyFreeReceiptVerify, "POST", "/api/receipt/verify",
 		map[string]interface{}{"rebate_id": rebateID, "receipt_price_cents": 499}, cookies)
 	if rr.Code != http.StatusOK {
@@ -286,7 +292,8 @@ func TestFullyFree_DynamicRebate_ReceiptPriceLessThanMax(t *testing.T) {
 	var rebateID int
 	server.db.QueryRow("SELECT id FROM swap_rebates WHERE deal_id = ?", dealID).Scan(&rebateID)
 
-	// Verify with lower receipt price
+	// Verify with lower receipt price, read from the scanned receipt (REB-5)
+	seedVerifiedReceiptClaim(t, server, "user-1", rebateID, 599)
 	rr := doRequest(server.handleFullyFreeReceiptVerify, "POST", "/api/receipt/verify",
 		map[string]interface{}{"rebate_id": rebateID, "receipt_price_cents": 599}, cookies)
 
@@ -325,6 +332,7 @@ func TestFullyFree_DynamicRebate_ReceiptPriceHigherThanMax(t *testing.T) {
 
 	var rebateID int
 	server.db.QueryRow("SELECT id FROM swap_rebates WHERE deal_id = ?", dealID).Scan(&rebateID)
+	seedVerifiedReceiptClaim(t, server, "user-1", rebateID, 799)
 
 	rr := doRequest(server.handleFullyFreeReceiptVerify, "POST", "/api/receipt/verify",
 		map[string]interface{}{"rebate_id": rebateID, "receipt_price_cents": 799}, cookies)
@@ -498,6 +506,7 @@ func TestFullyFree_VerifyAlreadyVerified(t *testing.T) {
 	server.db.QueryRow("SELECT id FROM swap_rebates WHERE deal_id = ?", dealID).Scan(&rebateID)
 
 	// First verification succeeds
+	seedVerifiedReceiptClaim(t, server, "user-1", rebateID, 500)
 	rr := doRequest(server.handleFullyFreeReceiptVerify, "POST", "/api/receipt/verify",
 		map[string]interface{}{"rebate_id": rebateID, "receipt_price_cents": 500}, cookies)
 	if rr.Code != 200 {
@@ -535,6 +544,7 @@ func TestFullyFree_BudgetExhaustedOnVerify(t *testing.T) {
 
 	var rebateID1 int
 	server.db.QueryRow("SELECT id FROM swap_rebates WHERE deal_id = ? AND user_id = 'user-1'", dealID).Scan(&rebateID1)
+	seedVerifiedReceiptClaim(t, server, "user-1", rebateID1, 500)
 
 	rr := doRequest(server.handleFullyFreeReceiptVerify, "POST", "/api/receipt/verify",
 		map[string]interface{}{"rebate_id": rebateID1, "receipt_price_cents": 500}, cookies1)
