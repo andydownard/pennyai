@@ -7,6 +7,7 @@ import (
 	"log"
 	"math"
 	"net/http"
+	"slices"
 	"time"
 )
 
@@ -90,31 +91,43 @@ type ABTest struct {
 
 // getVariant determines which variant a user sees for a given test.
 // Uses a hash of the user ID for deterministic assignment.
-// Returns empty string if test is not active or user is not in the test.
+// A resolved test serves its winner to everyone. Returns empty string if the
+// test does not exist, is not active (and not resolved with a winner), or the
+// user is not in the test.
 func getVariant(db dbExecer, testName string, userID string) (string, error) {
-	var variantsJSON string
+	variant, _, err := abAssignment(db, testName, userID)
+	return variant, err
+}
+
+// abAssignment is getVariant plus the test's status, read in the same query, for
+// callers that must tell an active test from a resolved one. The status is empty
+// when the test does not exist.
+func abAssignment(db dbExecer, testName string, userID string) (variant, status string, err error) {
+	var variantsJSON, winner string
 	var trafficPct int
-	var status string
-	err := db.QueryRow(
-		`SELECT variants, traffic_pct, status FROM ab_tests WHERE name = ?`,
+	err = db.QueryRow(
+		`SELECT variants, traffic_pct, status, COALESCE(winner,'') FROM ab_tests WHERE name = ?`,
 		testName,
-	).Scan(&variantsJSON, &trafficPct, &status)
+	).Scan(&variantsJSON, &trafficPct, &status, &winner)
 	if err == sql.ErrNoRows {
-		return "", nil // Test doesn't exist — default behavior
+		return "", "", nil // Test doesn't exist — default behavior
 	}
 	if err != nil {
-		return "", err
+		return "", "", err
+	}
+	if status == "resolved" && winner != "" {
+		return winner, status, nil // Resolved: everyone gets the winner
 	}
 	if status != "active" {
-		return "", nil // Test not active
+		return "", status, nil // Test not active
 	}
 
 	var variants []string
 	if err := json.Unmarshal([]byte(variantsJSON), &variants); err != nil {
-		return "", fmt.Errorf("invalid variants JSON: %w", err)
+		return "", status, fmt.Errorf("invalid variants JSON: %w", err)
 	}
 	if len(variants) < 2 {
-		return "", fmt.Errorf("test %s has fewer than 2 variants", testName)
+		return "", status, fmt.Errorf("test %s has fewer than 2 variants", testName)
 	}
 
 	// Hash user ID string to get deterministic bucket
@@ -127,18 +140,20 @@ func getVariant(db dbExecer, testName string, userID string) (string, error) {
 	}
 	bucket := h % 100
 	if bucket >= trafficPct {
-		return variants[0], nil // Control (outside traffic %)
+		return variants[0], status, nil // Control (outside traffic %)
 	}
 
 	// Deterministic variant assignment within traffic %
 	variantIdx := (h / 100) % len(variants)
-	return variants[variantIdx], nil
+	return variants[variantIdx], status, nil
 }
 
-// trackABEvent records a metric event for an A/B test
+// trackABEvent records a metric event for an A/B test. Only an active test
+// collects events: getVariant answers for a resolved test too (its winner), but
+// a resolved test is finished.
 func trackABEvent(db dbExecer, testName string, userID string, event string, value float64) error {
-	variant, err := getVariant(db, testName, userID)
-	if err != nil || variant == "" {
+	variant, status, err := abAssignment(db, testName, userID)
+	if err != nil || status != "active" || variant == "" {
 		return err // Silently skip if test not active
 	}
 
@@ -413,6 +428,12 @@ func handleABTestResults(s *Server) http.HandlerFunc {
 
 // handleResolveABTest marks a test as resolved with a winner (admin only)
 // POST /api/admin/ab-tests/:name/resolve  { "winner": "variant" }
+//
+// The winner must be one of the test's variants (404 for an unknown test, 400
+// for any other winner). A test resolves once: the UPDATE only matches an active
+// test, so a second resolve never rewrites the winner. Repeating the same winner
+// is a retry and answers 200 with the same body; a different winner answers 409
+// with the winner on record.
 func handleResolveABTest(s *Server) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if _, ok := s.requireAdmin(w, r); !ok {
@@ -427,13 +448,56 @@ func handleResolveABTest(s *Server) http.HandlerFunc {
 			return
 		}
 
-		_, err := s.db.Exec(
-			`UPDATE ab_tests SET status = 'resolved', winner = ?, resolved_at = CURRENT_TIMESTAMP WHERE name = ?`,
+		var variantsJSON string
+		err := s.db.QueryRow(`SELECT variants FROM ab_tests WHERE name = ?`, testName).Scan(&variantsJSON)
+		if err == sql.ErrNoRows {
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": "test not found"})
+			return
+		}
+		if err != nil {
+			log.Printf("ab: resolve %q: loading test: %v", testName, err)
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "resolve failed"})
+			return
+		}
+		var variants []string
+		if err := json.Unmarshal([]byte(variantsJSON), &variants); err != nil {
+			log.Printf("ab: resolve %q: invalid variants JSON: %v", testName, err)
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "resolve failed"})
+			return
+		}
+		if !slices.Contains(variants, req.Winner) {
+			writeBadRequest(w, "winner must be one of the test's variants")
+			return
+		}
+
+		res, err := s.db.Exec(
+			`UPDATE ab_tests SET status = 'resolved', winner = ?, resolved_at = CURRENT_TIMESTAMP WHERE name = ? AND status = 'active'`,
 			req.Winner, testName,
 		)
 		if err != nil {
+			log.Printf("ab: resolve %q: %v", testName, err)
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "resolve failed"})
 			return
+		}
+		resolved, err := res.RowsAffected()
+		if err != nil {
+			log.Printf("ab: resolve %q: rows affected: %v", testName, err)
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "resolve failed"})
+			return
+		}
+		if resolved == 0 {
+			// The test was not active: it is already resolved. The same winner is a
+			// retry; any other is refused and the winner on record is reported.
+			var stored string
+			if err := s.db.QueryRow(`SELECT COALESCE(winner,'') FROM ab_tests WHERE name = ?`, testName).Scan(&stored); err != nil {
+				log.Printf("ab: resolve %q: reading winner: %v", testName, err)
+				writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "resolve failed"})
+				return
+			}
+			if stored != req.Winner {
+				writeJSON(w, http.StatusConflict, map[string]string{"error": "already resolved", "winner": stored})
+				return
+			}
 		}
 
 		writeJSON(w, http.StatusOK, map[string]string{"status": "resolved", "winner": req.Winner})
