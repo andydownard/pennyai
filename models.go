@@ -205,6 +205,8 @@ type Server struct {
 	logoMiss sync.Map
 	// Number of keys in logoCache; storeLogo stops adding at logoCacheMaxEntries.
 	logoCacheCount atomic.Int64
+	// Number of keys in logoMiss; recordLogoMiss stops adding at logoMissMaxEntries.
+	logoMissCount atomic.Int64
 }
 
 // BrandDeal represents an active swap deal from the brand_deals table.

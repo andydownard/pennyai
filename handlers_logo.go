@@ -47,6 +47,11 @@ func (s *Server) handleLogoProxy(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	// 253 is the DNS maximum; longer keys would only pin memory in the caches.
+	if len(domain) > 253 {
+		writeBadRequest(w, "Invalid domain")
+		return
+	}
 
 	cacheKey := strings.ToLower(domain)
 
@@ -112,7 +117,7 @@ func (s *Server) handleLogoProxy(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// No real logo found — remember the miss, return 404 so frontend falls back to emoji
-	s.logoMiss.Store(cacheKey, time.Now())
+	s.recordLogoMiss(cacheKey)
 	w.Header().Set("Cache-Control", "public, max-age=3600")
 	w.WriteHeader(http.StatusNotFound)
 }
@@ -262,6 +267,7 @@ var (
 	logoCacheMaxEntries int64 = 5000      // keys kept in the in-memory logo cache
 	logoMissTTL               = time.Hour // how long a Logo.dev miss is remembered
 	logoFetchPerMinute        = 60        // Logo.dev fetches per client IP per minute
+	logoMissMaxEntries  int64 = 5000      // keys kept in the Logo.dev miss cache
 )
 
 // storeLogo caches a logo in memory. Replacing an existing key always works; a
@@ -281,11 +287,28 @@ func (s *Server) storeLogo(key string, cl *cachedLogo) {
 	}
 }
 
+// recordLogoMiss remembers a Logo.dev miss. Refreshing a known key always
+// works; a new key is added only while the map holds fewer than
+// logoMissMaxEntries, so the map stays bounded however many clients ask.
+func (s *Server) recordLogoMiss(key string) {
+	now := time.Now()
+	if old, ok := s.logoMiss.Load(key); ok && s.logoMiss.CompareAndSwap(key, old, now) {
+		return
+	}
+	if s.logoMissCount.Add(1) > logoMissMaxEntries {
+		s.logoMissCount.Add(-1)
+		return
+	}
+	if _, loaded := s.logoMiss.LoadOrStore(key, now); loaded {
+		s.logoMissCount.Add(-1)
+	}
+}
+
 // pruneLogoMisses drops misses older than logoMissTTL.
 func (s *Server) pruneLogoMisses() {
 	s.logoMiss.Range(func(k, v any) bool {
-		if time.Since(v.(time.Time)) >= logoMissTTL {
-			s.logoMiss.Delete(k)
+		if time.Since(v.(time.Time)) >= logoMissTTL && s.logoMiss.CompareAndDelete(k, v) {
+			s.logoMissCount.Add(-1)
 		}
 		return true
 	})

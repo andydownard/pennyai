@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -187,5 +188,78 @@ func TestLogoProxy_MissExpiresAndIsPruned(t *testing.T) {
 	}
 	if _, ok := server.logoFetchLimiter.Load("10.9.9.9"); ok {
 		t.Error("stale logo fetch limiter key survived the prune")
+	}
+}
+
+func countLogoMisses(s *Server) int {
+	n := 0
+	s.logoMiss.Range(func(_, _ any) bool { n++; return true })
+	return n
+}
+
+func TestLogoProxy_OverlongDomainRejected(t *testing.T) {
+	server := newTestServer(t)
+	clearSeededBrands(t, server)
+	server.config.LogoDevToken = "pk_test"
+	hits := logoStub(t, func(string) bool { return false })
+
+	long := strings.Repeat("a", 246) + ".example" // 254 chars
+	brand := strings.Repeat("b", 250)             // guessed domain: 254 chars
+	for _, q := range []string{"domain=" + long, "brand=" + brand} {
+		rr := logoRequest(server, q, "10.0.1.1:1234")
+		if rr.Code != http.StatusBadRequest {
+			t.Errorf("%.20s...: got %d, want 400", q, rr.Code)
+		}
+	}
+	if n := hits.Load(); n != 0 {
+		t.Errorf("upstream fetches = %d, want 0", n)
+	}
+	if n := countLogoMisses(server); n != 0 {
+		t.Errorf("logoMiss entries = %d, want 0", n)
+	}
+
+	// 253 chars is the DNS maximum and is still accepted.
+	ok := strings.Repeat("a", 245) + ".example"
+	if rr := logoRequest(server, "domain="+ok, "10.0.1.1:1234"); rr.Code != http.StatusNotFound {
+		t.Errorf("253-char domain: got %d, want 404", rr.Code)
+	}
+}
+
+func TestLogoProxy_MissCacheBounded(t *testing.T) {
+	server := newTestServer(t)
+	server.config.LogoDevToken = "pk_test"
+	logoStub(t, func(string) bool { return false })
+	old := logoMissMaxEntries
+	logoMissMaxEntries = 3
+	t.Cleanup(func() { logoMissMaxEntries = old })
+
+	// Six IPs so the per-IP fetch limit plays no part.
+	for i := 0; i < 6; i++ {
+		rr := logoRequest(server, fmt.Sprintf("domain=m%d.example", i), fmt.Sprintf("10.0.2.%d:1234", i))
+		if rr.Code != http.StatusNotFound {
+			t.Fatalf("request %d: got %d, want 404 (served even when not remembered)", i+1, rr.Code)
+		}
+	}
+	if n := countLogoMisses(server); n != 3 {
+		t.Errorf("logoMiss entries = %d, want 3", n)
+	}
+	// Re-recording a known miss refreshes it without taking a new slot.
+	server.recordLogoMiss("m0.example")
+	if n := server.logoMissCount.Load(); n != 3 {
+		t.Errorf("logoMissCount = %d, want 3", n)
+	}
+
+	// Pruning frees slots for new misses.
+	server.logoMiss.Range(func(k, _ any) bool {
+		server.logoMiss.Store(k, time.Now().Add(-logoMissTTL-time.Minute))
+		return true
+	})
+	server.pruneLogoMisses()
+	if n := server.logoMissCount.Load(); n != 0 {
+		t.Errorf("logoMissCount after prune = %d, want 0", n)
+	}
+	logoRequest(server, "domain=fresh.example", "10.0.2.9:1234")
+	if _, ok := server.logoMiss.Load("fresh.example"); !ok {
+		t.Error("miss not recorded after prune freed space")
 	}
 }
