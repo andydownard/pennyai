@@ -1047,6 +1047,15 @@ func (s *Server) handleBrandResolve(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, item)
 }
 
+const (
+	// shareLinksPerUserPerDay caps POST /api/list/share per user per
+	// inviteLinkWindow.
+	shareLinksPerUserPerDay = 30
+	// shareDoubleTapWindow: a share this soon after the previous one reuses
+	// its invite instead of minting another.
+	shareDoubleTapWindow = 60 * time.Second
+)
+
 // handleShareList handles POST /api/list/share — creates a shared link for the user's list.
 func (s *Server) handleShareList(w http.ResponseWriter, r *http.Request) {
 	if !requireMethod(w, r, http.MethodPost) {
@@ -1058,6 +1067,13 @@ func (s *Server) handleShareList(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if checkRateLimit(&s.inviteLimiter, "share:"+session.UserID, inviteLinkWindow, shareLinksPerUserPerDay) {
+		writeJSON(w, http.StatusTooManyRequests, map[string]string{
+			"error": "You've shared a lot of links today. Try again tomorrow.",
+		})
+		return
+	}
+
 	// Generate 16-byte hex code
 	codeBytes := make([]byte, 16)
 	if _, err := rand.Read(codeBytes); err != nil {
@@ -1066,30 +1082,42 @@ func (s *Server) handleShareList(w http.ResponseWriter, r *http.Request) {
 	}
 	code := hex.EncodeToString(codeBytes)
 
-	// Check if user has a household
-	shareHID := getUserHouseholdID(s.db, session.UserID)
+	tx, err := s.db.Begin()
+	if err != nil {
+		dbError(w, err, "Failed to create share link")
+		return
+	}
+	defer tx.Rollback()
 
-	// Generate an invite code if user has a household
+	// Lock the sharer's row so concurrent shares by one user run one at a
+	// time: a double tap then reuses one invite instead of minting two.
+	var lockedID string
+	if err := tx.QueryRow("SELECT id FROM users WHERE id = ? FOR UPDATE", session.UserID).Scan(&lockedID); err != nil {
+		dbError(w, err, "Failed to create share link")
+		return
+	}
+
+	// The link carries a household invite, minted only under the inviter's
+	// daily cap; empty means a read-only link.
+	shareHID := getUserHouseholdID(tx, session.UserID)
 	var inviteCode string
 	if shareHID != 0 {
-		inviteBytes := make([]byte, 16)
-		if _, err := rand.Read(inviteBytes); err == nil {
-			inviteCode = hex.EncodeToString(inviteBytes)
-			expiresAt := time.Now().Add(inviteExpiry)
-			s.db.Exec(
-				"INSERT INTO invites (household_id, code, created_by, expires_at) VALUES (?, ?, ?, ?)",
-				shareHID, inviteCode, session.UserID, expiresAt,
-			)
+		if inviteCode, err = s.shareInviteCode(tx, session.UserID, shareHID); err != nil {
+			dbError(w, err, "Failed to create share link")
+			return
 		}
 	}
 
 	// Insert shared link with 7-day expiry
 	expiresAt := time.Now().Add(7 * 24 * time.Hour)
-	_, err := s.db.Exec(
+	if _, err := tx.Exec(
 		"INSERT INTO shared_links (code, user_id, household_id, invite_code, expires_at) VALUES (?, ?, ?, ?, ?)",
 		code, session.UserID, shareHID, inviteCode, expiresAt,
-	)
-	if err != nil {
+	); err != nil {
+		dbError(w, err, "Failed to create share link")
+		return
+	}
+	if err := tx.Commit(); err != nil {
 		dbError(w, err, "Failed to create share link")
 		return
 	}
@@ -1171,6 +1199,18 @@ func (s *Server) handleSharedView(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if !savedListID.Valid {
+		// The active-list response varies with the viewer's session.
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Add("Vary", "Cookie")
+		// A link shows the household it was shared from, and only while
+		// the sharer still belongs to it.
+		if householdID.Valid && householdID.Int64 != 0 && householdID.Int64 != getUserHouseholdID(s.db, userID) {
+			writeJSON(w, http.StatusGone, map[string]string{"error": "This share link has expired"})
+			return
+		}
+	}
+
 	// Increment view count
 	s.db.Exec("UPDATE shared_links SET view_count = view_count + 1 WHERE code = ?", code)
 
@@ -1237,8 +1277,16 @@ func (s *Server) handleSharedView(w http.ResponseWriter, r *http.Request) {
 		"sharer_name": sharerName,
 		"expires_at":  expiry.Format(time.RFC3339),
 	}
-	if inviteCode.Valid && inviteCode.String != "" {
-		resp["invite_code"] = inviteCode.String
+	// Offer a join only while the invite can be used. Anyone may learn that
+	// an invitation exists (can_join); only a signed-in viewer gets the code.
+	// A missing, stale or bad cookie is an anonymous viewer, never a 401.
+	if inviteCode.Valid && inviteCode.String != "" && s.shareInviteLive(inviteCode.String) {
+		resp["can_join"] = true
+		if cookie, err := r.Cookie("session"); err == nil {
+			if _, ok := s.sessions.GetSession(cookie.Value); ok {
+				resp["invite_code"] = inviteCode.String
+			}
+		}
 	}
 
 	writeJSON(w, http.StatusOK, resp)
