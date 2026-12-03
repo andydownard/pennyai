@@ -108,6 +108,9 @@ func (s *Server) handleReferralRedeem(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "Redeeming points is paused. Your points are safe."})
 		return
 	}
+	if s.socialRateLimited(w, "redeem", session.UserID) {
+		return
+	}
 
 	tx, err := s.db.Begin()
 	if err != nil {
@@ -147,6 +150,9 @@ func (s *Server) handleReferralClaim(w http.ResponseWriter, r *http.Request) {
 
 	session, ok := s.requireSession(w, r)
 	if !ok {
+		return
+	}
+	if s.socialRateLimited(w, "claim", session.UserID) {
 		return
 	}
 
