@@ -1,8 +1,10 @@
 package main
 
 import (
+	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -10,6 +12,7 @@ import (
 	"net/http"
 	"net/mail"
 	"strings"
+	"time"
 )
 
 // =============================================================================
@@ -76,6 +79,23 @@ func inboundSenderAuthenticated(fromAddr, spf, dkim, envelope string) bool {
 		return false
 	}
 	return emailDomain(envAddr.Address) == fromDomain
+}
+
+// inboundMessageKey names an inbound email for redelivery dedup: the
+// Message-ID from SendGrid's raw "headers" field when there is one, otherwise
+// "sha256:" plus the hex SHA-256 of from, subject, text and now's UTC date (so
+// the same email resent on another day still counts).
+func inboundMessageKey(headers, from, subject, text string, now time.Time) string {
+	if strings.TrimSpace(headers) != "" {
+		raw := strings.TrimRight(headers, "\r\n") + "\r\n\r\n"
+		if msg, err := mail.ReadMessage(strings.NewReader(raw)); err == nil {
+			if id := strings.TrimSpace(msg.Header.Get("Message-Id")); id != "" {
+				return id
+			}
+		}
+	}
+	sum := sha256.Sum256([]byte(strings.Join([]string{from, subject, text, now.UTC().Format("2006-01-02")}, "\x00")))
+	return "sha256:" + hex.EncodeToString(sum[:])
 }
 
 // handleEmailWebhook handles POST /api/email — SendGrid Inbound Parse webhook.
@@ -185,10 +205,37 @@ func (s *Server) handleEmailWebhook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Each email triggers a model call: cap them per user. A blocked email is
+	// not claimed, so it is dropped rather than queued.
+	if checkRateLimitBucket(&s.parseLimiter, "email:"+userID, time.Hour, 20) {
+		log.Printf("[email] rate limited user %s, ignoring", userID)
+		writeJSON(w, http.StatusOK, map[string]bool{"success": true})
+		return
+	}
+
+	// Claim the message once per user (unique key, not check-then-act), so a
+	// SendGrid redelivery adds nothing. Fail closed: no claim, no processing.
+	messageKey := inboundMessageKey(r.FormValue("headers"), from, r.FormValue("subject"), text, time.Now())
+	res, err := s.db.Exec("INSERT INTO inbound_emails (user_id, message_key) VALUES (?, ?) ON CONFLICT DO NOTHING", userID, messageKey)
+	if err != nil {
+		log.Printf("[email] error claiming message for user %s: %v", userID, err)
+		writeJSON(w, http.StatusOK, map[string]bool{"success": true})
+		return
+	}
+	if n, err := res.RowsAffected(); err != nil || n == 0 {
+		log.Printf("[email] duplicate delivery, ignoring")
+		writeJSON(w, http.StatusOK, map[string]bool{"success": true})
+		return
+	}
+
 	// Parse items with Claude — all images in one shot
 	parsed, err := s.cachedParseItems(s.config.AnthropicAPIKey, text, images)
 	if err != nil {
 		log.Printf("[email] error parsing items for %s: %v", from, err)
+		// Release the claim so a later redelivery can be processed.
+		if _, derr := s.db.Exec("DELETE FROM inbound_emails WHERE user_id = ? AND message_key = ?", userID, messageKey); derr != nil {
+			log.Printf("[email] error releasing claim for user %s: %v", userID, derr)
+		}
 		writeJSON(w, http.StatusOK, map[string]bool{"success": true})
 		return
 	}
