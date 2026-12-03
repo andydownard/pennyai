@@ -355,7 +355,6 @@ function AppInner() {
   const [showDoneOverlay, setShowDoneOverlay] = useState(false)
   const [showDoneSummary, setShowDoneSummary] = useState(false)
   const [doneSummaryData, setDoneSummaryData] = useState<{ checkedCount: number; totalCount: number; tripStartedAt: string } | null>(null)
-  const [isFirstTrip, setIsFirstTrip] = useState(false)
 
   // --- Floating label animation state ---
   const [floatingLabels, setFloatingLabels] = useState<Array<{ text: string; key: number }>>([])
@@ -2681,11 +2680,6 @@ function AppInner() {
                         const checkedCount = items.filter(i => i.checked).length
                         const totalCount = items.length
                         setDoneSummaryData({ checkedCount, totalCount, tripStartedAt: trip.created_at })
-                        // Check if this is the user's first completed trip
-                        fetchAPI('/api/trips').then(data => {
-                          const d = data as { trips?: unknown[] } | null
-                          setIsFirstTrip(!d?.trips || d.trips.length <= 1)
-                        }).catch(() => setIsFirstTrip(false))
                         setShowDoneSummary(true)
                       }}
                       style={{
@@ -2925,7 +2919,9 @@ function AppInner() {
       {showDoneSummary && doneSummaryData && (
         <DoneSummaryModal
           data={doneSummaryData}
-          isFirstTrip={isFirstTrip}
+          // GET /api/trips lists upcoming trips, not completed ones, so nothing here can say a trip is
+          // the first. No trip is announced as one. A flag from the server would be passed here instead.
+          isFirstTrip={false}
           items={items}
   
           typePennyHome={typePennyHome}
