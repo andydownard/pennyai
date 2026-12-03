@@ -1368,6 +1368,9 @@ func initDB(db *sql.DB) error {
 		{"verified_amount_cents", "INTEGER NOT NULL DEFAULT 0"},
 		{"verified_at", "TIMESTAMPTZ"},
 		{"receipt_image_url", "TEXT NOT NULL DEFAULT ''"},
+		// Payout audit: when an admin marked the rebate issued, and which admin.
+		{"issued_at", "TIMESTAMPTZ"},
+		{"issued_by", "TEXT NOT NULL DEFAULT ''"},
 	} {
 		addColumnIfNotExists(db, "swap_rebates", c.col, c.def)
 	}

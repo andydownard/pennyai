@@ -2,6 +2,9 @@ import { useState } from 'react'
 import { FONT } from '../../styles'
 import { AdminData, AnalyticsData, Deal, Payout, EMPTY_FORM, metricCard, inputStyle, labelStyle } from './types'
 
+// GET /api/admin/payouts also returns the ids of the rebates behind each total.
+type PayoutRow = Payout & { rebate_ids?: number[] }
+
 interface OverviewTabProps {
   adminData: AdminData | null
   analyticsData: AnalyticsData | null
@@ -118,7 +121,9 @@ export function OverviewTab({
                   if (paying.has(p.user_id)) return
                   setPaying(prev => new Set(prev).add(p.user_id))
                   try {
-                    const res = await fetch('/api/admin/payouts', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ user_id: p.user_id }) })
+                    // Send the exact rebates and total shown, so the server issues only those (409 if they changed).
+                    const body = { user_id: p.user_id, rebate_ids: (p as PayoutRow).rebate_ids, expected_total_cents: p.total_cents }
+                    const res = await fetch('/api/admin/payouts', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
                     if (res.ok) {
                       onPayoutsChange(prev => prev.filter(x => x.user_id !== p.user_id))
                       showToast(`Marked $${(p.total_cents / 100).toFixed(2)} as paid for ${p.name || 'user'}`)
