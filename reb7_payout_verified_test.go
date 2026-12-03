@@ -187,7 +187,7 @@ func TestREB7_PendingStillListed_BackCompat(t *testing.T) {
 	server := newTestServer(t)
 	admin := loginAdmin(t, server)
 	_, userID := loginUser(t, server, "5557070007")
-	reb7SeedRebate(t, server, userID, 75, "pending", "")
+	seedProvenPendingRebate(t, server, userID, 75) // REB-9: pending is payable once its receipt claim clears the hold
 
 	payouts := reb7GetPayouts(t, server, admin)
 	if len(payouts) != 1 {

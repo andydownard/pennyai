@@ -415,6 +415,7 @@ func TestNewTests_AdminPayouts_MultiplePendingRebates(t *testing.T) {
 		swapEventID, _ := swapRes.LastInsertId()
 		server.db.Exec(`INSERT INTO swap_rebates (user_id, swap_event_id, deal_id, amount_cents, status) VALUES (?, ?, ?, ?, 'pending')`,
 			regularUser.ID, swapEventID, dealID, 50*(i+1))
+		seedPayableClaim(t, server, regularUser.ID, swapEventID, dealID) // REB-9: verified claim past its hold
 	}
 
 	// GET to verify aggregation
@@ -493,11 +494,13 @@ func TestNewTests_AdminPayouts_MultipleUsersAggregation(t *testing.T) {
 	swapRes1, _ := server.db.Exec(`INSERT INTO swap_events (user_id, deal_id, item_id, action) VALUES (?, ?, 1, 'accepted')`, user1.ID, dealID)
 	swapEventID1, _ := swapRes1.LastInsertId()
 	server.db.Exec(`INSERT INTO swap_rebates (user_id, swap_event_id, deal_id, amount_cents, status) VALUES (?, ?, ?, 200, 'pending')`, user1.ID, swapEventID1, dealID)
+	seedPayableClaim(t, server, user1.ID, swapEventID1, dealID) // REB-9: verified claim past its hold
 
 	// User 2: 100 cents pending
 	swapRes2, _ := server.db.Exec(`INSERT INTO swap_events (user_id, deal_id, item_id, action) VALUES (?, ?, 2, 'accepted')`, user2.ID, dealID)
 	swapEventID2, _ := swapRes2.LastInsertId()
 	server.db.Exec(`INSERT INTO swap_rebates (user_id, swap_event_id, deal_id, amount_cents, status) VALUES (?, ?, ?, 100, 'pending')`, user2.ID, swapEventID2, dealID)
+	seedPayableClaim(t, server, user2.ID, swapEventID2, dealID) // REB-9: verified claim past its hold
 
 	rr := doRequest(server.handleAdminPayouts, "GET", "/api/admin/payouts", nil, []*http.Cookie{adminCookie})
 	if rr.Code != http.StatusOK {
