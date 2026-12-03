@@ -123,11 +123,11 @@ describe('ReceiptScreen', () => {
   describe('confirming low-confidence matches', () => {
     const lows = [item(1, { confidence: 'low' }), item(2, { confidence: 'low', matched_name: 'Other' })]
 
-    it('prompts for each unsure match, defaulting to confirmed', async () => {
+    it('prompts for each unsure match and leaves every one undecided', async () => {
       await openDetail(lows)
-      expect(await screen.findByText(/I found 2 items I'm not sure about/)).toBeInTheDocument()
-      expect(screen.getByRole('button', { name: 'Confirm Match 1' })).toBeInTheDocument()
-      expect(screen.getByRole('button', { name: 'Reject Other' })).toBeInTheDocument()
+      expect(await screen.findByText("I found 2 items I'm not sure about. Did I get them right?")).toBeInTheDocument()
+      expect(screen.getByRole('button', { name: 'Confirm Match 1' })).toHaveAttribute('aria-pressed', 'false')
+      expect(screen.getByRole('button', { name: 'Reject Other' })).toHaveAttribute('aria-pressed', 'false')
     })
 
     it('ignores low-confidence lines with no match', async () => {
@@ -139,7 +139,8 @@ describe('ReceiptScreen', () => {
     it('posts the confirm/reject choices once and reloads the detail', async () => {
       await openDetail(lows)
       fireEvent.click(await screen.findByRole('button', { name: 'Reject Match 1' }))
-      fireEvent.click(screen.getByRole('button', { name: 'Confirm matches' }))
+      fireEvent.click(screen.getByRole('button', { name: 'Confirm Other' }))
+      fireEvent.click(screen.getByRole('button', { name: 'Save' }))
       await waitFor(() => {
         const posts = vi.mocked(fetchAPI).mock.calls.filter(c => (c[1] as RequestInit | undefined)?.method === 'POST')
         expect(posts).toHaveLength(1)
@@ -167,7 +168,8 @@ describe('ReceiptScreen', () => {
       }) as never)
       render(<ReceiptScreen onSnapReceipt={vi.fn()} />)
       fireEvent.click(await screen.findByRole('button', { name: /Kroger/ }))
-      fireEvent.click(await screen.findByRole('button', { name: 'Confirm matches' }))
+      fireEvent.click(await screen.findByRole('button', { name: 'Confirm Match 1' }))
+      fireEvent.click(screen.getByRole('button', { name: 'Save' }))
       const saving = await screen.findByRole('button', { name: 'Saving...' })
       expect(saving).toBeDisabled()
       fireEvent.click(saving)
