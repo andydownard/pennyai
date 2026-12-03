@@ -326,23 +326,24 @@ describe('sending a message', () => {
     expect(JSON.parse(fetchMock.mock.calls[1][1].body).text).toBe('milk')
   })
 
-  it('shows the server error for other failures and logs it', async () => {
+  // FE-16: Penny never prints the server's own words; they go to the console.
+  it('says one plain line for other failures, logs the server error, and offers Try again', async () => {
     fetchMock.mockResolvedValue(jsonRes(500, { error: 'Parser down' }))
     const { result } = setup()
     await send(result, 'milk')
-    typeOut('Something went wrong — Parser down')
-    expect(result.current.homePennyText).toBe('Something went wrong — Parser down')
+    typeOut("I couldn't do that. Try again?")
+    expect(result.current.homePennyText).toBe("I couldn't do that. Try again?")
     expect(result.current.homePennyBtns.map(b => b.label)).toEqual(['Try again'])
     expect(console.error).toHaveBeenCalled()
     expect(result.current.chatLoading).toBe(false)
   })
 
-  it('uses the status code when the error body is not JSON', async () => {
+  it('says the same line when the error body is not JSON', async () => {
     fetchMock.mockResolvedValue({ status: 502, ok: false, json: () => Promise.reject(new Error('x')) } as Response)
     const { result } = setup()
     await send(result, 'milk')
-    typeOut('Something went wrong — Error 502')
-    expect(result.current.homePennyText).toBe('Something went wrong — Error 502')
+    typeOut("I couldn't do that. Try again?")
+    expect(result.current.homePennyText).toBe("I couldn't do that. Try again?")
   })
 
   it('tells the user when the network is down, and offers a retry', async () => {

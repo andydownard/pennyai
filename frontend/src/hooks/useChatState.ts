@@ -605,8 +605,11 @@ export function useChatState(options: UseChatStateOptions) {
       } else {
         const errData = await res.json().catch(() => null)
         const errMsg = errData?.error || `Error ${res.status}`
+        // The server's words are for support, so they stay in the console. Penny
+        // says one plain line that is true for any request the box takes (an add,
+        // an edit, a removal, a question), never a status code or the server's text.
         console.error('[penny] parse failed:', res.status, errMsg)
-        typePennyHome(`Something went wrong — ${errMsg}`, [
+        typePennyHome("I couldn't do that. Try again?", [
           {
             label: 'Try again',
             onClick: () => {
