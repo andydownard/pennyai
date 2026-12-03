@@ -80,6 +80,14 @@ export function useListState(options: UseListStateOptions) {
   const [items, setItems] = useState<ListItem[]>([])
   const sortItems = (arr: ListItem[]) => [...arr].sort((a, b) => a.name.localeCompare(b.name))
   const [listLoading, setListLoading] = useState(true)
+  // True when the last attempt to load the list failed. It never clears the list: a refresh that
+  // fails leaves the last good list on screen. A good load clears it.
+  const [listLoadFailed, setListLoadFailed] = useState(false)
+  // fetchAPI answers a 401 with null, like any failed request, after the app's session handler has
+  // already sent the shopper to sign in. The handler tells us (noteSessionExpired) so that a load
+  // which ended that way is not reported as a failed list.
+  const sessionExpiredCountRef = useRef(0)
+  const noteSessionExpired = useCallback(() => { sessionExpiredCountRef.current += 1 }, [])
   const [expandedDepts, setExpandedDepts] = useState<Set<string>>(new Set())
 
   // --- Selected item / edit state ---
@@ -116,6 +124,7 @@ export function useListState(options: UseListStateOptions) {
 
   // --- Reload list from server ---
   const reloadList = async () => {
+    const expiredBefore = sessionExpiredCountRef.current
     // The list and its pending swaps are independent reads — fetch them in
     // parallel so list load (initial load and every SSE refresh) is one round
     // trip, not two. Swaps are optional, so a swaps failure never blocks items.
@@ -123,6 +132,10 @@ export function useListState(options: UseListStateOptions) {
       fetchAPI('/api/list'),
       fetchAPI('/api/list/swaps').catch(() => null),
     ])
+    // null is a network error, a 5xx or bad JSON (the list failed to load), or a 401 (the session
+    // ended and the app has moved to sign-in). Only the first is a failed load. Items are left as
+    // they are, so a failed refresh keeps the last good list.
+    setListLoadFailed(!data && sessionExpiredCountRef.current === expiredBefore)
     if (data) {
       const loaded = sortItems(Array.isArray(data) ? data as ListItem[] : [])
       setItems(loaded)
@@ -427,6 +440,7 @@ export function useListState(options: UseListStateOptions) {
     // State
     items, setItems,
     listLoading, setListLoading,
+    listLoadFailed, noteSessionExpired,
     expandedDepts, setExpandedDepts,
     selectedItem, setSelectedItem,
     editForm, setEditForm,
