@@ -529,15 +529,13 @@ func (s *Server) processUserCohorts() {
 	}
 	var cohorts []cohortRow
 
-	// Gather user data with cohort week derived from created_at
+	// Gather user data with cohort week derived from created_at: the ISO year
+	// with the ISO week, in UTC (2026-W01). The calendar year would put the last
+	// days of December, and the first days of January, in the wrong cohort.
 	rows, err := s.db.Query(`
 		SELECT
 			u.id,
-			CAST(strftime('%Y', u.created_at) AS TEXT) || '-W' ||
-				CASE WHEN LENGTH(CAST(strftime('%W', u.created_at) AS TEXT)) = 1
-					THEN '0' || CAST(strftime('%W', u.created_at) AS TEXT)
-					ELSE CAST(strftime('%W', u.created_at) AS TEXT)
-				END as cohort_week,
+			TO_CHAR(u.created_at AT TIME ZONE 'UTC', 'IYYY-"W"IW') AS cohort_week,
 			COALESCE(MIN(am.provider), '') as signup_source
 		FROM users u
 		LEFT JOIN auth_methods am ON am.user_id = u.id
