@@ -74,6 +74,7 @@ func initDB(db *sql.DB) error {
 		{"profile_photo", "TEXT NOT NULL DEFAULT ''"},
 		{"name_source", "TEXT NOT NULL DEFAULT 'auto'"},
 		{"referral_source", "TEXT NOT NULL DEFAULT ''"},
+		{"referred_by", "TEXT NOT NULL DEFAULT ''"},
 		{"nps_dismissed_at", "TEXT NOT NULL DEFAULT ''"},
 		{"store_order_enabled", "INTEGER NOT NULL DEFAULT 1"},
 		{"daily_digest_enabled", "INTEGER NOT NULL DEFAULT 0"},
@@ -269,6 +270,17 @@ func initDB(db *sql.DB) error {
 	`)
 	if err != nil {
 		return fmt.Errorf("creating referrals table: %w", err)
+	}
+
+	// users.referred_by: who first earned points for bringing this user in, by
+	// referral code or household invite. One credit per referred user for life
+	// (claimReferralCreditTx). Backfill from existing referrals rows (earliest
+	// first), then from household invites. Idempotent: only empty rows change.
+	if _, err := db.Exec(`UPDATE users SET referred_by = (SELECT r.referrer_id FROM referrals r WHERE r.referred_id = users.id ORDER BY r.id LIMIT 1) WHERE referred_by = '' AND EXISTS (SELECT 1 FROM referrals r WHERE r.referred_id = users.id)`); err != nil {
+		log.Printf("[schema] backfilling users.referred_by from referrals: %v", err)
+	}
+	if _, err := db.Exec(`UPDATE users SET referred_by = hm.invited_by FROM household_members hm WHERE hm.user_id = users.id AND users.referred_by = '' AND COALESCE(hm.invited_by, '') <> ''`); err != nil {
+		log.Printf("[schema] backfilling users.referred_by from household invites: %v", err)
 	}
 
 	_, err = db.Exec(`

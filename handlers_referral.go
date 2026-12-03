@@ -220,6 +220,45 @@ func (s *Server) handleReferralClaim(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]bool{"success": true})
 }
 
+// claimReferralCreditTx credits referrerID with referralPointsPerInvite for
+// bringing in referredID, at most once per referred user for life. All three
+// steps run on tx, so the caller's commit or rollback covers them.
+//
+// The guard is the atomic conditional UPDATE in step 1: it binds referred_by
+// only while it is empty, and never to someone referredID already referred.
+// A second inviter, a leave/rejoin loop or a code claim after a join all lose
+// there. Step 2 keeps the referrals ledger (and refuses a pair already in it).
+// It returns true only when it credited points.
+func claimReferralCreditTx(tx dbExecer, referrerID, referredID string) (bool, error) {
+	bind, err := tx.Exec(
+		"UPDATE users SET referred_by = ? WHERE id = ? AND COALESCE(referred_by, '') = '' AND NOT EXISTS (SELECT 1 FROM users r WHERE r.id = ? AND r.referred_by = ?)",
+		referrerID, referredID, referrerID, referredID,
+	)
+	if err != nil {
+		return false, err
+	}
+	if n, err := bind.RowsAffected(); err != nil {
+		return false, err
+	} else if n != 1 {
+		return false, nil
+	}
+
+	ins, err := tx.Exec("INSERT INTO referrals (referrer_id, referred_id) VALUES (?, ?) ON CONFLICT DO NOTHING", referrerID, referredID)
+	if err != nil {
+		return false, err
+	}
+	if n, err := ins.RowsAffected(); err != nil {
+		return false, err
+	} else if n != 1 {
+		return false, nil
+	}
+
+	if _, err := tx.Exec("UPDATE users SET referral_points = COALESCE(referral_points, 0) + ? WHERE id = ?", referralPointsPerInvite, referrerID); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
 // =============================================================================
 // REBATE HISTORY
 // =============================================================================
