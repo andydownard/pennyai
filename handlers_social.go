@@ -75,6 +75,70 @@ func (s *Server) handleInvite(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// liveShareInviteSQL selects userID's invites for household hid that a list
+// share minted and that can still be used. Invites made in Settings are never
+// reused by a share.
+const liveShareInviteSQL = `SELECT i.code FROM invites i
+	JOIN shared_links sl ON sl.user_id = i.created_by AND sl.invite_code = i.code
+	WHERE i.created_by = ? AND i.household_id = ? AND sl.household_id = ?
+	AND i.used_by IS NULL AND i.expires_at > ?`
+
+// shareInviteCode returns the household invite a new list share link carries.
+// It runs inside the share transaction after the sharer's users row is locked,
+// so one sharer's shares are serialized. A share within shareDoubleTapWindow of
+// a previous share reuses that share's live invite. Otherwise it mints a new
+// invite while the sharer is under inviteLinksPerInviterPerDay (one allowance
+// with POST /api/settings/invite); past the cap it reuses the sharer's latest
+// live share invite, or returns "" so the link stays read-only.
+func (s *Server) shareInviteCode(tx dbExecer, userID string, hid int64) (string, error) {
+	now := time.Now()
+	var code string
+	err := tx.QueryRow(liveShareInviteSQL+" AND sl.created_at > ? ORDER BY sl.id DESC LIMIT 1",
+		userID, hid, hid, now, now.Add(-shareDoubleTapWindow)).Scan(&code)
+	if err == nil {
+		return code, nil
+	}
+	if err != sql.ErrNoRows {
+		return "", err
+	}
+
+	if checkRateLimit(&s.inviteLimiter, "inviter:"+userID, inviteLinkWindow, inviteLinksPerInviterPerDay) {
+		err := tx.QueryRow(liveShareInviteSQL+" ORDER BY i.id DESC LIMIT 1", userID, hid, hid, now).Scan(&code)
+		if err == sql.ErrNoRows {
+			return "", nil
+		}
+		if err != nil {
+			return "", err
+		}
+		return code, nil
+	}
+
+	codeBytes := make([]byte, 16)
+	if _, err := rand.Read(codeBytes); err != nil {
+		return "", err
+	}
+	code = hex.EncodeToString(codeBytes)
+	if _, err := tx.Exec(
+		"INSERT INTO invites (household_id, code, created_by, expires_at) VALUES (?, ?, ?, ?)",
+		hid, code, userID, now.Add(inviteExpiry),
+	); err != nil {
+		return "", err
+	}
+	return code, nil
+}
+
+// shareInviteLive reports whether invite code can still be used: unused,
+// unexpired, and its creator still in the household it points to. Any error
+// counts as not live.
+func (s *Server) shareInviteLive(code string) bool {
+	var n int
+	err := s.db.QueryRow(
+		"SELECT COUNT(*) FROM invites i WHERE i.code = ? AND i.used_by IS NULL AND i.expires_at > ? AND i.household_id = (SELECT household_id FROM users WHERE id = i.created_by)",
+		code, time.Now(),
+	).Scan(&n)
+	return err == nil && n > 0
+}
+
 // handleLeaveHousehold handles POST /api/settings/leave-household
 func (s *Server) handleLeaveHousehold(w http.ResponseWriter, r *http.Request) {
 	if !requireMethod(w, r, http.MethodPost) {
@@ -99,6 +163,15 @@ func (s *Server) handleLeaveHousehold(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if _, err := tx.Exec("UPDATE users SET household_id = NULL WHERE id = ?", session.UserID); err != nil {
+		dbError(w, err, "Failed to leave household")
+		return
+	}
+	// The leaver's open invites die with the membership: nobody may join a
+	// household through someone who has left it.
+	if _, err := tx.Exec(
+		"UPDATE invites SET expires_at = CURRENT_TIMESTAMP WHERE created_by = ? AND used_by IS NULL AND expires_at > CURRENT_TIMESTAMP",
+		session.UserID,
+	); err != nil {
 		dbError(w, err, "Failed to leave household")
 		return
 	}
@@ -189,9 +262,11 @@ func (s *Server) handleJoin(w http.ResponseWriter, r *http.Request) {
 	}
 	defer tx.Rollback()
 
-	// Atomically claim the invite — prevents TOCTOU race with concurrent requests
+	// Atomically claim the invite — prevents TOCTOU race with concurrent requests.
+	// The invite counts only while its creator still belongs to the household
+	// it points to.
 	claimResult, err := tx.Exec(
-		"UPDATE invites SET used_by = ?, used_at = CURRENT_TIMESTAMP WHERE id = ? AND used_by IS NULL AND expires_at > ?",
+		"UPDATE invites SET used_by = ?, used_at = CURRENT_TIMESTAMP WHERE id = ? AND used_by IS NULL AND expires_at > ? AND household_id = (SELECT household_id FROM users WHERE id = invites.created_by)",
 		session.UserID, inviteID, time.Now(),
 	)
 	if err != nil {
