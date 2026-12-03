@@ -1,10 +1,12 @@
 package main
 
 import (
+	"bytes"
 	"crypto/rand"
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
+	"io"
 	"log"
 	"net/http"
 	"strconv"
@@ -303,19 +305,76 @@ func (s *Server) handleListAdd(w http.ResponseWriter, r *http.Request) {
 	go s.broadcastListUpdate(getUserHouseholdID(s.db, session.UserID), session.UserID)
 }
 
+// listStateRequest is the optional body of PATCH /api/list/{id}/toggle,
+// /urgent and /claim. A nil field keeps the legacy flip; a set field names
+// the target state, so a repeat or a second household member is a no-op.
+type listStateRequest struct {
+	Checked *bool `json:"checked"`
+	Urgent  *bool `json:"urgent"`
+	Claimed *bool `json:"claimed"`
+}
+
+// readListStateRequest reads the optional body leniently: an empty, oversized
+// or invalid body yields the zero struct (legacy flip), never a 400.
+func readListStateRequest(w http.ResponseWriter, r *http.Request) listStateRequest {
+	var req listStateRequest
+	if r.Body == nil {
+		return req
+	}
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1024))
+	if err != nil || len(bytes.TrimSpace(body)) == 0 {
+		return listStateRequest{}
+	}
+	if err := json.Unmarshal(body, &req); err != nil {
+		return listStateRequest{}
+	}
+	return req
+}
+
+// setListItemFlag atomically sets an integer flag column (checked or urgent)
+// to target on a household item. Changed is true only when the stored value
+// differed, so a repeat changes nothing.
+func (s *Server) setListItemFlag(column string, target bool, id int, whereClause string, whereArgs []interface{}) (bool, error) {
+	v := 0
+	if target {
+		v = 1
+	}
+	args := append([]interface{}{v, id, v}, whereArgs...)
+	res, err := s.db.Exec(
+		"UPDATE list_items SET "+column+" = ? WHERE id = ? AND "+column+" <> ? AND "+whereClause,
+		args...,
+	)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	return n > 0, nil
+}
+
 // handleListToggle handles PATCH /api/list/{id}/toggle
+// Optional body {"checked": true|false} sets the state; no body flips it.
 func (s *Server) handleListToggle(w http.ResponseWriter, r *http.Request, id int) {
 	session, ok := s.requireSession(w, r)
 	if !ok {
 		return
 	}
+	req := readListStateRequest(w, r)
 
 	whereClause, whereArgs := householdItemsWhereClause(s.db, session.UserID)
-	toggleArgs := append([]interface{}{id}, whereArgs...)
-	_, err := s.db.Exec(
-		"UPDATE list_items SET checked = 1 - checked WHERE id = ? AND "+whereClause,
-		toggleArgs...,
-	)
+	changed := true
+	var err error
+	if req.Checked == nil {
+		toggleArgs := append([]interface{}{id}, whereArgs...)
+		_, err = s.db.Exec(
+			"UPDATE list_items SET checked = 1 - checked WHERE id = ? AND "+whereClause,
+			toggleArgs...,
+		)
+	} else {
+		changed, err = s.setListItemFlag("checked", *req.Checked, id, whereClause, whereArgs)
+	}
 	if err != nil {
 		dbError(w, err, "We couldn't save your item right now. Please try again.")
 		return
@@ -327,14 +386,16 @@ func (s *Server) handleListToggle(w http.ResponseWriter, r *http.Request, id int
 		return
 	}
 
-	action := "checked"
-	if !item.Checked {
-		action = "unchecked"
+	if changed {
+		action := "checked"
+		if !item.Checked {
+			action = "unchecked"
+		}
+		recordModification(s.db, id, session.UserID, action, "", "app")
 	}
-	recordModification(s.db, id, session.UserID, action, "", "app")
 
 	// F3: Record department order event when item is checked (fire-and-forget)
-	if item.Checked && item.Department != "" {
+	if changed && item.Checked && item.Department != "" {
 		go func(db dbExecer, userID string, department string) {
 			// Determine store from active shopping trip (if any)
 			var storeName string
@@ -363,18 +424,26 @@ func (s *Server) handleListToggle(w http.ResponseWriter, r *http.Request, id int
 }
 
 // handleListUrgent handles PATCH /api/list/{id}/urgent
+// Optional body {"urgent": true|false} sets the state; no body flips it.
 func (s *Server) handleListUrgent(w http.ResponseWriter, r *http.Request, id int) {
 	session, ok := s.requireSession(w, r)
 	if !ok {
 		return
 	}
+	req := readListStateRequest(w, r)
 
 	whereClause, whereArgs := householdItemsWhereClause(s.db, session.UserID)
-	urgentArgs := append([]interface{}{id}, whereArgs...)
-	_, err := s.db.Exec(
-		"UPDATE list_items SET urgent = 1 - urgent WHERE id = ? AND "+whereClause,
-		urgentArgs...,
-	)
+	changed := true
+	var err error
+	if req.Urgent == nil {
+		urgentArgs := append([]interface{}{id}, whereArgs...)
+		_, err = s.db.Exec(
+			"UPDATE list_items SET urgent = 1 - urgent WHERE id = ? AND "+whereClause,
+			urgentArgs...,
+		)
+	} else {
+		changed, err = s.setListItemFlag("urgent", *req.Urgent, id, whereClause, whereArgs)
+	}
 	if err != nil {
 		dbError(w, err, "We couldn't save your item right now. Please try again.")
 		return
@@ -386,22 +455,28 @@ func (s *Server) handleListUrgent(w http.ResponseWriter, r *http.Request, id int
 		return
 	}
 
-	action := "marked urgent"
-	if !item.Urgent {
-		action = "unmarked urgent"
+	if changed {
+		action := "marked urgent"
+		if !item.Urgent {
+			action = "unmarked urgent"
+		}
+		recordModification(s.db, id, session.UserID, action, "", "app")
 	}
-	recordModification(s.db, id, session.UserID, action, "", "app")
 
 	writeJSON(w, http.StatusOK, item)
 	go s.broadcastListUpdate(getUserHouseholdID(s.db, session.UserID), session.UserID)
 }
 
 // handleListClaim handles PATCH /api/list/{id}/claim
+// Optional body {"claimed": true|false} sets the state: true claims (a no-op
+// when the caller already holds it), false releases only the caller's own
+// claim. No body keeps the legacy toggle.
 func (s *Server) handleListClaim(w http.ResponseWriter, r *http.Request, id int) {
 	session, ok := s.requireSession(w, r)
 	if !ok {
 		return
 	}
+	req := readListStateRequest(w, r)
 
 	// Check item exists in household
 	item, err := getItemByID(s.db, id, session.UserID)
@@ -410,22 +485,43 @@ func (s *Server) handleListClaim(w http.ResponseWriter, r *http.Request, id int)
 		return
 	}
 
-	if item.ClaimedByID != nil && *item.ClaimedByID == session.UserID {
-		// Unclaim
-		_, err = s.db.Exec("UPDATE list_items SET claimed_by = NULL, claimed_at = NULL WHERE id = ?", id)
-		if err != nil {
-			dbError(w, err, "We couldn't save your item right now. Please try again.")
-			return
-		}
-		recordModification(s.db, id, session.UserID, "unclaimed", "", "app")
-	} else {
-		// Claim (or override)
-		_, err = s.db.Exec("UPDATE list_items SET claimed_by = ?, claimed_at = CURRENT_TIMESTAMP WHERE id = ?", session.UserID, id)
-		if err != nil {
-			dbError(w, err, "We couldn't save your item right now. Please try again.")
-			return
-		}
-		recordModification(s.db, id, session.UserID, "claimed", "", "app")
+	whereClause, whereArgs := householdItemsWhereClause(s.db, session.UserID)
+	const claimSQL = "UPDATE list_items SET claimed_by = ?, claimed_at = CURRENT_TIMESTAMP WHERE id = ? AND "
+	const releaseSQL = "UPDATE list_items SET claimed_by = NULL, claimed_at = NULL WHERE id = ? AND "
+	var res sql.Result
+	var action string
+	switch {
+	case req.Claimed == nil && item.ClaimedByID != nil && *item.ClaimedByID == session.UserID:
+		// Legacy unclaim
+		action = "unclaimed"
+		res, err = s.db.Exec(releaseSQL+whereClause, append([]interface{}{id}, whereArgs...)...)
+	case req.Claimed == nil:
+		// Legacy claim (or override)
+		action = "claimed"
+		res, err = s.db.Exec(claimSQL+whereClause, append([]interface{}{session.UserID, id}, whereArgs...)...)
+	case *req.Claimed:
+		action = "claimed"
+		args := append([]interface{}{session.UserID, id}, whereArgs...)
+		args = append(args, session.UserID)
+		res, err = s.db.Exec(claimSQL+whereClause+" AND (claimed_by IS NULL OR claimed_by <> ?)", args...)
+	default:
+		// Only the claimer releases.
+		action = "unclaimed"
+		args := append([]interface{}{id}, whereArgs...)
+		args = append(args, session.UserID)
+		res, err = s.db.Exec(releaseSQL+whereClause+" AND claimed_by = ?", args...)
+	}
+	if err != nil {
+		dbError(w, err, "We couldn't save your item right now. Please try again.")
+		return
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		dbError(w, err, "We couldn't save your item right now. Please try again.")
+		return
+	}
+	if n > 0 {
+		recordModification(s.db, id, session.UserID, action, "", "app")
 	}
 
 	updated, err := getItemByID(s.db, id, session.UserID)
@@ -503,6 +599,15 @@ func (s *Server) handleListEdit(w http.ResponseWriter, r *http.Request, id int) 
 		return
 	}
 
+	// Field caps match sanitizeParsedItems.
+	if (req.Name != nil && len(strings.TrimSpace(*req.Name)) > 200) ||
+		(req.Brand != nil && len(*req.Brand) > 100) ||
+		(req.Size != nil && len(*req.Size) > 100) ||
+		(req.Notes != nil && len(*req.Notes) > 500) {
+		writeBadRequest(w, "That's too long. Please shorten it.")
+		return
+	}
+
 	whereClause, whereArgs := householdItemsWhereClause(s.db, session.UserID)
 
 	// Build a single UPDATE with only the fields that were provided
@@ -547,8 +652,18 @@ func (s *Server) handleListEdit(w http.ResponseWriter, r *http.Request, id int) 
 		query := "UPDATE list_items SET " + strings.Join(setClauses, ", ") + " WHERE id = ? AND " + whereClause
 		args := append(setArgs, id)
 		args = append(args, whereArgs...)
-		if _, err := s.db.Exec(query, args...); err != nil {
+		res, err := s.db.Exec(query, args...)
+		if err != nil {
 			dbError(w, err, "We couldn't save your item right now. Please try again.")
+			return
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			dbError(w, err, "We couldn't save your item right now. Please try again.")
+			return
+		}
+		if n == 0 {
+			writeNotFound(w, "Item not found")
 			return
 		}
 		recordModification(s.db, id, session.UserID, "updated", strings.Join(setClauses, ", "), "app")
@@ -1001,6 +1116,13 @@ func (s *Server) handleBrandResolve(w http.ResponseWriter, r *http.Request) {
 	}
 	session, ok := s.requireSession(w, r)
 	if !ok {
+		return
+	}
+
+	// Per-user rate limit: 60 brand picks per hour (shares the parse limiter
+	// map under its own key).
+	if checkRateLimitBucket(&s.parseLimiter, "brand-resolve:"+session.UserID, time.Hour, 60) {
+		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "Too many requests — please wait a few minutes"})
 		return
 	}
 

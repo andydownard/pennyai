@@ -1419,7 +1419,7 @@ func TestSavedLists_EdgeCase_VeryLongName(t *testing.T) {
 	// Add an item so save can succeed
 	createListItem(t, server.db, userID, "Milk", "Dairy")
 
-	longName := strings.Repeat("a", 500)
+	longName := strings.Repeat("a", 200) // the cap (savedListMaxNameLen)
 	rr := doRequest(server.handleSavedLists, "POST", "/api/saved-lists",
 		map[string]string{"name": longName}, []*http.Cookie{cookie})
 	// Should succeed — TEXT has no length limit
