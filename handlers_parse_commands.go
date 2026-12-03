@@ -355,15 +355,19 @@ func (s *Server) buildSlowPathResponse(session Session, text string, hhIDs []str
 		}
 	case "update_preference":
 		for _, item := range cmd.Items {
-			if item.Brand != "" && item.Name != "" {
-				category := strings.ToLower(strings.TrimSpace(item.Name))
-				recordBrandChoice(s.db, session.UserID, category, item.Brand, "command")
-				s.db.Exec("UPDATE brand_preferences SET streak = 3 WHERE user_id = ? AND product_category = ?",
-					session.UserID, category)
-				updateArgs := append(append([]interface{}{item.Brand}, whereArgs...), "%"+category+"%")
-				s.db.Exec("UPDATE list_items SET brand = ? WHERE "+whereClause+" AND checked = 0 AND name ILIKE ?",
-					updateArgs...)
+			// The category names an item exactly. A substring pattern rebranded every
+			// unchecked item whose name held the word ("milk" took Oat Milk and Milk
+			// Chocolate), and a blank category matched them all.
+			category := strings.ToLower(strings.TrimSpace(item.Name))
+			if item.Brand == "" || category == "" {
+				continue
 			}
+			recordBrandChoice(s.db, session.UserID, category, item.Brand, "command")
+			s.db.Exec("UPDATE brand_preferences SET streak = 3 WHERE user_id = ? AND product_category = ?",
+				session.UserID, category)
+			updateArgs := append(append([]interface{}{item.Brand}, whereArgs...), category)
+			s.db.Exec("UPDATE list_items SET brand = ? WHERE "+whereClause+" AND checked = 0 AND LOWER(name) = ?",
+				updateArgs...)
 		}
 		resp.Message = cmd.Message
 	default:
