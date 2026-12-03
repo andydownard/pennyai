@@ -1039,8 +1039,9 @@ func (s *Server) processCategoryAlerts() {
 	// each insert is conditional and atomic: it adds nothing when an alert with
 	// the same (alert_type, brand, category_id) was raised in the last 7 days. A
 	// condition that lasts surfaces once a week, not once per run and per deploy.
-	// (Two instances running the job at the same instant could still both insert;
-	// the window is rolling, so no unique key can stop that.)
+	// (The statement is atomic but two instances running the job at the same
+	// instant could both insert: a rolling window cannot be a unique index, and
+	// one instance runs the job.)
 	if len(alerts) == 0 {
 		return
 	}
