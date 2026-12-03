@@ -5,6 +5,7 @@ package main
 // account is new (referralClaimWindow).
 
 import (
+	"fmt"
 	"net/http"
 	"sync"
 	"testing"
@@ -196,5 +197,41 @@ func TestClaim_Unauthenticated(t *testing.T) {
 	}
 	if p := claimPoints(t, server, aID); p != 0 {
 		t.Errorf("A points got %d want 0", p)
+	}
+}
+
+// A claims B's code while B claims A's code, at the same moment. Without a
+// lock both binds read the other row from an old snapshot (both credited) or
+// lock the two users rows in opposite order (deadlock, 500). Exactly one of
+// the pair is credited and both answer the idempotent 200.
+func TestClaim_ConcurrentReciprocalCreditsOne(t *testing.T) {
+	server := newTestServer(t)
+	for round := 0; round < 25; round++ {
+		aCookie, aID := loginUser(t, server, fmt.Sprintf("55507150%02d", round*2))
+		bCookie, bID := loginUser(t, server, fmt.Sprintf("55507150%02d", round*2+1))
+		aCode, bCode := claimRefCode(t, server, aCookie), claimRefCode(t, server, bCookie)
+
+		var mu sync.Mutex
+		statuses := map[int]int{}
+		hammer(t, 2, func(i int) {
+			var code int
+			if i == 0 {
+				code = postClaim(server, aCookie, bCode)
+			} else {
+				code = postClaim(server, bCookie, aCode)
+			}
+			mu.Lock()
+			statuses[code]++
+			mu.Unlock()
+		})
+		if statuses[http.StatusOK] != 2 {
+			t.Errorf("round %d: statuses got %v want two 200", round, statuses)
+		}
+		if total := claimPoints(t, server, aID) + claimPoints(t, server, bID); total != referralPointsPerInvite {
+			t.Errorf("round %d: A+B points got %d want %d", round, total, referralPointsPerInvite)
+		}
+		if n := countRows(t, server, "SELECT COUNT(*) FROM referrals WHERE (referrer_id = ? AND referred_id = ?) OR (referrer_id = ? AND referred_id = ?)", aID, bID, bID, aID); n != 1 {
+			t.Errorf("round %d: referrals rows between the pair got %d want 1", round, n)
+		}
 	}
 }

@@ -245,6 +245,13 @@ func (s *Server) handleReferralClaim(w http.ResponseWriter, r *http.Request) {
 // there. Step 2 keeps the referrals ledger (and refuses a pair already in it).
 // It returns true only when it credited points.
 func claimReferralCreditTx(tx dbExecer, referrerID, referredID string) (bool, error) {
+	// Lock both users rows in one fixed order first. Two crossed claims (A
+	// claims B's code while B claims A's) then queue here instead of
+	// deadlocking, and the loser's bind below takes a fresh snapshot that
+	// sees the winner's referred_by, so it is not credited.
+	if _, err := tx.Exec("SELECT id FROM users WHERE id IN (?, ?) ORDER BY id FOR UPDATE", referrerID, referredID); err != nil {
+		return false, err
+	}
 	bind, err := tx.Exec(
 		"UPDATE users SET referred_by = ? WHERE id = ? AND COALESCE(referred_by, '') = '' AND NOT EXISTS (SELECT 1 FROM users r WHERE r.id = ? AND r.referred_by = ?)",
 		referrerID, referredID, referrerID, referredID,
