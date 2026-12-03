@@ -5,12 +5,17 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"strings"
 	"time"
 )
 
 // handleFullyFreeReceiptVerify processes POST /api/receipt/verify for fully_free deals.
-// The shopper submits a receipt image; we verify UPC match, compute actual rebate,
-// debit the brand's budget (rebate + platform fee), and update the rebate status.
+// Proof of purchase is server-side only (REB-5): the shopper's own scanned
+// receipt must have produced a verified swap_claims row for this rebate's swap
+// event, with a priced line naming the deal's product or brand. The rebate is
+// that line's price capped at max_rebate_cents; the client's receipt_price_cents
+// and receipt_image are accepted for old callers and ignored. Then we debit the
+// brand's budget (rebate + platform fee) and update the rebate status.
 func (s *Server) handleFullyFreeReceiptVerify(w http.ResponseWriter, r *http.Request) {
 	if !requireMethod(w, r, http.MethodPost) {
 		return
@@ -21,9 +26,9 @@ func (s *Server) handleFullyFreeReceiptVerify(w http.ResponseWriter, r *http.Req
 	}
 
 	var req struct {
-		RebateID       int    `json:"rebate_id"`
-		ReceiptImage   string `json:"receipt_image"`   // base64 image data
-		ReceiptPriceCents int `json:"receipt_price_cents"` // price from OCR (client-side or server-side)
+		RebateID          int    `json:"rebate_id"`
+		ReceiptImage      string `json:"receipt_image"`       // ignored (REB-5); kept so old callers decode
+		ReceiptPriceCents int    `json:"receipt_price_cents"` // ignored (REB-5); the server's receipt line sets the amount
 	}
 	if !decodeJSON(w, r, &req) {
 		return
@@ -36,12 +41,12 @@ func (s *Server) handleFullyFreeReceiptVerify(w http.ResponseWriter, r *http.Req
 
 	// Load rebate and verify ownership + status
 	var rebateUserID string
-	var dealID, amountCents int
+	var dealID, amountCents, swapEventID int
 	var rebateStatus string
 	err := s.db.QueryRow(
-		"SELECT user_id, deal_id, amount_cents, status FROM swap_rebates WHERE id = ?",
+		"SELECT user_id, deal_id, amount_cents, status, swap_event_id FROM swap_rebates WHERE id = ?",
 		req.RebateID,
-	).Scan(&rebateUserID, &dealID, &amountCents, &rebateStatus)
+	).Scan(&rebateUserID, &dealID, &amountCents, &rebateStatus, &swapEventID)
 	if err != nil {
 		writeNotFound(w, "Rebate not found")
 		return
@@ -83,11 +88,11 @@ func (s *Server) handleFullyFreeReceiptVerify(w http.ResponseWriter, r *http.Req
 
 	// Load deal to get max_rebate, platform_fee, UPC, deal_type
 	var maxRebateCents, platformFeeCents, budgetTotal int
-	var dealType, upc string
+	var dealType, upc, offerBrand, offerProduct string
 	err = s.db.QueryRow(
-		"SELECT deal_type, max_rebate_cents, platform_fee_cents, upc, total_budget_cents FROM brand_deals WHERE id = ?",
+		"SELECT deal_type, max_rebate_cents, platform_fee_cents, upc, total_budget_cents, offer_brand, offer_product FROM brand_deals WHERE id = ?",
 		dealID,
-	).Scan(&dealType, &maxRebateCents, &platformFeeCents, &upc, &budgetTotal)
+	).Scan(&dealType, &maxRebateCents, &platformFeeCents, &upc, &budgetTotal, &offerBrand, &offerProduct)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to load deal"})
 		return
@@ -97,12 +102,21 @@ func (s *Server) handleFullyFreeReceiptVerify(w http.ResponseWriter, r *http.Req
 		return
 	}
 
-	// Determine actual rebate: MIN(receipt_price, max_rebate_cents)
-	actualRebate := req.ReceiptPriceCents
-	if actualRebate <= 0 {
-		// Use max_rebate if no receipt price provided
-		actualRebate = maxRebateCents
+	// Server proof of purchase (REB-5): the cheapest qualifying line on a receipt
+	// this user scanned that produced a verified claim for this swap event.
+	receiptPrice, found, err := s.fullyFreeReceiptPrice(session.UserID, swapEventID, offerBrand, offerProduct)
+	if err != nil {
+		log.Printf("[fully_free] failed to load receipt proof for rebate %d: %v", req.RebateID, err)
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to process verification"})
+		return
 	}
+	if !found {
+		writeConflict(w, "Scan your receipt first")
+		return
+	}
+
+	// Determine actual rebate: MIN(server receipt price, max_rebate_cents)
+	actualRebate := receiptPrice
 	if actualRebate > maxRebateCents {
 		actualRebate = maxRebateCents
 	}
@@ -129,7 +143,7 @@ func (s *Server) handleFullyFreeReceiptVerify(w http.ResponseWriter, r *http.Req
 	claim, err := tx.Exec(
 		`UPDATE swap_rebates SET status = 'verified', amount_cents = ?, verified_amount_cents = ?, verified_at = ?, receipt_image_url = ?
 		 WHERE id = ? AND user_id = ? AND status = 'pending_purchase'`,
-		actualRebate, actualRebate, verifiedAt, req.ReceiptImage, req.RebateID, session.UserID,
+		actualRebate, actualRebate, verifiedAt, "", req.RebateID, session.UserID,
 	)
 	if err != nil {
 		log.Printf("[fully_free] failed to update rebate %d: %v", req.RebateID, err)
@@ -206,6 +220,49 @@ func (s *Server) handleFullyFreeReceiptVerify(w http.ResponseWriter, r *http.Req
 		"payout_date":          payoutDate,
 		"message":              fmt.Sprintf("Rebate confirmed! $%.2f will be credited on %s.", float64(actualRebate)/100, payoutDate),
 	})
+}
+
+// fullyFreeReceiptPrice returns the smallest price on a receipt line that proves
+// userID bought the deal's product: the receipt produced a verified swap claim
+// for swapEventID owned by userID, and the line's server-extracted matched_name
+// contains the offer product or brand (the predicate verifySwapPurchases uses).
+// Empty needles never match, so a deal with a blank brand cannot match any line.
+func (s *Server) fullyFreeReceiptPrice(userID string, swapEventID int, offerBrand, offerProduct string) (int, bool, error) {
+	rows, err := s.db.Query(
+		`SELECT rli.matched_name, rli.price_cents
+		 FROM swap_claims sc
+		 JOIN receipts r ON r.id = sc.receipt_id AND r.user_id = sc.user_id
+		 JOIN receipt_line_items rli ON rli.receipt_id = sc.receipt_id
+		 WHERE sc.swap_event_id = ? AND sc.user_id = ? AND sc.status = 'verified'
+		   AND rli.confidence IN ('high', 'medium') AND rli.matched_name != '' AND rli.price_cents > 0`,
+		swapEventID, userID,
+	)
+	if err != nil {
+		return 0, false, err
+	}
+	defer rows.Close()
+
+	productLower := strings.ToLower(strings.TrimSpace(offerProduct))
+	brandLower := strings.ToLower(strings.TrimSpace(offerBrand))
+	best, found := 0, false
+	for rows.Next() {
+		var name string
+		var price int
+		if err := rows.Scan(&name, &price); err != nil {
+			return 0, false, err
+		}
+		nameLower := strings.ToLower(name)
+		if (productLower != "" && strings.Contains(nameLower, productLower)) ||
+			(brandLower != "" && strings.Contains(nameLower, brandLower)) {
+			if !found || price < best {
+				best, found = price, true
+			}
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return 0, false, err
+	}
+	return best, found, nil
 }
 
 // handleFullyFreeRebates returns fully_free rebates awaiting verification for a user.
