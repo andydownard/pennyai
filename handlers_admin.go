@@ -814,11 +814,15 @@ a{color:#35644F}
 </div></body></html>`, title, body)
 }
 
+// legalEffectiveDate is the "Effective:" date shown on both legal pages, in the
+// form "Month D, YYYY". Set it to the day a change to either page reaches main.
+const legalEffectiveDate = "December 2, 2026"
+
 func handlePrivacyPolicy(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	fmt.Fprint(w, legalPageHTML("Privacy Policy", `
 <h1>Privacy Policy</h1>
-<p class="updated">Effective: October 7, 2026</p>
+<p class="updated">Effective: `+legalEffectiveDate+`</p>
 
 <p>Groflo, Inc. ("Groflo," "we," "us," or "our") makes a shared shopping list app, with Penny, our AI assistant. This policy tells you what we collect, how we use it, and what you control. We wrote it in plain English and we mean it.</p>
 
@@ -843,7 +847,7 @@ func handlePrivacyPolicy(w http.ResponseWriter, r *http.Request) {
 <p>We share the minimum data needed with the providers who run the service. Each provider sees only the slice of data they need.</p>
 <ul>
 <li><strong>Anthropic</strong> — runs the AI that turns your messages into list items. Your messages are sent for processing. Anthropic does not train its models on your data.</li>
-<li><strong>Stripe</strong> — processes brand swap rebate payouts to you, when applicable. Stripe is also the payments backbone for the Rally ecosystem.</li>
+<li><strong>Stripe</strong> — processes payments from brand partners. Stripe is also the payments backbone for the Rally ecosystem.</li>
 <li><strong>Railway</strong> — hosts the Groflo backend.</li>
 <li><strong>Clerk</strong> — runs Rally sign-in.</li>
 <li><strong>SendGrid</strong> — sends transactional emails (for example, invitations and receipts).</li>
@@ -884,7 +888,7 @@ func handleTerms(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	fmt.Fprint(w, legalPageHTML("Terms of Service", `
 <h1>Terms of Service</h1>
-<p class="updated">Effective: October 7, 2026</p>
+<p class="updated">Effective: `+legalEffectiveDate+`</p>
 
 <p>These terms cover your use of <strong>Groflo</strong>, the shared shopping list service operated by Groflo, Inc., and your conversations with <strong>Penny</strong>, our AI assistant. Read them. By using Groflo you accept them.</p>
 
@@ -903,7 +907,7 @@ func handleTerms(w http.ResponseWriter, r *http.Request) {
 
 <h2>5. Brand suggestions and swap rebates</h2>
 <p>Groflo is free because brands pay to suggest products on your list. Brand suggestions are always labeled. You are never required to accept a suggestion.</p>
-<p>When you accept a swap that includes a rebate, the rebate is paid to your in-app wallet. You can cash out your wallet balance through Stripe. Cash-outs are subject to Stripe's terms and may require identity verification. Rebate amounts and availability may change at any time.</p>
+<p>When you accept a swap that includes a rebate, the rebate appears in Earnings. We pay rebates after we verify the purchase. Rebate amounts and availability may change at any time.</p>
 
 <h2>6. Acceptable use</h2>
 <p>Use Groflo to manage your household's shopping. Do not use it to harass other users, to send unsolicited commercial messages, to scrape brand data, or to break the law. We may suspend accounts that abuse the service.</p>
