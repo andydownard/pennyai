@@ -49,7 +49,7 @@ import { initialsOf } from './avatarStore'
 import { NavMenu, AvatarMenuButton, type NavScreen } from './components/NavMenu'
 import { ScreenTransition, useScreenTransition } from './components/ScreenTransition'
 import { LoginScreen } from './components/LoginScreen'
-import { claimPendingReferral, consumeLanding, pendingPromptSource, rememberDestination, stashInviteLink, stashShareInvite, type PromptSource } from './auth/pendingLinks'
+import { claimPendingReferral, consumeLanding, pendingPromptSource, rememberDestination, resolveShareInvite, stashInviteLink, stashShareCode, stashShareInvite, type PromptSource } from './auth/pendingLinks'
 import { FeedbackWidget } from './components/FeedbackWidget'
 import { DoneSummaryModal } from './components/DoneSummaryModal'
 import { JoinPrompt } from './components/JoinPrompt'
@@ -305,7 +305,7 @@ function AppInner() {
 
   // Shared list deep link state
   const [sharedCode, setSharedCode] = useState<string | null>(null)
-  const [sharedData, setSharedData] = useState<{ items: { name: string; quantity: number; checked: boolean }[]; sharer_name: string; expires_at: string; invite_code?: string } | null>(null)
+  const [sharedData, setSharedData] = useState<{ items: { name: string; quantity: number; checked: boolean }[]; sharer_name: string; expires_at: string; invite_code?: string; can_join?: boolean } | null>(null)
   const [sharedError, setSharedError] = useState<string | null>(null)
   const [sharedLoading, setSharedLoading] = useState(false)
   // Post-auth join prompt
@@ -930,8 +930,9 @@ function AppInner() {
 
   // A session exists — found on page load, or just created by Rally sign-in.
   // Both paths run this, so both honour a pending invite, referral, shared
-  // list or deep link the same way.
-  const enterApp = (me: MeResponse) => {
+  // list or deep link the same way. Both wait for it: until it has set the
+  // landing, the loading screen stays up, so the login screen never flashes.
+  const enterApp = async (me: MeResponse) => {
     if (me.is_admin) setIsAdmin(true)
     if (me.can_submit_feedback) setCanSubmitFeedback(true)
     if (me.user_id) { setCurrentUserId(me.user_id); identify(me.user_id) }
@@ -944,8 +945,13 @@ function AppInner() {
     // The Share & Earn code waits in storage until the server has answered for good.
     void claimPendingReferral((url, init) => fetch(url, init))
     loadSettings() // Load settings once at auth
+    // A visitor who tapped "Join This List" while signed out left the link's own code, because
+    // the server shows the household invite only to a signed-in viewer. Ask for it now. This
+    // never rejects and gives up after four seconds; with no code waiting it makes no request.
+    const shared = await resolveShareInvite(url => fetch(url, { credentials: 'same-origin' }))
     const landing = raiseLanding(window.location.pathname)
     setScreen(landing.screen, true)
+    if (shared === 'expired') showToast('This link has expired. Ask the sender to share again.', 'error')
   }
 
   const auth = useAuthState({
@@ -981,7 +987,7 @@ function AppInner() {
       .then(async res => {
         const me: MeResponse | null = res.ok ? await res.json().catch(() => ({})) : null
         if (me) {
-          enterApp(me)
+          await enterApp(me)
         } else {
           // Not signed in — remember where they were going, then show login.
           rememberDestination(window.location.pathname, PATH_TO_SCREEN, AUTH_SCREENS)
@@ -1922,14 +1928,18 @@ function AppInner() {
   // =========================================================================
 
   if (sharedCode) {
-    // Leave the read-only view. The household invite, if any, is already in
-    // localStorage (stashShareInvite), so it survives Rally sign-in and becomes
-    // the join prompt on the far side.
+    // Leave the read-only view. A signed-in visitor's household invite is already in
+    // localStorage (stashShareInvite). A signed-out visitor is not sent the invite, only
+    // told the list can be joined, so the link's own code is kept (stashShareCode) and the
+    // invite is asked for once they have signed in (enterApp). Either way it survives Rally
+    // sign-in and becomes the join prompt on the far side.
     const leaveSharedList = () => {
+      const code = sharedCode
       setSharedCode(null)
       setSharedError(null)
       window.history.replaceState({}, '', '/')
       if (!currentUserId) {
+        if (code && (sharedData?.can_join || sharedData?.invite_code)) stashShareCode(code)
         setScreen('login', true)
         return
       }

@@ -1,5 +1,6 @@
 import { PennyAvatar } from './PennyAvatar'
 import { FONT, FONT_XS, FONT_SM, FONT_BASE, FONT_LG } from '../styles'
+import { track } from '../analytics'
 
 interface SharedItem {
   name: string
@@ -11,7 +12,10 @@ interface SharedData {
   items: SharedItem[]
   sharer_name: string
   expires_at: string
+  /** The household invite itself: the server sends it only to a signed-in viewer. */
   invite_code?: string
+  /** Anyone may learn that the list can be joined; the invite follows once they sign in. */
+  can_join?: boolean
 }
 
 interface SharedListScreenProps {
@@ -39,7 +43,7 @@ export function SharedListScreen({
     return `${mins} minute${mins !== 1 ? 's' : ''}`
   })() : null
 
-  const canJoin = Boolean(sharedData?.invite_code)
+  const canJoin = Boolean(sharedData?.invite_code || sharedData?.can_join)
   const sharerList = sharedData?.sharer_name ? `${sharedData.sharer_name}'s` : 'this'
 
   return (
@@ -152,7 +156,11 @@ export function SharedListScreen({
             : (signedIn ? 'Back to your own shopping list.' : 'Sign in to Groflo to make your own shopping list.')}
         </p>
         <button
-          onClick={onContinue}
+          onClick={() => {
+            // Measurement only: no code and no name.
+            if (canJoin) track('share_join_tapped', { signed_in: signedIn })
+            onContinue()
+          }}
           style={{ backgroundColor: 'var(--brand)', color: '#fff', border: 'none', borderRadius: '10px', padding: '14px 28px', minHeight: '48px', fontFamily: FONT, fontSize: FONT_BASE, fontWeight: 600, cursor: 'pointer', width: '100%', maxWidth: '320px' }}
         >
           {canJoin ? 'Join This List' : (signedIn ? 'Open My List' : 'Get Started')}

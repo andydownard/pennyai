@@ -9,6 +9,10 @@
 //   /join/<code>     household invite   localStorage  groflo_join_code
 //   /r/<code>        Share & Earn link  localStorage  referral_code
 //   /shared/<code>   shared list invite localStorage  groflo_share_invite (+ _name)
+//   /shared/<code>   the link's own code, kept by a signed-out visitor who tapped
+//                    "Join This List" (the server shows the invite only to a
+//                    signed-in viewer, so it is asked for after sign-in)
+//                                       localStorage  groflo_share_code
 //   any app screen   deep link          sessionStorage groflo_redirect
 //
 // The same landing rule runs whether the session was found on page load or was
@@ -23,6 +27,7 @@ export const JOIN_CODE_KEY = 'groflo_join_code'
 export const REFERRAL_CODE_KEY = 'referral_code'
 export const SHARE_INVITE_KEY = 'groflo_share_invite'
 export const SHARE_NAME_KEY = 'groflo_share_name'
+export const SHARE_CODE_KEY = 'groflo_share_code'
 export const REDIRECT_KEY = 'groflo_redirect'
 
 function safeGet(storage: Storage, key: string): string | null {
@@ -92,6 +97,108 @@ export function clearPendingInvites() {
   safeRemove(localStorage, JOIN_CODE_KEY)
   safeRemove(localStorage, SHARE_INVITE_KEY)
   safeRemove(localStorage, SHARE_NAME_KEY)
+  safeRemove(localStorage, SHARE_CODE_KEY)
+}
+
+// A share code goes into a request path, so only plain URL-safe characters are kept.
+const SHARE_CODE_SHAPE = /^[A-Za-z0-9_-]{1,128}$/
+
+/**
+ * A signed-out visitor tapped "Join This List" on a shared list. The server shows
+ * the household invite only to a signed-in viewer, so the link's own code waits
+ * here and resolveShareInvite asks for the invite once there is a session.
+ * A code that is not made of plain URL-safe characters is not kept.
+ */
+export function stashShareCode(code: string) {
+  if (!SHARE_CODE_SHAPE.test(code)) return
+  safeSet(localStorage, SHARE_CODE_KEY, code)
+}
+
+/** The waiting share code, removed as it is read: a second call finds none. */
+export function takeShareCode(): string | null {
+  const code = safeGet(localStorage, SHARE_CODE_KEY)
+  if (code === null) return null
+  safeRemove(localStorage, SHARE_CODE_KEY)
+  return SHARE_CODE_SHAPE.test(code) ? code : null
+}
+
+/** How long sign-in waits to learn whether a share link carries an invite. */
+export const SHARE_RESOLVE_TIMEOUT_MS = 4000
+
+/**
+ * What asking about a waiting share link came to.
+ *   invite   the link carries an invite; it now waits for consumeLanding
+ *   expired  the link has expired (410): the person should be told
+ *   retry    could not find out (no connection, no answer in time, 429, 5xx): the code was kept
+ *   none     nothing to offer: no code was waiting, the link has no invite, or it is gone
+ */
+export type ShareOutcome = 'none' | 'invite' | 'expired' | 'retry'
+
+let shareInFlight: Promise<ShareOutcome> | null = null
+
+/**
+ * A visitor tapped "Join This List" signed out and has now signed in: ask the
+ * server again, with a session, whether the shared list carries a household
+ * invite, and keep what it says for consumeLanding to turn into the join prompt.
+ *
+ * Never rejects and never takes longer than timeoutMs, so the app always opens.
+ * The code is spent once the server has answered for good (an invite, no invite,
+ * 404, 410) and kept for the next sign-in or page load when the answer may change
+ * (no connection, no answer in time, 429, 5xx). It is asked once per code: a
+ * second call makes no request, and a call made while one is under way waits for
+ * that answer and reports nothing of its own (one request, one prompt, one toast).
+ * A reply that arrives after the wait is over is ignored.
+ */
+export function resolveShareInvite(
+  fetcher: (url: string) => Promise<Response>,
+  timeoutMs: number = SHARE_RESOLVE_TIMEOUT_MS,
+): Promise<ShareOutcome> {
+  if (shareInFlight) return shareInFlight.then((): ShareOutcome => 'none')
+  const code = takeShareCode()
+  if (!code) return Promise.resolve('none')
+
+  let abandoned = false
+  const ask = async (): Promise<ShareOutcome> => {
+    let res: Response
+    try {
+      res = await fetcher(`/api/shared/${encodeURIComponent(code)}`)
+    } catch {
+      return 'retry'
+    }
+    if (res.status === 410) return 'expired'
+    if (res.status === 429 || res.status >= 500) return 'retry'
+    if (!res.ok) return 'none' // 404 and the other 4xx: asking again will not change the answer
+    let body: { invite_code?: unknown; sharer_name?: unknown } | null
+    try {
+      body = await res.json()
+    } catch (err) {
+      // A reply cut off on the way is a network failure; one that is not JSON never will be.
+      return err instanceof SyntaxError ? 'none' : 'retry'
+    }
+    const invite = typeof body?.invite_code === 'string' ? body.invite_code : ''
+    if (!invite || abandoned) return 'none'
+    stashShareInvite(invite, typeof body?.sharer_name === 'string' ? body.sharer_name : '')
+    return 'invite'
+  }
+
+  const run = (async (): Promise<ShareOutcome> => {
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const outOfTime = new Promise<ShareOutcome>(resolve => {
+      timer = setTimeout(() => {
+        abandoned = true
+        resolve('retry')
+      }, timeoutMs)
+    })
+    const outcome = await Promise.race([ask(), outOfTime])
+    clearTimeout(timer)
+    if (outcome === 'retry') stashShareCode(code)
+    return outcome
+  })()
+  const tracked: Promise<ShareOutcome> = run.finally(() => {
+    if (shareInFlight === tracked) shareInFlight = null
+  })
+  shareInFlight = tracked
+  return tracked
 }
 
 export type PromptSource = 'join_link' | 'share_link'

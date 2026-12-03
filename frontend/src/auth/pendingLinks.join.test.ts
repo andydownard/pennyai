@@ -4,16 +4,22 @@
 // claim is a pure function that keeps its code on a retryable failure; sign-out
 // clears what a signed-out visitor left waiting, so the next person to sign in
 // on a shared device is not offered someone else's invite.
+//
+// FE-25: the server shows a shared list's household invite only to a signed-in
+// viewer, so a visitor who taps Join while signed out leaves the link's own code
+// behind, and the invite is asked for again once there is a session.
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { act, renderHook } from '@testing-library/react'
+import { act, renderHook, waitFor } from '@testing-library/react'
 import {
-  JOIN_CODE_KEY, REFERRAL_CODE_KEY, SHARE_INVITE_KEY, SHARE_NAME_KEY, REDIRECT_KEY,
-  claimPendingReferral, clearPendingInvites, consumeLanding, pendingPromptSource,
-  stashInviteLink, stashShareInvite,
+  JOIN_CODE_KEY, REFERRAL_CODE_KEY, SHARE_CODE_KEY, SHARE_INVITE_KEY, SHARE_NAME_KEY, REDIRECT_KEY,
+  claimPendingReferral, clearPendingInvites, consumeLanding, pendingPromptSource, resolveShareInvite,
+  stashInviteLink, stashShareCode, stashShareInvite, takeShareCode,
 } from './pendingLinks'
 import { useAuthState } from '../hooks/useAuthState'
-import { _resetClerkTokenRegistry, setClerkSignOut } from './clerkToken'
+import {
+  _resetClerkTokenRegistry, clerkResolving, notifyClerkExchanged, setClerkResolving, setClerkSignOut,
+} from './clerkToken'
 
 type Screen = 'login' | 'home' | 'profile' | 'settings-share'
 const PATHS: Record<string, Screen> = {
@@ -199,6 +205,23 @@ describe('sign-out clears what a visitor left waiting', () => {
     expect(sessionStorage.getItem(REDIRECT_KEY)).toBe('/profile')
   })
 
+  it('a share code waiting for sign-in is forgotten too', async () => {
+    stashShareCode('abc123')
+    const { result } = setup()
+    setClerkSignOut(async () => {})
+    await act(async () => { await result.current.handleLogout() })
+    expect(localStorage.getItem(SHARE_CODE_KEY)).toBeNull()
+  })
+
+  it('and it stays when the sign-out did not happen', async () => {
+    logoutFails = true
+    stashShareCode('abc123')
+    const { result } = setup()
+    setClerkSignOut(async () => {})
+    await act(async () => { await result.current.handleLogout() })
+    expect(localStorage.getItem(SHARE_CODE_KEY)).toBe('abc123')
+  })
+
   it('they are gone before Rally sign-out starts, which may leave the page', async () => {
     const { result } = setup()
     let joinAtRallySignOut: string | null = 'unset'
@@ -218,5 +241,212 @@ describe('sign-out clears what a visitor left waiting', () => {
     expect(localStorage.getItem(JOIN_CODE_KEY)).toBe('ABC')
     expect(localStorage.getItem(SHARE_INVITE_KEY)).toBe('INV42')
     expect(sessionStorage.getItem(REDIRECT_KEY)).toBe('/profile')
+  })
+})
+
+
+describe('clearPendingInvites also forgets a share code (FE-25)', () => {
+  it('removes SHARE_CODE_KEY', () => {
+    stashShareCode('abc123')
+    clearPendingInvites()
+    expect(localStorage.getItem(SHARE_CODE_KEY)).toBeNull()
+    expect(takeShareCode()).toBeNull()
+  })
+})
+
+describe('a share code waits for the session (FE-25)', () => {
+  it('takeShareCode returns the stashed code once, then null', () => {
+    stashShareCode('abc123')
+    expect(localStorage.getItem(SHARE_CODE_KEY)).toBe('abc123')
+    expect(takeShareCode()).toBe('abc123')
+    expect(takeShareCode()).toBeNull()
+    expect(localStorage.getItem(SHARE_CODE_KEY)).toBeNull()
+  })
+
+  it.each(['../auth/me', 'abc/def', 'a b', 'a?b=1', '<script>', '', '%2e%2e'])(
+    'stores nothing for the code %j, and never fetches for it', async (bad) => {
+      stashShareCode(bad)
+      expect(localStorage.length).toBe(0)
+      const fetcher = vi.fn()
+      await resolveShareInvite(fetcher)
+      expect(fetcher).not.toHaveBeenCalled()
+    },
+  )
+
+  it('a bad value planted in storage is dropped, not fetched', async () => {
+    localStorage.setItem(SHARE_CODE_KEY, '../auth/me')
+    const fetcher = vi.fn()
+    await resolveShareInvite(fetcher)
+    expect(fetcher).not.toHaveBeenCalled()
+    expect(localStorage.getItem(SHARE_CODE_KEY)).toBeNull()
+  })
+})
+
+describe('resolveShareInvite asks the server again, with a session (FE-25)', () => {
+  const ok = (body: unknown) => async () => ({ ok: true, status: 200, json: async () => body }) as Response
+  const status = (code: number) => async () => ({ ok: code >= 200 && code < 300, status: code, json: async () => ({}) }) as Response
+
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('turns the answer into the join prompt, naming the sharer, and asks exactly once', async () => {
+    stashShareCode('abc123')
+    const fetcher = vi.fn(ok({ invite_code: 'INV9', sharer_name: 'Sam', can_join: true }))
+    await expect(resolveShareInvite(fetcher)).resolves.toBe('invite')
+    expect(fetcher).toHaveBeenCalledTimes(1)
+    expect(fetcher).toHaveBeenCalledWith('/api/shared/abc123')
+    expect(land('/')).toEqual({ screen: 'home', joinPrompt: { code: 'INV9', name: 'Sam' } })
+
+    // Nothing is left to ask: a second call makes no request and offers no second prompt.
+    await expect(resolveShareInvite(fetcher)).resolves.toBe('none')
+    expect(fetcher).toHaveBeenCalledTimes(1)
+    expect(land('/')).toEqual({ screen: 'home' })
+  })
+
+  it('the invite it keeps is reported as a share-link prompt, for measurement', async () => {
+    stashShareCode('abc123')
+    await resolveShareInvite(ok({ invite_code: 'INV9', sharer_name: 'Sam' }))
+    expect(pendingPromptSource()).toBe('share_link')
+  })
+
+  it('uses an empty name when the server sends none', async () => {
+    stashShareCode('abc123')
+    await resolveShareInvite(ok({ invite_code: 'INV9' }))
+    expect(land('/')).toEqual({ screen: 'home', joinPrompt: { code: 'INV9', name: '' } })
+  })
+
+  it.each([
+    ['no invite_code', ok({ sharer_name: 'Sam', can_join: true })],
+    ['an empty invite_code', ok({ invite_code: '', sharer_name: 'Sam' })],
+    ['an invite_code that is not text', ok({ invite_code: 42 })],
+    ['invalid JSON', async () => ({ ok: true, status: 200, json: async () => { throw new SyntaxError('Unexpected token <') } }) as Response],
+  ])('offers nothing for a 200 with %s, and spends the code', async (_label, fetcher) => {
+    stashShareCode('abc123')
+    await expect(resolveShareInvite(fetcher)).resolves.toBe('none')
+    expect(land('/')).toEqual({ screen: 'home' })
+    expect(takeShareCode()).toBeNull()
+    expect(localStorage.getItem(SHARE_INVITE_KEY)).toBeNull()
+  })
+
+  it('a 404 offers nothing and spends the code; the page is simply home', async () => {
+    stashShareCode('abc123')
+    await expect(resolveShareInvite(status(404))).resolves.toBe('none')
+    expect(takeShareCode()).toBeNull()
+    expect(land('/')).toEqual({ screen: 'home' })
+  })
+
+  it('a 410 reports an expired link and spends the code', async () => {
+    stashShareCode('abc123')
+    await expect(resolveShareInvite(status(410))).resolves.toBe('expired')
+    expect(takeShareCode()).toBeNull()
+    expect(land('/')).toEqual({ screen: 'home' })
+  })
+
+  it.each([
+    ['a 503', status(503)],
+    ['a 500', status(500)],
+    ['a 429', status(429)],
+    ['a network error', async () => { throw new TypeError('Failed to fetch') }],
+    ['a reply cut off while it was being read', async () => ({ ok: true, status: 200, json: async () => { throw new TypeError('network error') } }) as Response],
+  ])('%s keeps the code for the next sign-in', async (_label, fetcher) => {
+    stashShareCode('abc123')
+    await expect(resolveShareInvite(fetcher)).resolves.toBe('retry')
+    expect(land('/')).toEqual({ screen: 'home' })
+    expect(takeShareCode()).toBe('abc123')
+  })
+
+  it('gives up after four seconds when the server never answers, and keeps the code', async () => {
+    vi.useFakeTimers()
+    stashShareCode('abc123')
+    const fetcher = vi.fn(() => new Promise<Response>(() => {}))
+    let outcome: string | undefined
+    void resolveShareInvite(fetcher).then(o => { outcome = o })
+
+    await vi.advanceTimersByTimeAsync(3_999)
+    expect(outcome).toBeUndefined()
+    await vi.advanceTimersByTimeAsync(1)
+    expect(outcome).toBe('retry')
+    expect(takeShareCode()).toBe('abc123')
+  })
+
+  it('a reply that arrives after the wait is over offers nothing later', async () => {
+    vi.useFakeTimers()
+    stashShareCode('abc123')
+    let answer: (r: Response) => void = () => {}
+    const fetcher = vi.fn(() => new Promise<Response>(resolve => { answer = resolve }))
+    const done = resolveShareInvite(fetcher)
+    await vi.advanceTimersByTimeAsync(4_000)
+    await done
+
+    answer({ ok: true, status: 200, json: async () => ({ invite_code: 'LATE', sharer_name: 'Sam' }) } as Response)
+    await vi.advanceTimersByTimeAsync(10)
+    expect(localStorage.getItem(SHARE_INVITE_KEY)).toBeNull()
+    expect(land('/')).toEqual({ screen: 'home' })
+  })
+
+  it('two calls at once make one request and one prompt', async () => {
+    stashShareCode('abc123')
+    let answer: (r: Response) => void = () => {}
+    const fetcher = vi.fn(() => new Promise<Response>(resolve => { answer = resolve }))
+    const first = resolveShareInvite(fetcher)
+    const second = resolveShareInvite(fetcher)
+    answer({ ok: true, status: 200, json: async () => ({ invite_code: 'INV9', sharer_name: 'Sam' }) } as Response)
+    await expect(first).resolves.toBe('invite')
+    // The second waited for the same answer; only the first reports it.
+    await expect(second).resolves.toBe('none')
+    expect(fetcher).toHaveBeenCalledTimes(1)
+    expect(land('/')).toEqual({ screen: 'home', joinPrompt: { code: 'INV9', name: 'Sam' } })
+    expect(land('/')).toEqual({ screen: 'home' })
+  })
+
+  it('works with a server that already showed the invite on the first visit: one prompt, not two', async () => {
+    stashShareInvite('INV9', 'Sam') // the page-load stash of an older server
+    stashShareCode('abc123')
+    await resolveShareInvite(ok({ invite_code: 'INV9', sharer_name: 'Sam' }))
+    expect(land('/')).toEqual({ screen: 'home', joinPrompt: { code: 'INV9', name: 'Sam' } })
+    expect(land('/')).toEqual({ screen: 'home' })
+  })
+})
+
+describe('sign-in waits for the app before it stops showing the loading screen (FE-25)', () => {
+  const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+    const url = String(input)
+    if (url === '/auth/me') return { ok: true, status: 200, json: async () => ({ logged_in: true, user_id: 7 }) } as Response
+    if (url === '/api/config') return { ok: true, status: 200, json: async () => ({ clerk_enabled: true }) } as Response
+    return { ok: false, status: 404, json: async () => ({}) } as Response
+  })
+
+  beforeEach(() => {
+    _resetClerkTokenRegistry()
+    vi.stubGlobal('fetch', fetchMock)
+  })
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  it('holds "resolving" until onSignedIn has settled, so the login screen never flashes', async () => {
+    setClerkResolving(true)
+    let finish: () => void = () => {}
+    const onSignedIn = vi.fn(() => new Promise<void>(resolve => { finish = resolve }))
+    renderHook(() => useAuthState({ setScreen: vi.fn(), showToast: vi.fn(), onSignedIn }))
+
+    act(() => notifyClerkExchanged())
+    await waitFor(() => expect(onSignedIn).toHaveBeenCalledTimes(1))
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 25)) })
+    expect(clerkResolving()).toBe(true)
+
+    await act(async () => { finish() })
+    await waitFor(() => expect(clerkResolving()).toBe(false))
+  })
+
+  it('still stops waiting when onSignedIn fails, and says the sign-in did not complete', async () => {
+    setClerkResolving(true)
+    const onSignedIn = vi.fn(async () => { throw new Error('boom') })
+    const { result } = renderHook(() => useAuthState({ setScreen: vi.fn(), showToast: vi.fn(), onSignedIn }))
+
+    act(() => notifyClerkExchanged())
+    await waitFor(() => expect(clerkResolving()).toBe(false))
+    expect(result.current.error).toMatch(/could not be completed/i)
   })
 })
