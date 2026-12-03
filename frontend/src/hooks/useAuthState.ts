@@ -11,6 +11,7 @@
 
 import { useState, useRef, useEffect, useCallback } from 'react'
 import { clerkSignOut, setClerkExchangeHandler, setClerkResolving } from '../auth/clerkToken'
+import { clearPendingInvites } from '../auth/pendingLinks'
 
 /** GET /auth/me for a signed-in user. */
 export interface MeResponse {
@@ -177,6 +178,10 @@ export function useAuthState(options: UseAuthStateOptions) {
   // session — without that, the next "Continue with Rally" on a shared device
   // would sign the same person straight back in. Only then the login screen.
   //
+  // Once the Groflo session has ended, the household invites a visitor left waiting
+  // are forgotten, so the next person to sign in on a shared device is not offered
+  // them. That is done before the Rally sign-out, which may leave the page.
+  //
   // Nothing here can loop: ClerkSessionExchange exchanges automatically once
   // per Clerk session, and that session is either gone or already spent.
   // =========================================================================
@@ -193,6 +198,7 @@ export function useAuthState(options: UseAuthStateOptions) {
         showToastRef.current("Couldn't sign out — check your connection and try again", 'error')
         return
       }
+      clearPendingInvites()
       await clerkSignOut()
       setError('')
       setScreenRef.current('login', true)

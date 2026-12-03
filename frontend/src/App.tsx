@@ -49,7 +49,7 @@ import { initialsOf } from './avatarStore'
 import { NavMenu, AvatarMenuButton, type NavScreen } from './components/NavMenu'
 import { ScreenTransition, useScreenTransition } from './components/ScreenTransition'
 import { LoginScreen } from './components/LoginScreen'
-import { JOIN_CODE_KEY, REFERRAL_CODE_KEY, consumeLanding, rememberDestination, stashInviteLink, stashShareInvite } from './auth/pendingLinks'
+import { claimPendingReferral, consumeLanding, pendingPromptSource, rememberDestination, stashInviteLink, stashShareInvite, type PromptSource } from './auth/pendingLinks'
 import { FeedbackWidget } from './components/FeedbackWidget'
 import { DoneSummaryModal } from './components/DoneSummaryModal'
 import { JoinPrompt } from './components/JoinPrompt'
@@ -312,6 +312,9 @@ function AppInner() {
   const [showJoinPrompt, setShowJoinPrompt] = useState(false)
   const [joinPromptName, setJoinPromptName] = useState('')
   const [joinPromptCode, setJoinPromptCode] = useState('')
+  const [joinPromptSource, setJoinPromptSource] = useState<PromptSource>('join_link')
+  // undefined until the settings reply says whether joining would take the person out of a household.
+  const [joinPromptInHousehold, setJoinPromptInHousehold] = useState<boolean | undefined>(undefined)
 
 
   // Penny/chat state — extracted to useChatState hook
@@ -887,42 +890,39 @@ function AppInner() {
     return () => window.removeEventListener('popstate', handlePopState)
   }, [screen])
 
-  // Try to use join code after login
-  const tryJoinCode = useCallback(async () => {
-    const joinCode = localStorage.getItem(JOIN_CODE_KEY)
-    if (joinCode) {
-      try {
-        const res = await fetch('/api/join', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ code: joinCode }),
-        })
-        const data = await res.json().catch(() => null)
-        if (res.ok) {
-          localStorage.removeItem(JOIN_CODE_KEY)
-          showToast(data?.penny_message || 'You joined the shared list!')
-        } else {
-          localStorage.removeItem(JOIN_CODE_KEY)
-          if (data?.error) showToast(data.error, 'error')
-        }
-      } catch {
-        localStorage.removeItem(JOIN_CODE_KEY)
-        showToast('Something went wrong. Try again.', 'error')
-      }
-    }
-    // Claim referral code if present
-    const refCode = localStorage.getItem(REFERRAL_CODE_KEY)
-    if (refCode) {
-      try {
-        await fetch('/api/referral/claim', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ code: refCode }),
-        })
-      } catch { /* best effort */ }
-      localStorage.removeItem(REFERRAL_CODE_KEY)
-    }
-  }, [])
+  // =========================================================================
+  // JOIN PROMPT — a household invite is offered, never redeemed behind the person's back.
+  //
+  // A /join link and a shared-list link both end here. Joining moves the person out of
+  // the household they are in, so the prompt asks first. Whether they share a household
+  // with someone decides what it warns, so the join button waits for the settings reply
+  // (success or not) before it can be tapped. A reply for an earlier prompt is ignored.
+  // =========================================================================
+
+  const joinPromptTicket = useRef(0)
+  const openJoinPrompt = (prompt: { code: string; name: string }, source: PromptSource | null) => {
+    const ticket = ++joinPromptTicket.current
+    setJoinPromptCode(prompt.code)
+    setJoinPromptName(prompt.name)
+    setJoinPromptSource(source ?? 'join_link')
+    setJoinPromptInHousehold(undefined)
+    setShowJoinPrompt(true)
+    fetchAPI('/api/settings')
+      .catch(() => null)
+      .then(data => {
+        if (ticket !== joinPromptTicket.current) return
+        const members = data?.household_members
+        setJoinPromptInHousehold(Array.isArray(members) && members.length > 0)
+      })
+  }
+
+  // Where to land, using up what is waiting. A waiting household invite becomes the join prompt.
+  const raiseLanding = (pathname: string) => {
+    const source = pendingPromptSource()
+    const landing = consumeLanding(pathname, PATH_TO_SCREEN, AUTH_SCREENS, 'home')
+    if (landing.joinPrompt) openJoinPrompt(landing.joinPrompt, source)
+    return landing
+  }
 
   // =========================================================================
   // AUTH STATE HOOK — Rally sign-in flag, exchange callback, sign-out, typewriter
@@ -941,14 +941,10 @@ function AppInner() {
       setSettingsFirstName(parts[0] || '')
       setSettingsLastName(parts.slice(1).join(' '))
     }
-    tryJoinCode()
+    // The Share & Earn code waits in storage until the server has answered for good.
+    void claimPendingReferral((url, init) => fetch(url, init))
     loadSettings() // Load settings once at auth
-    const landing = consumeLanding(window.location.pathname, PATH_TO_SCREEN, AUTH_SCREENS, 'home')
-    if (landing.joinPrompt) {
-      setJoinPromptCode(landing.joinPrompt.code)
-      setJoinPromptName(landing.joinPrompt.name)
-      setShowJoinPrompt(true)
-    }
+    const landing = raiseLanding(window.location.pathname)
     setScreen(landing.screen, true)
   }
 
@@ -1925,12 +1921,7 @@ function AppInner() {
         setScreen('login', true)
         return
       }
-      const landing = consumeLanding('/', PATH_TO_SCREEN, AUTH_SCREENS, 'home')
-      if (landing.joinPrompt) {
-        setJoinPromptCode(landing.joinPrompt.code)
-        setJoinPromptName(landing.joinPrompt.name)
-        setShowJoinPrompt(true)
-      }
+      raiseLanding('/')
       setScreen('home', true)
     }
     return (
@@ -3127,11 +3118,13 @@ function AppInner() {
         <NPSSurveyModal onClose={closeNPS} onSubmit={handleNPSSubmit} />
       )}
 
-      {/* Post-auth join prompt from shared list link */}
+      {/* Join prompt: a /join link or a shared-list link asks before it moves anyone */}
       {showJoinPrompt && (
         <JoinPrompt
           name={joinPromptName}
           code={joinPromptCode}
+          inHousehold={joinPromptInHousehold}
+          source={joinPromptSource}
           onJoined={(msg) => typePennyHome(msg)}
           onError={(msg) => showToast(msg, 'error')}
           onClose={() => setShowJoinPrompt(false)}
