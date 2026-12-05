@@ -478,6 +478,7 @@ function AppInner() {
   const {
     items, setItems,
     listLoading, setListLoading,
+    listLoadFailed, noteSessionExpired,
     expandedDepts, setExpandedDepts,
     selectedItem, setSelectedItem,
     editForm, setEditForm,
@@ -1037,11 +1038,12 @@ function AppInner() {
   // sortItems — extracted to useListState hook
 
   const handleSessionExpired = useCallback(() => {
+    noteSessionExpired() // a list load that ends in this 401 is not a failed load
     setChatLoading(false)
     setScreen('login', true)
     setError('')
     _showToast('Session expired — please log in again', 'error')
-  }, [_showToast])
+  }, [_showToast, noteSessionExpired])
 
   // Register session expiry handler once
   handleSessionExpiredRef.current = handleSessionExpired
@@ -2802,6 +2804,25 @@ function AppInner() {
                 </div>
               </div>
             ))}
+          </div>
+        ) : listLoadFailed && items.length === 0 ? (
+          // The load failed and there is no earlier list to show. Say so: an empty list and an
+          // unloaded list are not the same thing. (With items on screen a failed refresh keeps them.)
+          <div role="alert" style={listStyles.emptyState}>
+            <p style={listStyles.emptyText}>I couldn't load your list.</p>
+            <button
+              onClick={() => {
+                setListLoading(true)
+                reloadList().catch(e => { console.warn('[load] list failed:', e); setListLoading(false) })
+              }}
+              style={{
+                fontFamily: FONT, fontSize: FONT_SM, fontWeight: 600,
+                color: 'var(--brand)', backgroundColor: 'color-mix(in srgb, var(--brand) 10%, transparent)',
+                border: '1px solid color-mix(in srgb, var(--brand) 30%, transparent)',
+                borderRadius: '22px', padding: '11px 20px', marginTop: '18px', cursor: 'pointer',
+                minHeight: '44px', display: 'inline-flex', alignItems: 'center',
+              }}
+            >Try again</button>
           </div>
         ) : items.length === 0 && !chatLoading ? (
           <div style={listStyles.emptyState}>

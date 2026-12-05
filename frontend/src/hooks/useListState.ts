@@ -7,8 +7,21 @@ import type { ItemModification } from '../types'
 import type { SkippedItem } from './useSwapState'
 
 // --- Offline toggle queue types ---
+// The queue holds the state the shopper wants, never "flip it": the server owns the state, so a
+// replay after a housemate's tap, or a retry after a lost answer, must land on the same result.
 interface QueuedToggle {
   itemId: number
+  checked: boolean
+}
+
+// PATCH /api/list/{id}/toggle or /urgent with the wanted state ({"checked": bool} / {"urgent": bool}).
+// With no body the server flips whatever it holds, which undoes a repeat or a second household member.
+function patchItemState(id: number, endpoint: 'toggle' | 'urgent', state: { checked: boolean } | { urgent: boolean }) {
+  return fetchAPI(`/api/list/${id}/${endpoint}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(state),
+  })
 }
 
 interface UseListStateOptions {
@@ -67,6 +80,14 @@ export function useListState(options: UseListStateOptions) {
   const [items, setItems] = useState<ListItem[]>([])
   const sortItems = (arr: ListItem[]) => [...arr].sort((a, b) => a.name.localeCompare(b.name))
   const [listLoading, setListLoading] = useState(true)
+  // True when the last attempt to load the list failed. It never clears the list: a refresh that
+  // fails leaves the last good list on screen. A good load clears it.
+  const [listLoadFailed, setListLoadFailed] = useState(false)
+  // fetchAPI answers a 401 with null, like any failed request, after the app's session handler has
+  // already sent the shopper to sign in. The handler tells us (noteSessionExpired) so that a load
+  // which ended that way is not reported as a failed list.
+  const sessionExpiredCountRef = useRef(0)
+  const noteSessionExpired = useCallback(() => { sessionExpiredCountRef.current += 1 }, [])
   const [expandedDepts, setExpandedDepts] = useState<Set<string>>(new Set())
 
   // --- Selected item / edit state ---
@@ -103,6 +124,7 @@ export function useListState(options: UseListStateOptions) {
 
   // --- Reload list from server ---
   const reloadList = async () => {
+    const expiredBefore = sessionExpiredCountRef.current
     // The list and its pending swaps are independent reads — fetch them in
     // parallel so list load (initial load and every SSE refresh) is one round
     // trip, not two. Swaps are optional, so a swaps failure never blocks items.
@@ -110,6 +132,10 @@ export function useListState(options: UseListStateOptions) {
       fetchAPI('/api/list'),
       fetchAPI('/api/list/swaps').catch(() => null),
     ])
+    // null is a network error, a 5xx or bad JSON (the list failed to load), or a 401 (the session
+    // ended and the app has moved to sign-in). Only the first is a failed load. Items are left as
+    // they are, so a failed refresh keeps the last good list.
+    setListLoadFailed(!data && sessionExpiredCountRef.current === expiredBefore)
     if (data) {
       const loaded = sortItems(Array.isArray(data) ? data as ListItem[] : [])
       setItems(loaded)
@@ -222,28 +248,33 @@ export function useListState(options: UseListStateOptions) {
     haptic.tap()
     // Optimistically update UI immediately regardless of online/offline
     const oldChecked = items.find(i => i.id === id)?.checked
-    setItems(prev => prev.map(item => item.id === id ? { ...item, checked: !item.checked } : item))
+    // The state the shopper wants. It is what we show now and what we send: the server sets it
+    // (and answers with the item), so a repeat or a housemate's tap cannot undo it.
+    const want = !oldChecked
+    setItems(prev => prev.map(item => item.id === id ? { ...item, checked: want } : item))
 
     if (isOfflineRef.current) {
-      // Queue the toggle for replay when back online.
-      // Toggle is idempotent on the server (flips current state), so we collapse:
-      // if the same itemId is already in the queue, remove it (two toggles cancel out).
+      // Queue the wanted state for replay when back online. Last write wins per item: a newer tap
+      // replaces the queued state for that item. Two taps do not cancel out, because the item may
+      // have changed on the server meanwhile; the final state is replayed and the server sets it.
+      const wasEmpty = toggleQueueRef.current.length === 0
+      const entry: QueuedToggle = { itemId: id, checked: want }
       const existing = toggleQueueRef.current.findIndex(q => q.itemId === id)
       if (existing >= 0) {
-        toggleQueueRef.current.splice(existing, 1)
+        toggleQueueRef.current[existing] = entry
       } else {
-        toggleQueueRef.current.push({ itemId: id })
+        toggleQueueRef.current.push(entry)
       }
       setPendingToggleCount(toggleQueueRef.current.length)
-      // Show Penny message only on the first queued item (avoid toast storms)
-      if (toggleQueueRef.current.length === 1) {
+      // Show Penny message only when the queue was empty (avoid toast storms)
+      if (wasEmpty) {
         optRef.current.typePennyHome("Changes will sync when you're back online.")
       }
       return
     }
 
     try {
-      const data = await fetchAPI(`/api/list/${id}/toggle`, { method: 'PATCH' })
+      const data = await patchItemState(id, 'toggle', { checked: want })
       if (data) {
         const updated = data as ListItem
         setItems(prev => { const next = prev.map(item => item.id === updated.id ? updated : item); checkAllDone(next); return next })
@@ -267,14 +298,15 @@ export function useListState(options: UseListStateOptions) {
     let failures = 0
 
     // Fire sequentially to avoid race conditions
-    for (const { itemId } of queue) {
+    for (const entry of queue) {
       try {
-        const data = await fetchAPI(`/api/list/${itemId}/toggle`, { method: 'PATCH' })
+        const data = await patchItemState(entry.itemId, 'toggle', { checked: entry.checked })
         if (data) {
           const updated = data as ListItem
           setItems(prev => prev.map(item => item.id === updated.id ? updated : item))
-          // Remove from queue on success
-          toggleQueueRef.current = toggleQueueRef.current.filter(q => q.itemId !== itemId)
+          // Remove the entry that was sent. A newer state queued for the same item while this one
+          // was in flight replaced it in the queue, and stays.
+          toggleQueueRef.current = toggleQueueRef.current.filter(q => q !== entry)
           setPendingToggleCount(toggleQueueRef.current.length)
         } else {
           failures++
@@ -315,7 +347,7 @@ export function useListState(options: UseListStateOptions) {
     const was = items.find(i => i.id === id)?.urgent
     updateItem(id, { urgent: !was })
     try {
-      const data = await fetchAPI(`/api/list/${id}/urgent`, { method: 'PATCH' })
+      const data = await patchItemState(id, 'urgent', { urgent: !was })
       if (data) {
         const updated = data as ListItem
         updateItem(updated.id, updated)
@@ -408,6 +440,7 @@ export function useListState(options: UseListStateOptions) {
     // State
     items, setItems,
     listLoading, setListLoading,
+    listLoadFailed, noteSessionExpired,
     expandedDepts, setExpandedDepts,
     selectedItem, setSelectedItem,
     editForm, setEditForm,
