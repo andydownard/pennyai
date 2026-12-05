@@ -106,6 +106,11 @@ const SCREEN_PATHS: Record<Screen, string> = {
   'saved-lists': '/saved-lists',
 }
 
+// Screens that draw the toast themselves, so withFeedbackFAB must not draw a second one.
+// Home shows it in Penny's bar; My Lists, Share & Earn, the Dashboard and Receipts call
+// renderPennyToast() on their own. Every other signed-in screen gets it from withFeedbackFAB.
+const TOAST_OWN_SCREENS: Screen[] = ['home', 'saved-lists', 'settings-share', 'admin', 'receipts']
+
 const SCREEN_TITLES: Record<Screen, string> = {
   login: 'Sign In — Groflo',
   home: 'Shopping List — Groflo',
@@ -353,7 +358,6 @@ function AppInner() {
   const [showDoneOverlay, setShowDoneOverlay] = useState(false)
   const [showDoneSummary, setShowDoneSummary] = useState(false)
   const [doneSummaryData, setDoneSummaryData] = useState<{ checkedCount: number; totalCount: number; tripStartedAt: string } | null>(null)
-  const [isFirstTrip, setIsFirstTrip] = useState(false)
 
   // --- Floating label animation state ---
   const [floatingLabels, setFloatingLabels] = useState<Array<{ text: string; key: number }>>([])
@@ -1409,7 +1413,10 @@ function AppInner() {
       if (pennyChimeIn) { setPennyChimeIn(null); if (chimeInTimer.current) { clearTimeout(chimeInTimer.current); chimeInTimer.current = null } }
       const doneBtns = [
         { label: 'Save List', onClick: () => { setShowDoneToast(false); setShowFireworks(false); setSaveNameInput(''); pushModalState(); setShowSaveSheet(true) } },
-        { label: `Clear all ${items.length} items`, onClick: () => { setShowDoneToast(false); setShowFireworks(false); handleClearList(true) } },
+        // Checked items only. These buttons stay in Penny's bar after a housemate adds an item,
+        // and "clear all" would delete that item too. In the done state every item is checked, so
+        // clearing the checked ones is the same list.
+        { label: 'Clear checked items', onClick: () => { setShowDoneToast(false); setShowFireworks(false); handleClearList() } },
       ]
       fetch(`/api/penny/quote?context=done${settingsFirstName ? '&name=' + encodeURIComponent(settingsFirstName) : ''}`)
         .then(r => r.ok ? r.json() : null)
@@ -1990,18 +1997,6 @@ function AppInner() {
   // SHARED HELPERS — menu, toast, feedback FAB (extracted to avoid duplication)
   // =========================================================================
 
-  // CRUFT FOR REMOVAL (2026-04-16) — local FeedbackWidget disabled pending
-  // adoption of the unified autovibe widget served from
-  // https://www.rallytasks.com/shared/feedback-fab@1.js (data-auth-mode="external").
-  // See the rallytasks board Need-column P0 task for install instructions.
-  // This product has NO functional feedback widget until the unified one ships.
-  const withFeedbackFAB = (content: React.ReactNode) => (
-    <>
-      {content}
-      {false && canSubmitFeedback && <FeedbackWidget onSubmit={handleFeedbackSubmit} />}
-    </>
-  )
-
   const getActiveNav = (s: Screen): NavScreen => {
     switch (s) {
       case 'home': case 'earnings': case 'receipts': return 'home'
@@ -2073,6 +2068,22 @@ function AppInner() {
       >×</button>
     </div>
   ) : null
+
+  // CRUFT FOR REMOVAL (2026-04-16) — local FeedbackWidget disabled pending
+  // adoption of the unified autovibe widget served from
+  // https://www.rallytasks.com/shared/feedback-fab@1.js (data-auth-mode="external").
+  // See the rallytasks board Need-column P0 task for install instructions.
+  // This product has NO functional feedback widget until the unified one ships.
+  //
+  // This wrapper also draws the toast for the screens that do not draw their own (Profile, Settings,
+  // Help, Savings). Before, an error raised on one of them was never seen.
+  const withFeedbackFAB = (content: React.ReactNode) => (
+    <>
+      {content}
+      {!TOAST_OWN_SCREENS.includes(screen) && renderPennyToast()}
+      {false && canSubmitFeedback && <FeedbackWidget onSubmit={handleFeedbackSubmit} />}
+    </>
+  )
 
   const pageIcons: Record<string, React.ReactNode> = {
     'Shopping List': <PageIcon name="list" />,
@@ -2684,11 +2695,6 @@ function AppInner() {
                         const checkedCount = items.filter(i => i.checked).length
                         const totalCount = items.length
                         setDoneSummaryData({ checkedCount, totalCount, tripStartedAt: trip.created_at })
-                        // Check if this is the user's first completed trip
-                        fetchAPI('/api/trips').then(data => {
-                          const d = data as { trips?: unknown[] } | null
-                          setIsFirstTrip(!d?.trips || d.trips.length <= 1)
-                        }).catch(() => setIsFirstTrip(false))
                         setShowDoneSummary(true)
                       }}
                       style={{
@@ -2947,7 +2953,9 @@ function AppInner() {
       {showDoneSummary && doneSummaryData && (
         <DoneSummaryModal
           data={doneSummaryData}
-          isFirstTrip={isFirstTrip}
+          // GET /api/trips lists upcoming trips, not completed ones, so nothing here can say a trip is
+          // the first. No trip is announced as one. A flag from the server would be passed here instead.
+          isFirstTrip={false}
           items={items}
   
           typePennyHome={typePennyHome}
