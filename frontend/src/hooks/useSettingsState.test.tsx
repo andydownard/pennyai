@@ -1,14 +1,19 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { renderHook, act, waitFor } from '@testing-library/react'
 
-vi.mock('../api', () => ({ fetchAPI: vi.fn() }))
+vi.mock('../api', () => ({ fetchAPI: vi.fn(), fetchAction: vi.fn() }))
 vi.mock('../analytics', () => ({ track: vi.fn() }))
 
-import { fetchAPI } from '../api'
+import { fetchAPI, fetchAction } from '../api'
 import { track } from '../analytics'
 import { useSettingsState } from './useSettingsState'
 
 const api = vi.mocked(fetchAPI)
+// The PATCH saves (profile auto-save and the two toggles) go through fetchAction,
+// which never rejects: a failed save is { ok: false }. See useSettingsState.rollback.test.tsx.
+const action = vi.mocked(fetchAction)
+const OK = { ok: true, status: 200 }
+const FAILED = { ok: false, status: 500, error: 'Error 500' }
 const trackMock = vi.mocked(track)
 
 function setup(screen = 'home', extra: Record<string, unknown> = {}) {
@@ -29,7 +34,7 @@ function routes(map: Record<string, unknown>) {
 }
 
 beforeEach(() => {
-  api.mockReset(); trackMock.mockReset()
+  api.mockReset(); action.mockReset(); action.mockResolvedValue(OK); trackMock.mockReset()
   localStorage.clear(); sessionStorage.clear()
   delete (navigator as { share?: unknown }).share
   delete (navigator as { clipboard?: unknown }).clipboard
@@ -149,60 +154,55 @@ describe('useSettingsState loading', () => {
 describe('useSettingsState auto-save', () => {
   it('debounces to one PATCH with the trimmed full name and address', async () => {
     vi.useFakeTimers()
-    api.mockResolvedValue({} as never)
     const r = setup('home')
     act(() => { r.result.current.setSettingsFirstName(' Ada '); r.result.current.setSettingsLastName(' King ') ; r.result.current.setSettingsAddress(' 1 Main ') })
     act(() => { r.result.current.handleSettingsAutoSave(); r.result.current.handleSettingsAutoSave(); r.result.current.handleSettingsAutoSave() })
-    expect(api).not.toHaveBeenCalled()
+    expect(action).not.toHaveBeenCalled()
     await act(async () => { vi.advanceTimersByTime(500) })
-    expect(api).toHaveBeenCalledTimes(1)
-    const [url, init] = api.mock.calls[0] as unknown as [string, { method: string; body: string }]
+    expect(action).toHaveBeenCalledTimes(1)
+    const [url, init] = action.mock.calls[0] as unknown as [string, { method: string; body: string }]
     expect(url).toBe('/api/settings')
     expect(init.method).toBe('PATCH')
     expect(JSON.parse(init.body)).toEqual({ name: 'Ada King', address: '1 Main' })
   })
 
   it('omits an empty last name from the saved name', async () => {
-    api.mockResolvedValue({} as never)
     const r = setup('home')
     act(() => r.result.current.setSettingsFirstName('Ada'))
     await act(async () => { await r.result.current.doSettingsSave() })
-    expect(JSON.parse((api.mock.calls[0][1] as { body: string }).body).name).toBe('Ada')
+    expect(JSON.parse((action.mock.calls[0][1] as { body: string }).body).name).toBe('Ada')
   })
 
   it('a save requested mid-flight is queued and sent once afterwards, never in parallel', async () => {
     let release: () => void = () => {}
-    api.mockImplementationOnce((() => new Promise(r => { release = () => r({}) })) as never)
-    api.mockResolvedValue({} as never)
+    action.mockImplementationOnce((() => new Promise(r => { release = () => r(OK) })) as never)
     const r = setup('home')
     let first: Promise<void> = Promise.resolve()
     act(() => { first = r.result.current.doSettingsSave() })
     await act(async () => { await r.result.current.doSettingsSave(); await r.result.current.doSettingsSave() })
-    expect(api).toHaveBeenCalledTimes(1)
+    expect(action).toHaveBeenCalledTimes(1)
     await act(async () => { release(); await first })
-    await waitFor(() => expect(api).toHaveBeenCalledTimes(2))
+    await waitFor(() => expect(action).toHaveBeenCalledTimes(2))
     await act(async () => {})
-    expect(api).toHaveBeenCalledTimes(2)
+    expect(action).toHaveBeenCalledTimes(2)
   })
 
   it('toasts on failure and allows the next save', async () => {
-    api.mockRejectedValueOnce(new Error('x'))
-    api.mockResolvedValue({} as never)
+    action.mockResolvedValueOnce(FAILED)
     const r = setup('home')
     await act(async () => { await r.result.current.doSettingsSave() })
     expect(r.opts.showToast).toHaveBeenCalledWith('Something went wrong. Try again.', 'error')
     await act(async () => { await r.result.current.doSettingsSave() })
-    expect(api).toHaveBeenCalledTimes(2)
+    expect(action).toHaveBeenCalledTimes(2)
   })
 })
 
 describe('useSettingsState toggles', () => {
   it('toggleAutotune flips and PATCHes the new value', async () => {
-    api.mockResolvedValue({} as never)
     const r = setup('home')
     act(() => r.result.current.toggleAutotune())
     expect(r.result.current.pennyAutotune).toBe(false)
-    const [url, init] = api.mock.calls[0] as unknown as [string, { method: string; body: string }]
+    const [url, init] = action.mock.calls[0] as unknown as [string, { method: string; body: string }]
     expect(url).toBe('/api/settings')
     expect(init.method).toBe('PATCH')
     expect(JSON.parse(init.body)).toEqual({ penny_autotune: false })
@@ -211,7 +211,7 @@ describe('useSettingsState toggles', () => {
   })
 
   it('toggleAutotune reverts and toasts on failure', async () => {
-    api.mockRejectedValue(new Error('x'))
+    action.mockResolvedValue(FAILED)
     const r = setup('home')
     act(() => r.result.current.toggleAutotune())
     await waitFor(() => expect(r.opts.showToast).toHaveBeenCalledWith('Something went wrong. Try again.', 'error'))
@@ -219,13 +219,13 @@ describe('useSettingsState toggles', () => {
   })
 
   it('toggleStoreOrder flips, PATCHes, and reverts on failure', async () => {
-    api.mockResolvedValueOnce({} as never)
+    action.mockResolvedValueOnce(OK)
     const r = setup('home')
     act(() => r.result.current.toggleStoreOrder())
     expect(r.result.current.storeOrderEnabled).toBe(false)
-    expect(JSON.parse((api.mock.calls[0][1] as { body: string }).body)).toEqual({ store_order_enabled: false })
+    expect(JSON.parse((action.mock.calls[0][1] as { body: string }).body)).toEqual({ store_order_enabled: false })
     await act(async () => {})
-    api.mockRejectedValueOnce(new Error('x'))
+    action.mockResolvedValueOnce(FAILED)
     act(() => r.result.current.toggleStoreOrder())
     expect(r.result.current.storeOrderEnabled).toBe(true)
     await waitFor(() => expect(r.opts.showToast).toHaveBeenCalled())
