@@ -160,7 +160,9 @@ func (s *Server) loadSavedListIntoActive(savedListID int, userID string) int {
 	added := 0
 	for _, si := range savedItems {
 		siEmoji := inferItemEmoji(si.Name, si.Department)
-		_, _, err := upsertListItem(s.db, userID, si.Name, si.Brand, si.Department, si.Size, si.Quantity, "app", "", siEmoji)
+		// ensureListItem: loading never raises the quantity of an item
+		// already on the list, so loading twice changes nothing.
+		_, _, err := ensureListItem(s.db, userID, si.Name, si.Brand, si.Department, si.Size, si.Quantity, "app", "", siEmoji)
 		if err == nil {
 			added++
 		}

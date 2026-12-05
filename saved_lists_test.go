@@ -423,22 +423,22 @@ func TestSavedLists_LoadMergesWithExisting(t *testing.T) {
 	body := parseJSON(rr)
 	savedID := int(body["id"].(float64))
 
-	// Load into list that already has Milk — should merge (upsert)
+	// Load into list that already has Milk — Milk is kept, not raised
 	rr = doRequest(server.handleSavedLists, "POST", fmt.Sprintf("/api/saved-lists/%d/load", savedID),
 		nil, []*http.Cookie{cookie})
 	if rr.Code != http.StatusOK {
 		t.Errorf("Load status: got %d, want 200", rr.Code)
 	}
 
-	// Should still be 1 row but with quantity 2
+	// Should still be 1 row with quantity 1 (a load never raises a quantity)
 	var count, qty int
 	server.db.QueryRow("SELECT COUNT(*) FROM list_items WHERE user_id = ?", userID).Scan(&count)
 	if count != 1 {
 		t.Errorf("Expected 1 list item (merged), got %d", count)
 	}
 	server.db.QueryRow("SELECT quantity FROM list_items WHERE user_id = ? AND name = 'Milk'", userID).Scan(&qty)
-	if qty != 2 {
-		t.Errorf("Expected quantity 2 after merge, got %d", qty)
+	if qty != 1 {
+		t.Errorf("Expected quantity 1 after load (kept), got %d", qty)
 	}
 }
 
