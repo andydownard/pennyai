@@ -7,7 +7,69 @@ import (
 	"net/http"
 	"strings"
 	"time"
+	"unicode"
 )
+
+// containsPhrase reports whether phrase occurs in lower as a run of whole words.
+// Both are split on whitespace and each word loses the punctuation around it, so
+// "jalapeno peppers" does not contain "no", "oatmeal" does not contain "meal", and
+// "Remove, the milk" (lower-cased) contains "remove". Multi-word phrases such as
+// "take off" must appear as consecutive words. The last word of the phrase also
+// matches its common inflections (see inflectionOf), so "recipes" contains "recipe"
+// and "removed the milk" contains "remove". lower must already be lower-cased.
+func containsPhrase(lower, phrase string) bool {
+	words, want := phraseWords(lower), phraseWords(phrase)
+	if len(want) == 0 {
+		return false
+	}
+	last := len(want) - 1
+	for i := 0; i+len(want) <= len(words); i++ {
+		j := 0
+		for j < last && words[i+j] == want[j] {
+			j++
+		}
+		if j == last && inflectionOf(words[i+j], want[last]) {
+			return true
+		}
+	}
+	return false
+}
+
+// inflectionOf reports whether word is base or one of its common English
+// inflections: base+s, +es, +ed, +ing, and for a base ending in e, +d and the
+// e-dropped +ing ("make" -> "making", "remove" -> "removed"). No other suffix
+// counts, so "cookies" and "cooker" are not forms of "cook".
+func inflectionOf(word, base string) bool {
+	if word == base {
+		return true
+	}
+	rest, ok := strings.CutPrefix(word, base)
+	if ok {
+		switch rest {
+		case "s", "es", "ed", "ing":
+			return true
+		case "d":
+			return strings.HasSuffix(base, "e")
+		}
+	}
+	if stem, ok := strings.CutSuffix(base, "e"); ok && stem != "" {
+		return word == stem+"ing"
+	}
+	return false
+}
+
+// phraseWords splits s on whitespace and trims punctuation and symbols from both
+// ends of each word. A word that is nothing but those ("&", "...") is dropped.
+func phraseWords(s string) []string {
+	var words []string
+	for _, field := range strings.Fields(s) {
+		w := strings.TrimFunc(field, func(r rune) bool { return unicode.IsPunct(r) || unicode.IsSymbol(r) })
+		if w != "" {
+			words = append(words, w)
+		}
+	}
+	return words
+}
 
 // isSimpleAddInput returns true if the text looks like plain grocery items to add
 // (not a command like remove/check/save/search/recipe). This enables a fast path
@@ -19,7 +81,8 @@ func isSimpleAddInput(text string) bool {
 		return false
 	}
 
-	// Command keywords that require the full parser
+	// Command words and phrases that require the full parser. They match as whole
+	// words, so "jalapeno peppers" is not a "no" and "Marketside" is not a "mark".
 	commandPrefixes := []string{
 		"remove", "delete", "drop", "take off", "take out",
 		"check", "uncheck", "mark", "got the", "we got",
@@ -34,7 +97,7 @@ func isSimpleAddInput(text string) bool {
 		"actually", "wait", "no ",
 	}
 	for _, prefix := range commandPrefixes {
-		if strings.HasPrefix(lower, prefix) || strings.Contains(lower, prefix) {
+		if containsPhrase(lower, strings.TrimSpace(prefix)) {
 			return false
 		}
 	}
@@ -45,6 +108,26 @@ func isSimpleAddInput(text string) bool {
 	}
 
 	return true
+}
+
+// parseFailedMessage is Penny's reply when the command parser fails and the text is
+// not one short plain item. It says the list is unchanged because it is.
+const parseFailedMessage = "I couldn't do that just now. Your list is unchanged. Please try again in a minute."
+
+// fallbackItemName returns the one list item to write when the command parser has
+// failed, or "" when nothing may be written. Only a short plain item qualifies: not
+// a command or meal request, no comma or newline, 60 bytes at most. The name is the
+// text with tags stripped and trimmed, and it must itself still read as a plain item
+// (so tags cannot hide a command, and "<b></b>" is nothing).
+func fallbackItemName(text string) string {
+	if !isSimpleAddInput(text) || len(text) > 60 || strings.ContainsAny(text, ",\n") {
+		return ""
+	}
+	name := strings.TrimSpace(stripHTML(text))
+	if !isSimpleAddInput(name) {
+		return ""
+	}
+	return name
 }
 
 // handleTextCommand processes natural language text commands via Claude parsing.
@@ -169,22 +252,36 @@ func (s *Server) buildSlowPathResponse(session Session, text string, hhIDs []str
 	needsEnrichment := false
 	cmd, err := s.parseCommand(s.config.AnthropicAPIKey, text, currentItems, firstName, learningCtx)
 	if err != nil {
-		log.Printf("[parse] command error for user %s: %v — falling back to raw add", session.UserID, err)
+		// None of these branches logs the user's text: the cause is the error.
 		if isMealPhrase(text) {
 			// Don't add meal phrases as literal list items — give a helpful response instead
+			log.Printf("[parse] command error for user %s: %v — meal phrase, nothing added", session.UserID, err)
 			cmd = &ParsedCommand{
 				Action:  "search",
 				Items:   []ParsedItem{},
 				Message: "I'd love to help with that! Try telling me the specific ingredients you need — like 'chicken, rice, broccoli, soy sauce'. I'll add them to your list right away!",
 			}
-		} else {
-			// Fallback: add the raw text as an item instead of showing an error
+		} else if name := fallbackItemName(text); name != "" {
+			// One short plain item survives an outage: add it, and let the enrichment
+			// retry fill in its department, brand and emoji.
+			log.Printf("[parse] command error for user %s: %v — adding it as one plain item", session.UserID, err)
 			cmd = &ParsedCommand{
 				Action:  "add",
-				Items:   []ParsedItem{{Name: text, Department: "Other", Quantity: 1}},
-				Message: fmt.Sprintf("Added %s to your list!", text),
+				Items:   []ParsedItem{{Name: name, Department: "Other", Quantity: 1}},
+				Message: fmt.Sprintf("Added %s to your list!", name),
 			}
 			needsEnrichment = true
+		} else {
+			// A command, a list or a paragraph cannot be written as one item: it would
+			// put the sentence on the shared list, or do the opposite of what was asked
+			// ("remove the bread" becoming an item named "remove the bread"). Change
+			// nothing, in the same non-mutating shape the meal-phrase reply uses.
+			log.Printf("[parse] command error for user %s: %v — nothing added", session.UserID, err)
+			cmd = &ParsedCommand{
+				Action:  "search",
+				Items:   []ParsedItem{},
+				Message: parseFailedMessage,
+			}
 		}
 	}
 
@@ -355,15 +452,19 @@ func (s *Server) buildSlowPathResponse(session Session, text string, hhIDs []str
 		}
 	case "update_preference":
 		for _, item := range cmd.Items {
-			if item.Brand != "" && item.Name != "" {
-				category := strings.ToLower(strings.TrimSpace(item.Name))
-				recordBrandChoice(s.db, session.UserID, category, item.Brand, "command")
-				s.db.Exec("UPDATE brand_preferences SET streak = 3 WHERE user_id = ? AND product_category = ?",
-					session.UserID, category)
-				updateArgs := append(append([]interface{}{item.Brand}, whereArgs...), "%"+category+"%")
-				s.db.Exec("UPDATE list_items SET brand = ? WHERE "+whereClause+" AND checked = 0 AND name ILIKE ?",
-					updateArgs...)
+			// The category names an item exactly. A substring pattern rebranded every
+			// unchecked item whose name held the word ("milk" took Oat Milk and Milk
+			// Chocolate), and a blank category matched them all.
+			category := strings.ToLower(strings.TrimSpace(item.Name))
+			if item.Brand == "" || category == "" {
+				continue
 			}
+			recordBrandChoice(s.db, session.UserID, category, item.Brand, "command")
+			s.db.Exec("UPDATE brand_preferences SET streak = 3 WHERE user_id = ? AND product_category = ?",
+				session.UserID, category)
+			updateArgs := append(append([]interface{}{item.Brand}, whereArgs...), category)
+			s.db.Exec("UPDATE list_items SET brand = ? WHERE "+whereClause+" AND checked = 0 AND LOWER(name) = ?",
+				updateArgs...)
 		}
 		resp.Message = cmd.Message
 	default:
