@@ -49,7 +49,7 @@ import { initialsOf } from './avatarStore'
 import { NavMenu, AvatarMenuButton, type NavScreen } from './components/NavMenu'
 import { ScreenTransition, useScreenTransition } from './components/ScreenTransition'
 import { LoginScreen } from './components/LoginScreen'
-import { JOIN_CODE_KEY, REFERRAL_CODE_KEY, consumeLanding, rememberDestination, stashInviteLink, stashShareInvite } from './auth/pendingLinks'
+import { claimPendingReferral, consumeLanding, pendingPromptSource, rememberDestination, resolveShareInvite, stashInviteLink, stashShareCode, stashShareInvite, type PromptSource } from './auth/pendingLinks'
 import { FeedbackWidget } from './components/FeedbackWidget'
 import { DoneSummaryModal } from './components/DoneSummaryModal'
 import { JoinPrompt } from './components/JoinPrompt'
@@ -305,13 +305,16 @@ function AppInner() {
 
   // Shared list deep link state
   const [sharedCode, setSharedCode] = useState<string | null>(null)
-  const [sharedData, setSharedData] = useState<{ items: { name: string; quantity: number; checked: boolean }[]; sharer_name: string; expires_at: string; invite_code?: string } | null>(null)
+  const [sharedData, setSharedData] = useState<{ items: { name: string; quantity: number; checked: boolean }[]; sharer_name: string; expires_at: string; invite_code?: string; can_join?: boolean } | null>(null)
   const [sharedError, setSharedError] = useState<string | null>(null)
   const [sharedLoading, setSharedLoading] = useState(false)
   // Post-auth join prompt
   const [showJoinPrompt, setShowJoinPrompt] = useState(false)
   const [joinPromptName, setJoinPromptName] = useState('')
   const [joinPromptCode, setJoinPromptCode] = useState('')
+  const [joinPromptSource, setJoinPromptSource] = useState<PromptSource>('join_link')
+  // undefined until the settings reply says whether joining would take the person out of a household.
+  const [joinPromptInHousehold, setJoinPromptInHousehold] = useState<boolean | undefined>(undefined)
 
 
   // Penny/chat state — extracted to useChatState hook
@@ -887,42 +890,39 @@ function AppInner() {
     return () => window.removeEventListener('popstate', handlePopState)
   }, [screen])
 
-  // Try to use join code after login
-  const tryJoinCode = useCallback(async () => {
-    const joinCode = localStorage.getItem(JOIN_CODE_KEY)
-    if (joinCode) {
-      try {
-        const res = await fetch('/api/join', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ code: joinCode }),
-        })
-        const data = await res.json().catch(() => null)
-        if (res.ok) {
-          localStorage.removeItem(JOIN_CODE_KEY)
-          showToast(data?.penny_message || 'You joined the shared list!')
-        } else {
-          localStorage.removeItem(JOIN_CODE_KEY)
-          if (data?.error) showToast(data.error, 'error')
-        }
-      } catch {
-        localStorage.removeItem(JOIN_CODE_KEY)
-        showToast('Something went wrong. Try again.', 'error')
-      }
-    }
-    // Claim referral code if present
-    const refCode = localStorage.getItem(REFERRAL_CODE_KEY)
-    if (refCode) {
-      try {
-        await fetch('/api/referral/claim', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ code: refCode }),
-        })
-      } catch { /* best effort */ }
-      localStorage.removeItem(REFERRAL_CODE_KEY)
-    }
-  }, [])
+  // =========================================================================
+  // JOIN PROMPT — a household invite is offered, never redeemed behind the person's back.
+  //
+  // A /join link and a shared-list link both end here. Joining moves the person out of
+  // the household they are in, so the prompt asks first. Whether they share a household
+  // with someone decides what it warns, so the join button waits for the settings reply
+  // (success or not) before it can be tapped. A reply for an earlier prompt is ignored.
+  // =========================================================================
+
+  const joinPromptTicket = useRef(0)
+  const openJoinPrompt = (prompt: { code: string; name: string }, source: PromptSource | null) => {
+    const ticket = ++joinPromptTicket.current
+    setJoinPromptCode(prompt.code)
+    setJoinPromptName(prompt.name)
+    setJoinPromptSource(source ?? 'join_link')
+    setJoinPromptInHousehold(undefined)
+    setShowJoinPrompt(true)
+    fetchAPI('/api/settings')
+      .catch(() => null)
+      .then(data => {
+        if (ticket !== joinPromptTicket.current) return
+        const members = data?.household_members
+        setJoinPromptInHousehold(Array.isArray(members) && members.length > 0)
+      })
+  }
+
+  // Where to land, using up what is waiting. A waiting household invite becomes the join prompt.
+  const raiseLanding = (pathname: string) => {
+    const source = pendingPromptSource()
+    const landing = consumeLanding(pathname, PATH_TO_SCREEN, AUTH_SCREENS, 'home')
+    if (landing.joinPrompt) openJoinPrompt(landing.joinPrompt, source)
+    return landing
+  }
 
   // =========================================================================
   // AUTH STATE HOOK — Rally sign-in flag, exchange callback, sign-out, typewriter
@@ -930,8 +930,9 @@ function AppInner() {
 
   // A session exists — found on page load, or just created by Rally sign-in.
   // Both paths run this, so both honour a pending invite, referral, shared
-  // list or deep link the same way.
-  const enterApp = (me: MeResponse) => {
+  // list or deep link the same way. Both wait for it: until it has set the
+  // landing, the loading screen stays up, so the login screen never flashes.
+  const enterApp = async (me: MeResponse) => {
     if (me.is_admin) setIsAdmin(true)
     if (me.can_submit_feedback) setCanSubmitFeedback(true)
     if (me.user_id) { setCurrentUserId(me.user_id); identify(me.user_id) }
@@ -941,15 +942,16 @@ function AppInner() {
       setSettingsFirstName(parts[0] || '')
       setSettingsLastName(parts.slice(1).join(' '))
     }
-    tryJoinCode()
+    // The Share & Earn code waits in storage until the server has answered for good.
+    void claimPendingReferral((url, init) => fetch(url, init))
     loadSettings() // Load settings once at auth
-    const landing = consumeLanding(window.location.pathname, PATH_TO_SCREEN, AUTH_SCREENS, 'home')
-    if (landing.joinPrompt) {
-      setJoinPromptCode(landing.joinPrompt.code)
-      setJoinPromptName(landing.joinPrompt.name)
-      setShowJoinPrompt(true)
-    }
+    // A visitor who tapped "Join This List" while signed out left the link's own code, because
+    // the server shows the household invite only to a signed-in viewer. Ask for it now. This
+    // never rejects and gives up after four seconds; with no code waiting it makes no request.
+    const shared = await resolveShareInvite(url => fetch(url, { credentials: 'same-origin' }))
+    const landing = raiseLanding(window.location.pathname)
     setScreen(landing.screen, true)
+    if (shared === 'expired') showToast('This link has expired. Ask the sender to share again.', 'error')
   }
 
   const auth = useAuthState({
@@ -985,7 +987,7 @@ function AppInner() {
       .then(async res => {
         const me: MeResponse | null = res.ok ? await res.json().catch(() => ({})) : null
         if (me) {
-          enterApp(me)
+          await enterApp(me)
         } else {
           // Not signed in — remember where they were going, then show login.
           rememberDestination(window.location.pathname, PATH_TO_SCREEN, AUTH_SCREENS)
@@ -1186,15 +1188,27 @@ function AppInner() {
 
   // SSE — Real-time list synchronization via Server-Sent Events, while on the home screen.
   // It reconnects after an error and reloads the list when it comes back (useListStream).
-  // Bumping the epoch closes the stream and opens a fresh one, as a change of household needs
-  // (FE-5 does that; the setter is underscored until then because noUnusedLocals is on).
-  const [sseEpoch, _setSseEpoch] = useState(0)
+  // Bumping the epoch closes the stream and opens a fresh one, as a change of household needs.
+  const [sseEpoch, setSseEpoch] = useState(0)
   useListStream({
     enabled: screen === 'home',
     epoch: sseEpoch,
     onListUpdate: () => { reloadList().catch(() => {}) },
     onCommandResult: processParseResult,
   })
+
+  // Joining or leaving a household changes whose list this is. Everything that was read for the
+  // old one is read again: the list, who shares it, and the stream that carries their changes
+  // (the server binds a stream to the household as of the moment it connects).
+  const refreshAfterHouseholdChange = () => {
+    reloadList().catch(() => {})
+    loadSettings()
+    setSseEpoch(e => e + 1)
+  }
+  const afterJoin = (message: string) => {
+    typePennyHome(message)
+    refreshAfterHouseholdChange()
+  }
 
   // Preload adjacent screen chunks after home loads (improves tab switching)
   const preloadedRef = useRef(false)
@@ -1914,23 +1928,22 @@ function AppInner() {
   // =========================================================================
 
   if (sharedCode) {
-    // Leave the read-only view. The household invite, if any, is already in
-    // localStorage (stashShareInvite), so it survives Rally sign-in and becomes
-    // the join prompt on the far side.
+    // Leave the read-only view. A signed-in visitor's household invite is already in
+    // localStorage (stashShareInvite). A signed-out visitor is not sent the invite, only
+    // told the list can be joined, so the link's own code is kept (stashShareCode) and the
+    // invite is asked for once they have signed in (enterApp). Either way it survives Rally
+    // sign-in and becomes the join prompt on the far side.
     const leaveSharedList = () => {
+      const code = sharedCode
       setSharedCode(null)
       setSharedError(null)
       window.history.replaceState({}, '', '/')
       if (!currentUserId) {
+        if (code && (sharedData?.can_join || sharedData?.invite_code)) stashShareCode(code)
         setScreen('login', true)
         return
       }
-      const landing = consumeLanding('/', PATH_TO_SCREEN, AUTH_SCREENS, 'home')
-      if (landing.joinPrompt) {
-        setJoinPromptCode(landing.joinPrompt.code)
-        setJoinPromptName(landing.joinPrompt.name)
-        setShowJoinPrompt(true)
-      }
+      raiseLanding('/')
       setScreen('home', true)
     }
     return (
@@ -2219,7 +2232,7 @@ function AppInner() {
                 if (res.status === 401) { handleSessionExpired(); return }
                 if (res.ok) {
                   showToast('You left the shared list')
-                  loadSettings()
+                  refreshAfterHouseholdChange()
                 } else {
                   res.json().then(d => showToast(d?.error || 'Something went wrong — please try again', 'error')).catch(() => showToast('Something went wrong — please try again', 'error'))
                 }
@@ -3127,12 +3140,14 @@ function AppInner() {
         <NPSSurveyModal onClose={closeNPS} onSubmit={handleNPSSubmit} />
       )}
 
-      {/* Post-auth join prompt from shared list link */}
+      {/* Join prompt: a /join link or a shared-list link asks before it moves anyone */}
       {showJoinPrompt && (
         <JoinPrompt
           name={joinPromptName}
           code={joinPromptCode}
-          onJoined={(msg) => typePennyHome(msg)}
+          inHousehold={joinPromptInHousehold}
+          source={joinPromptSource}
+          onJoined={afterJoin}
           onError={(msg) => showToast(msg, 'error')}
           onClose={() => setShowJoinPrompt(false)}
         />
