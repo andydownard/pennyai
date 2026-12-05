@@ -1796,9 +1796,10 @@ func TestCov2_RegionalSwapPerformance_UnknownRegion(t *testing.T) {
 
 func TestCov2_AdminDB_NilReportDB(t *testing.T) {
 	server := newTestServer(t)
-	// reportDB removed — adminDB() always returns the primary DB now
+	// reportDB removed — adminDB() always returns the primary DB now, as the
+	// PGDB wrapper (the raw handle would skip SQL conversion; see OPS-1).
 	db := server.adminDB()
-	if db != server.db.DB {
+	if db != server.db {
 		t.Error("adminDB() should return primary DB")
 	}
 }
