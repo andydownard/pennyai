@@ -182,3 +182,84 @@ func TestParse_RealCommand_StillGoesToCommandParser(t *testing.T) {
 		t.Errorf("command parser ran %d times, want 1", got)
 	}
 }
+
+// Inflections: the last word of a command or meal phrase also matches its plural
+// and verb forms (+s, +es, +d after e, +ed, +ing, and e-dropped +ing / +ed), as the
+// substring test did. Each fails on whole-word matching alone.
+func TestIsSimpleAddInput_InflectedCommandsAndMeals(t *testing.T) {
+	for _, input := range []string{
+		"chicken recipes",
+		"recipes with ground beef",
+		"meals for the week",
+		"cooking ideas",
+		"checked off eggs",
+		"removed the milk",
+		"deleting the bread",
+		"unchecked milk",
+	} {
+		if isSimpleAddInput(input) {
+			t.Errorf("isSimpleAddInput(%q) = true, want false: it holds an inflected command or meal word", input)
+		}
+	}
+}
+
+// The meal phrases among them are meal requests.
+func TestIsMealPhrase_Inflections(t *testing.T) {
+	for _, input := range []string{
+		"chicken recipes",
+		"recipes with ground beef",
+		"meals for the week",
+		"cooking ideas",
+		"making tacos tonight",
+		"cooked something new",
+		"Dinners this week",
+		"lunches for school",
+	} {
+		if !isMealPhrase(input) {
+			t.Errorf("isMealPhrase(%q) = false, want true", input)
+		}
+	}
+}
+
+// containsPhrase with inflections: only the listed suffixes, only whole words.
+func TestContainsPhrase_Inflections(t *testing.T) {
+	for _, tc := range []struct {
+		text, phrase string
+		want         bool
+	}{
+		{"chicken recipes", "recipe", true},
+		{"meals for the week", "meal", true},
+		{"cooking ideas", "cook", true},
+		{"cooked rice", "cook", true},
+		{"cooks", "cook", true},
+		{"checked off eggs", "check", true},
+		{"unchecked milk", "uncheck", true},
+		{"removed the milk", "remove", true},
+		{"removing the milk", "remove", true},
+		{"removes the milk", "remove", true},
+		{"deleting the bread", "delete", true},
+		{"deleted the bread", "delete", true},
+		{"making tacos", "make", true},
+		{"switches", "switch", true},
+		{"how to making", "how to make", true},
+		{"how do i", "how do i", true},
+		// Suffixes outside the list, and letters before the word, stay non-matches.
+		{"cookies", "cook", false},
+		{"cooker", "cook", false},
+		{"cookie", "cook", false},
+		{"oatmeal", "meal", false},
+		{"mealworms", "meal", false},
+		{"lunchables", "lunch", false},
+		{"jalapeno peppers", "no", false},
+		{"marketside salad", "mark", false},
+		{"house salad", "use", false},
+		{"cookd", "cook", false},
+		// Only the last word of a phrase inflects.
+		{"takes off", "take off", false},
+		{"recipes", "recipes", true},
+	} {
+		if got := containsPhrase(tc.text, tc.phrase); got != tc.want {
+			t.Errorf("containsPhrase(%q, %q) = %v, want %v", tc.text, tc.phrase, got, tc.want)
+		}
+	}
+}

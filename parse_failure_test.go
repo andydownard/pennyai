@@ -781,3 +781,25 @@ func TestParse_ParserError_LogsDoNotCarryTheText(t *testing.T) {
 		}
 	}
 }
+
+// Negative: with both parsers down, an inflected command or meal request is not
+// written as a list row. Fails on whole-word matching alone, which reads
+// 'checked off eggs' and 'chicken recipes' as one plain item each.
+func TestParse_ParserError_InflectedCommandOrMealWritesNothing(t *testing.T) {
+	for i, text := range []string{"checked off eggs", "chicken recipes"} {
+		t.Run(text, func(t *testing.T) {
+			server := newTestServer(t)
+			cookie, userID := loginUser(t, server, fmt.Sprintf("55528001%02d", 60+i))
+			l28ParserDown(server)
+
+			rr := l28Post(server, cookie, l28Text(text), "")
+
+			if rr.Code != http.StatusCreated {
+				t.Fatalf("status = %d, want 201 (body %s)", rr.Code, rr.Body.String())
+			}
+			if rows := l28RowsOf(t, server, userID); len(rows) != 0 {
+				t.Errorf("rows = %+v, want none after a failed parse of %q", rows, text)
+			}
+		})
+	}
+}

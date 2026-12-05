@@ -14,20 +14,46 @@ import (
 // Both are split on whitespace and each word loses the punctuation around it, so
 // "jalapeno peppers" does not contain "no", "oatmeal" does not contain "meal", and
 // "Remove, the milk" (lower-cased) contains "remove". Multi-word phrases such as
-// "take off" must appear as consecutive words. lower must already be lower-cased.
+// "take off" must appear as consecutive words. The last word of the phrase also
+// matches its common inflections (see inflectionOf), so "recipes" contains "recipe"
+// and "removed the milk" contains "remove". lower must already be lower-cased.
 func containsPhrase(lower, phrase string) bool {
 	words, want := phraseWords(lower), phraseWords(phrase)
 	if len(want) == 0 {
 		return false
 	}
+	last := len(want) - 1
 	for i := 0; i+len(want) <= len(words); i++ {
 		j := 0
-		for j < len(want) && words[i+j] == want[j] {
+		for j < last && words[i+j] == want[j] {
 			j++
 		}
-		if j == len(want) {
+		if j == last && inflectionOf(words[i+j], want[last]) {
 			return true
 		}
+	}
+	return false
+}
+
+// inflectionOf reports whether word is base or one of its common English
+// inflections: base+s, +es, +ed, +ing, and for a base ending in e, +d and the
+// e-dropped +ing ("make" -> "making", "remove" -> "removed"). No other suffix
+// counts, so "cookies" and "cooker" are not forms of "cook".
+func inflectionOf(word, base string) bool {
+	if word == base {
+		return true
+	}
+	rest, ok := strings.CutPrefix(word, base)
+	if ok {
+		switch rest {
+		case "s", "es", "ed", "ing":
+			return true
+		case "d":
+			return strings.HasSuffix(base, "e")
+		}
+	}
+	if stem, ok := strings.CutSuffix(base, "e"); ok && stem != "" {
+		return word == stem+"ing"
 	}
 	return false
 }
