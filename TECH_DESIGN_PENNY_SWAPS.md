@@ -701,7 +701,7 @@ What the code does after the 2026-12-02 remediation. The endpoints differ from s
 
 ### 12.1 Offers and accepts
 
-- **Offer listing.** `GET /api/list/swaps` lists only offers whose deal is `status = 'active'`, has started (`starts_at <= now`), has not ended (`ends_at` null or `>= now`) and is under budget (`total_budget_cents = 0`, or `budget_spent_cents < total_budget_cents`). This is the offer generator's rule in `handlers_swap.go`. Expired or exhausted deals keep `status = 'active'` in the database; nothing sweeps them, and they are filtered at read time.
+- **Offer listing.** `GET /api/list/swaps` lists only offers whose deal is `status = 'active'`, has started (`starts_at <= now`, or `starts_at` is NULL), has not ended (`ends_at` null or `>= now`) and is under budget (`total_budget_cents = 0`, or `budget_spent_cents < total_budget_cents`). This is the offer generator's rule in `handlers_swap.go`. Expired or exhausted deals keep `status = 'active'` in the database; nothing sweeps them, and they are filtered at read time.
 - **Accept needs a live offer.** `accept_swap` answers 400 "Deal no longer available" unless all of these hold: `swap_item_id > 0`; the item is on the caller's household list; the deal is active and inside its `starts_at`/`ends_at` window; and an `offered` `swap_events` row exists for this user, deal and item with no later `declined` row. An offer whose list item was deleted or re-created can no longer be accepted. The JSON shape is unchanged.
 - **Gates inside the transaction.** The accept re-checks, inside its transaction, the fully_free fraud gates (72-hour account age, which fails closed when `created_at` cannot be read; a Clerk identity when `require_verified_identity = 1`; one accept per household per deal, serialised by the advisory lock `swap_ff:h:<household>:<deal>` or `swap_ff:u:<user>:<deal>`) and the allergen hard filter. An ineligible accept answers 400 "Deal no longer available".
 - **Allergen hard filter.** Matches singular forms and a fixed synonym map (`allergenSynonyms`, `handlers_swap.go`), ignores blank allergens, and blocks any deal with blank `allergen_notes` for a household that has declared an allergen (REB-11 default; open decision for Andy).
@@ -731,6 +731,13 @@ What the code does after the 2026-12-02 remediation. The endpoints differ from s
 - `swap_rebates.issued_at` (TIMESTAMPTZ) and `swap_rebates.issued_by` (TEXT NOT NULL DEFAULT '', the admin's `users.id`), set when a rebate is marked issued.
 - `brand_deals.demo_retired_at` (TIMESTAMPTZ, nullable). See [DEPLOYMENT.md](./DEPLOYMENT.md), "Demo swap deals".
 
-### 12.6 Not yet decided
+### 12.6 Brand deal create and edit (L12, 2026-12-04)
+
+- Create and edit validate money against the category tier minimum, a $100.00 discount cap and a $1,000,000.00 budget cap, and require a budget of at least the discount (no unlimited budgets). An edit validates the new values merged over the stored ones, and the UPDATE re-checks budget against discount so two concurrent edits cannot break it.
+- A fully_free deal's platform fee is at least $1.00. Its `max_rebate_cents` falls under the $100.00 cap only when the brand sends no discount (the discount then defaults to it); with a discount sent, the rebate is uncapped, and the budget need not cover one rebate plus the fee (BACKLOG.md, Bugs).
+- The only status changes a brand may make are pause (from active) and resume (from paused, with an approved review). Resume also works on a deal an admin paused (BACKLOG.md). A deleted or rejected deal cannot be edited.
+- A real change to the discount, `why_bullets` or `allergen_notes` on an approved, active or paused deal sends it back to review in the same UPDATE. The rules and status codes are in [SECURITY.md](./SECURITY.md), Brand Portal Accounts.
+
+### 12.7 Not yet decided
 
 How brands are charged for accepted swaps (REB-13, BRN-12), what counts as proof of purchase (REB-5), and the payout rule for swaps that are not fully_free (REB-9) are open decisions for Andy, listed in [INBOX.md](./INBOX.md).

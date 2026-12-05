@@ -120,7 +120,7 @@ Real households who would actually use Groflo. This is the heart of governance.
 
 ---
 
-## Conflicting Conditions
+## Conflicting Conditions (proposed, not adopted)
 
 When two panels attach conditions that contradict each other, the panel that owns the surface decides: the Customer Panel owns text the user reads; the Product Team owns behaviour, data and tests. Record which condition won and why in the lane or PR record. First applied 2026-12-02 to FE-24 (receipt review): condition C12 conflicted with C5 and C6, and the conflict was settled by giving the Customer Panel the final word on the text the user reads. Proposed as a standing rule; Andy may change it.
 

@@ -30,6 +30,19 @@ Every error states what happened + what to do. No error codes, stack traces, JSO
 - "Too many requests. Give Penny a moment."
 - "That household invite code expired. Ask for a new one."
 
+Lines the app ships (2026-12-04). Penny never repeats the server's own error text or a status code.
+
+- Penny, any failed chat request: "I couldn't do that. Try again?" (with a Try again button)
+- Penny, when the command parser fails and nothing was changed: "I couldn't do that just now. Your list is unchanged. Please try again in a minute."
+- A message over 8,000 characters: "That message is too long. Send it in smaller parts." (the server's 400; today the chat shows the generic line above instead, see BACKLOG.md)
+- The list failed to load: "I couldn't load your list." with a Try again button
+- A trip that did not save: "I couldn't save your trip. Try again?"
+- A join that did not go through: "Could not join right now. Try again."
+- A share link that expired before sign-in finished: "This link has expired. Ask the sender to share again."
+- A settings save that failed: "Something went wrong. Try again."
+
+The L28 lines and the 8,000-character cap are the panel's (2026-12-02); Andy confirms them (INBOX.md).
+
 ## Empty States
 
 Distinct message per context. Inviting, not empty. Encourage action.
