@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 func (s *Server) handleList(w http.ResponseWriter, r *http.Request) {
@@ -75,6 +76,15 @@ func (s *Server) handleList(w http.ResponseWriter, r *http.Request) {
 	writeNotFound(w, "Not found")
 }
 
+// maxParseTextChars is the longest message POST /api/list/parse takes, counted in
+// characters so a message in any script gets the same room. Pasted recipe text is
+// the longest honest input; this leaves it room. The number is the panel's
+// (2026-12-02) and awaits Andy's.
+const maxParseTextChars = 8000
+
+// parseTextTooLongMessage is the 400 body's error for text over maxParseTextChars.
+const parseTextTooLongMessage = "That message is too long. Send it in smaller parts."
+
 // handleParseAndAdd handles POST /api/list/parse
 // Request:  { "text": "milk eggs sourdough chicken", "image": "data:image/jpeg;base64,..." }
 // Response: ParseResponse with items, added count, and updated count
@@ -104,6 +114,15 @@ func (s *Server) handleParseAndAdd(w http.ResponseWriter, r *http.Request) {
 	}
 	req.Text = strings.TrimSpace(req.Text)
 	req.Image = strings.TrimSpace(req.Image)
+	// Text goes to the model, which costs money, so a message has a size. This runs
+	// after the session and the rate limit (an over-long request still counts against
+	// both) and before every branch below, swap and receipt and image included.
+	// It logs the length and never the text.
+	if n := utf8.RuneCountInString(req.Text); n > maxParseTextChars {
+		log.Printf("[parse] text too long for user %s: %d characters", session.UserID, n)
+		writeBadRequest(w, parseTextTooLongMessage)
+		return
+	}
 	// Merge: support both single image and images array
 	images := req.Images
 	if len(images) == 0 && req.Image != "" {
