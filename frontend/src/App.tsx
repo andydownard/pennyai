@@ -392,7 +392,7 @@ function AppInner() {
   // --- Admin state ---
   const [isAdmin, setIsAdmin] = useState(false)
   const [canSubmitFeedback, setCanSubmitFeedback] = useState(false)
-  const [currentUserId, setCurrentUserId] = useState<number | null>(null)
+  const [currentUserId, setCurrentUserId] = useState<string | null>(null)
 
   // --- NPS state ---
   const [showNPS, setShowNPS] = useState(false)
@@ -1554,8 +1554,8 @@ function AppInner() {
       localStorage.setItem('penny_invite_prompt', String(Date.now()))
       localStorage.setItem('penny_invite_prompt_count', String(promptCount + 1))
       const messages = [
-        "Want your family on this list too? It only takes a sec.",
-        "Families that share lists never wonder 'did you get milk?' again.",
+        "Want your household on this list too? It takes a few seconds.",
+        "Households that share a list never ask \"Did you get milk?\" again.",
         "Quick thought — want to invite someone to shop with you?",
         "Last thought on this — sharing your list takes about 10 seconds.",
       ]

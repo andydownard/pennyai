@@ -22,7 +22,7 @@ interface ItemEditSheetProps {
   displayBrand: string
   setDisplayBrand: (b: string) => void
   editLoading: boolean
-  currentUserId: number | null
+  currentUserId: string | null
   itemHistory: ItemModification[]
   onSave: () => void
   onDelete: () => void

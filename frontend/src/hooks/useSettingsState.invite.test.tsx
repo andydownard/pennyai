@@ -17,7 +17,7 @@ const action = vi.mocked(fetchAction)
 const LINK = 'https://x/join/abc'
 
 function setup() {
-  const opts = { screen: 'home', currentUserId: 1, showToast: vi.fn(), onEarningsTotalCents: vi.fn(), onOnboardingFlags: vi.fn() }
+  const opts = { screen: 'home', currentUserId: 'user-1', showToast: vi.fn(), onEarningsTotalCents: vi.fn(), onOnboardingFlags: vi.fn() }
   const hook = renderHook(() => useSettingsState(opts as never))
   return { opts, ...hook }
 }
@@ -160,5 +160,48 @@ describe('invite sheet mints the join link once', () => {
     await act(async () => { r.result.current.handleOpenInviteSheet() })
     await waitFor(() => expect(r.result.current.inviteLink).toBe('https://x/join/def'))
     expect(inviteCalls()).toHaveLength(2)
+  })
+})
+
+describe('the kept invite link belongs to the person who minted it', () => {
+  function setupAs(user: string | null) {
+    const opts = { screen: 'home', showToast: vi.fn(), onEarningsTotalCents: vi.fn(), onOnboardingFlags: vi.fn() }
+    return renderHook((p: { currentUserId: string | null }) => useSettingsState({ ...opts, currentUserId: p.currentUserId } as never), { initialProps: { currentUserId: user } })
+  }
+
+  it('another person signed in on the same page never sees the previous join link', async () => {
+    api.mockResolvedValueOnce({ link: LINK } as never).mockResolvedValueOnce({ link: 'https://x/join/bea' } as never)
+    const r = setupAs('user-sam')
+    await act(async () => { r.result.current.handleOpenInviteSheet() })
+    await waitFor(() => expect(r.result.current.inviteLink).toBe(LINK))
+    act(() => r.result.current.setShowInviteSheet(false))
+    r.rerender({ currentUserId: 'user-bea' })
+    expect(r.result.current.inviteLink).toBeNull()
+    await act(async () => { r.result.current.handleOpenInviteSheet() })
+    await waitFor(() => expect(r.result.current.inviteLink).toBe('https://x/join/bea'))
+    expect(inviteCalls()).toHaveLength(2)
+  })
+
+  it('the button never shares the previous person\'s link', async () => {
+    api.mockResolvedValueOnce({ link: LINK } as never).mockResolvedValueOnce({ link: 'https://x/join/bea' } as never)
+    const writeText = vi.fn().mockResolvedValue(undefined)
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true })
+    const r = setupAs('user-sam')
+    await act(async () => { r.result.current.handleOpenInviteSheet() })
+    await waitFor(() => expect(r.result.current.inviteLink).toBe(LINK))
+    r.rerender({ currentUserId: 'user-bea' })
+    await act(async () => { await r.result.current.handleShareInviteLink() })
+    expect(writeText).toHaveBeenCalledWith('https://x/join/bea')
+    expect(writeText).not.toHaveBeenCalledWith(LINK)
+  })
+
+  it('a mint that finishes after the person changed is not kept', async () => {
+    let resolve: (v: unknown) => void = () => {}
+    api.mockImplementationOnce((() => new Promise(res => { resolve = res })) as never)
+    const r = setupAs('user-sam')
+    act(() => { r.result.current.handleOpenInviteSheet() })
+    r.rerender({ currentUserId: 'user-bea' })
+    await act(async () => { resolve({ link: LINK }) })
+    expect(r.result.current.inviteLink).toBeNull()
   })
 })

@@ -18,7 +18,7 @@ import { track } from '../analytics'
 
 export interface UseSettingsStateOptions {
   screen: string
-  currentUserId: number | null
+  currentUserId: string | null
   showToast: (msg: string, type?: 'success' | 'error') => void
   /** Called when loadSettings receives swap_credits_cents from the server */
   onEarningsTotalCents?: (cents: number) => void
@@ -57,9 +57,14 @@ export function useSettingsState(options: UseSettingsStateOptions) {
   // the daily invite limit), so it is minted once when the sheet opens and kept
   // until it has been handed out. mintRef holds the request in flight, so a
   // second open or a tap on the button while it runs sends nothing new.
-  const [inviteLink, setInviteLink] = useState<string | null>(null)
-  const inviteLinkRef = useRef<{ link: string; at: number } | null>(null)
-  const mintRef = useRef<Promise<string | null> | null>(null)
+  // A link belongs to the person who minted it: if someone else signs in on the
+  // same page, it is never shown or shared again.
+  const [inviteLinkState, setInviteLink] = useState<{ link: string; user: string | null } | null>(null)
+  const inviteLinkRef = useRef<{ link: string; at: number; user: string | null } | null>(null)
+  const mintRef = useRef<{ user: string | null; promise: Promise<string | null> } | null>(null)
+  const inviteUserRef = useRef(options.currentUserId)
+  inviteUserRef.current = options.currentUserId
+  const inviteLink = inviteLinkState && inviteLinkState.user === options.currentUserId ? inviteLinkState.link : null
 
   // --- Referral state ---
   const [referralCode, setReferralCode] = useState('')
@@ -169,7 +174,7 @@ export function useSettingsState(options: UseSettingsStateOptions) {
 
   const keptInviteLink = (): string | null => {
     const kept = inviteLinkRef.current
-    if (kept && Date.now() - kept.at < INVITE_LINK_REUSE_MS) return kept.link
+    if (kept && kept.user === inviteUserRef.current && Date.now() - kept.at < INVITE_LINK_REUSE_MS) return kept.link
     return null
   }
 
@@ -181,9 +186,11 @@ export function useSettingsState(options: UseSettingsStateOptions) {
   // Mint one invite link, or join the request already in flight. Resolves the
   // link, or null after toasting why there is none.
   const mintInviteLink = (): Promise<string | null> => {
-    if (mintRef.current) return mintRef.current
+    const user = inviteUserRef.current
+    if (mintRef.current && mintRef.current.user === user) return mintRef.current.promise
     setInviteMinting(true)
-    const p = (async () => {
+    const mint: { user: string | null; promise: Promise<string | null> } = { user, promise: Promise.resolve(null) }
+    mint.promise = (async () => {
       try {
         const data = await fetchAPI('/api/settings/invite', {
           method: 'POST',
@@ -194,20 +201,24 @@ export function useSettingsState(options: UseSettingsStateOptions) {
           showToastRef.current('Couldn\'t create invite link — please try again', 'error')
           return null
         }
+        // The person changed while this ran: the link is not theirs to see.
+        if (inviteUserRef.current !== user) return null
         const link = data.link as string
-        inviteLinkRef.current = { link, at: Date.now() }
-        setInviteLink(link)
+        inviteLinkRef.current = { link, at: Date.now(), user }
+        setInviteLink({ link, user })
         return link
       } catch {
         showToastRef.current('Couldn\'t connect — check your connection and try again', 'error')
         return null
       } finally {
-        mintRef.current = null
-        setInviteMinting(false)
+        if (mintRef.current === mint) {
+          mintRef.current = null
+          setInviteMinting(false)
+        }
       }
     })()
-    mintRef.current = p
-    return p
+    mintRef.current = mint
+    return mint.promise
   }
 
   const handleOpenInviteSheet = () => {

@@ -20,7 +20,7 @@ function makeProps(item: ListItem) {
   return {
     item, editForm: form, setEditForm: vi.fn(),
     displayBrand: 'Horizon', setDisplayBrand: vi.fn(), editLoading: false,
-    currentUserId: 1, itemHistory: [], onSave: vi.fn(), onDelete: vi.fn(), onClose: vi.fn(),
+    currentUserId: 'user-1', itemHistory: [], onSave: vi.fn(), onDelete: vi.fn(), onClose: vi.fn(),
     onUrgentToggle: vi.fn(), onClaim: vi.fn(), setSelectedItem: vi.fn(), openConfirmModal: vi.fn(),
     listStyles: { overlay: {}, floatingInput: {}, floatingSelect: {}, sheetRow: {}, sheetButton: {}, sheetDeleteBtn: {} },
     ToggleSwitch: ({ onChange }: { onChange: () => void }) => <button role="switch" aria-label="Claim this item" onClick={onChange} />,
@@ -45,7 +45,7 @@ describe('ItemEditSheet claim follows the list', () => {
   it('shows the claim when the list claims it, and drops it when the list rolls back', () => {
     const p = makeProps(base)
     const { rerender } = render(<ItemEditSheet {...(p as unknown as Props)} />)
-    rerender(<ItemEditSheet {...({ ...p, item: { ...base, claimed_by_id: 1, claimed_by_name: 'Me' } } as unknown as Props)} />)
+    rerender(<ItemEditSheet {...({ ...p, item: { ...base, claimed_by_id: 'user-1', claimed_by_name: 'Me' } } as unknown as Props)} />)
     expect(screen.getByText("You're getting this")).toBeInTheDocument()
     rerender(<ItemEditSheet {...({ ...p, item: base } as unknown as Props)} />)
     expect(screen.getByText("I'll get it")).toBeInTheDocument()

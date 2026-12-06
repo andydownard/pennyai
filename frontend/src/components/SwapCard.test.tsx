@@ -56,4 +56,24 @@ describe('SwapCard accept', () => {
     await act(async () => { vi.advanceTimersByTime(500) })
     expect(accept).not.toBeDisabled()
   })
+
+  it('a double tap in the same tick sends exactly one accept', async () => {
+    const onAccept = vi.fn(() => new Promise<void>(() => {}))
+    render(<SwapCard swap={swap} onAccept={onAccept} onDecline={vi.fn()} />)
+    const accept = screen.getByRole('button', { name: /Get BOGO/ })
+    act(() => { fireEvent.click(accept); fireEvent.click(accept) })
+    await act(async () => { vi.advanceTimersByTime(1000) })
+    expect(onAccept).toHaveBeenCalledTimes(1)
+  })
+
+  it('a decline tap while an accept is in flight does nothing', async () => {
+    const onAccept = vi.fn(() => new Promise<void>(() => {}))
+    const onDecline = vi.fn()
+    render(<SwapCard swap={swap} onAccept={onAccept} onDecline={onDecline} />)
+    fireEvent.click(screen.getByRole('button', { name: /Get BOGO/ }))
+    await act(async () => { vi.advanceTimersByTime(500) })
+    fireEvent.click(screen.getByRole('button', { name: /Decline swap/ }))
+    await act(async () => { vi.advanceTimersByTime(1000) })
+    expect(onDecline).not.toHaveBeenCalled()
+  })
 })

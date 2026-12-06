@@ -64,7 +64,7 @@ test.describe('invite sheet QR', () => {
     const posts = watchInvitePosts(page)
 
     await page.goto('/share')
-    const open = page.getByRole('button', { name: 'Invite your family to this list' })
+    const open = page.getByRole('button', { name: 'Invite someone to this list' })
     await expect(open).toBeVisible({ timeout: 10_000 })
 
     const minted = page.waitForResponse(res => isInvitePost(res.request()))
@@ -92,7 +92,7 @@ test.describe('invite sheet QR', () => {
     await login(page)
     const posts = watchInvitePosts(page)
     await page.goto('/share')
-    const open = page.getByRole('button', { name: 'Invite your family to this list' })
+    const open = page.getByRole('button', { name: 'Invite someone to this list' })
     await expect(open).toBeVisible({ timeout: 10_000 })
 
     await open.click()

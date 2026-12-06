@@ -19,7 +19,7 @@ export type ListItem = {
   urgent: boolean
   created_at: string
   added_by_name: string
-  claimed_by_id: number | null
+  claimed_by_id: string | null
   claimed_by_name: string
   swap_savings_cents: number
   emoji: string
@@ -28,7 +28,7 @@ export type ListItem = {
 interface ItemRowProps {
   item: ListItem
   isNew: boolean
-  currentUserId: number | null
+  currentUserId: string | null
   swap?: SwapOffer
   onToggle: (id: number) => void
   onTap: (item: ListItem) => void
@@ -47,6 +47,18 @@ function relativeTimestamp(createdAt: string): string | null {
   if (diffSec < 60) return 'just now'
   const diffMin = Math.floor(diffSec / 60)
   return `${diffMin} min ago`
+}
+
+// Who is getting an item. Own claim by id (never by name: the optimistic claim
+// carries no name, and a housemate may be called "Me"). A housemate shows by
+// first name, cut to 12 characters; no name shows "Claimed".
+function claimInfo(item: ListItem, currentUserId: string | null): { badge: string; spoken: string; own: boolean } | null {
+  if (!item.claimed_by_id || item.checked) return null
+  if (currentUserId !== null && item.claimed_by_id === currentUserId) return { badge: 'You', spoken: "you're getting this", own: true }
+  const first = (item.claimed_by_name || '').trim().split(/\s+/)[0] || ''
+  if (!first) return { badge: 'Claimed', spoken: 'someone is getting this', own: false }
+  const chars = Array.from(first)
+  return { badge: chars.length > 12 ? chars.slice(0, 12).join('') + '…' : first, spoken: `${first} is getting this`, own: false }
 }
 
 const styles = {
@@ -102,6 +114,7 @@ const CHECK_THRESHOLD = 60
 const REDUCED_MOTION = typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
 
 function ItemRowBase({ item, isNew, currentUserId, swap, onToggle, onTap, onDelete, onLongPress, onSwapAccept, onSwapDecline }: ItemRowProps) {
+  const claim = claimInfo(item, currentUserId)
   const ts = relativeTimestamp(item.created_at)
   const [swipeX, setSwipeX] = useState(0)
   const [swapOpen, setSwapOpen] = useState(true)
@@ -245,7 +258,7 @@ function ItemRowBase({ item, isNew, currentUserId, swap, onToggle, onTap, onDele
         <div style={{ marginRight: '8px' }}>
           <BrandLogo brand={item.brand} size={36} opacity={item.checked ? 0.4 : 1} itemName={item.name} department={item.department} emoji={item.emoji} />
         </div>
-        <div style={styles.center} onClick={() => onTap(item)} role="button" tabIndex={0} aria-label={`Edit ${item.brand && !item.name.toLowerCase().includes(item.brand.toLowerCase()) ? item.brand + ' ' : ''}${item.name}`} onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onTap(item) } }}>
+        <div style={styles.center} onClick={() => onTap(item)} role="button" tabIndex={0} aria-label={`Edit ${item.brand && !item.name.toLowerCase().includes(item.brand.toLowerCase()) ? item.brand + ' ' : ''}${item.name}${claim ? `, ${claim.spoken}` : ''}`} onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onTap(item) } }}>
           <span style={styles.name(item.checked)}>
             {item.brand && !item.name.toLowerCase().includes(item.brand.toLowerCase()) ? `${item.brand} ` : ''}{item.name}
           </span>
@@ -260,7 +273,7 @@ function ItemRowBase({ item, isNew, currentUserId, swap, onToggle, onTap, onDele
             </span>
           )}
         </div>
-        {(item.urgent || item.claimed_by_id || item.swap_savings_cents > 0 || (swap && !item.checked && swap.discount_cents > 0)) && (
+        {(item.urgent || claim || item.swap_savings_cents > 0 || (swap && !item.checked && swap.discount_cents > 0)) && (
           <div style={{ ...layout.column, gap: '4px', alignItems: 'flex-end', flexShrink: 0, paddingRight: '12px' }}>
             {item.swap_savings_cents > 0 ? (
               <MoneyChip kind="taken" cents={item.swap_savings_cents} />
@@ -270,15 +283,15 @@ function ItemRowBase({ item, isNew, currentUserId, swap, onToggle, onTap, onDele
             {item.urgent && (
               <StatusBadge label="🔥 Urgent" variant="error" bordered />
             )}
-            {item.claimed_by_id && (
-              <span style={{
+            {claim && (
+              <span data-claim-badge aria-hidden="true" style={{
                 fontSize: FONT_2XS, fontWeight: 600, borderRadius: '10px', padding: '2px 8px',
                 whiteSpace: 'nowrap',
-                ...(item.claimed_by_id === currentUserId
+                ...(claim.own
                   ? { backgroundColor: 'var(--success-bg)', color: 'var(--success)', border: '1px solid color-mix(in srgb, var(--success) 25%, transparent)' }
                   : { backgroundColor: 'var(--bg)', color: 'var(--text)', border: '1px solid var(--border)' }),
               }}>
-                {item.claimed_by_id === currentUserId ? 'Me' : (item.claimed_by_name?.[0] || '?')}
+                {claim.badge}
               </span>
             )}
           </div>
