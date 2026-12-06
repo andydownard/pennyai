@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"sort"
 	"strings"
 	"time"
 )
@@ -133,11 +134,15 @@ func (s *Server) learningContext(userID string, useCache bool) string {
 		}
 	}
 
-	// Dietary profile if it exists
-	var allergens, diets string
-	s.db.QueryRow("SELECT COALESCE(allergens, '[]'), COALESCE(diets, '[]') FROM user_dietary_profiles WHERE user_id = ?", userID).Scan(&allergens, &diets)
-	if allergens != "[]" && allergens != "" {
-		parts = append(parts, fmt.Sprintf("- Allergens: %s", promptField(allergens, 300)))
+	// Dietary profile if it exists. Allergens are the household's union, the
+	// same set the swap filter blocks on, so Penny never suggests a
+	// housemate's allergen either.
+	var diets string
+	s.db.QueryRow("SELECT COALESCE(diets, '[]') FROM user_dietary_profiles WHERE user_id = ?", userID).Scan(&diets)
+	if hhAllergens := s.getHouseholdAllergens(userID); len(hhAllergens) > 0 {
+		sort.Strings(hhAllergens)
+		b, _ := json.Marshal(hhAllergens)
+		parts = append(parts, fmt.Sprintf("- Allergens: %s", promptField(string(b), 300)))
 	}
 	if diets != "[]" && diets != "" {
 		parts = append(parts, fmt.Sprintf("- Dietary preferences: %s", promptField(diets, 300)))
