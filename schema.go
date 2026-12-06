@@ -117,6 +117,30 @@ func initDB(db *sql.DB) error {
 	db.Exec("CREATE INDEX IF NOT EXISTS idx_sessions_user_id ON sessions(user_id)")
 	db.Exec("CREATE INDEX IF NOT EXISTS idx_sessions_expires_at ON sessions(expires_at)")
 
+	// user_activity_days: one row per user per UTC day the user signed in or
+	// used a session. DAU, WAU and MAU count these days (HYG-16).
+	if _, err := db.Exec(`
+		CREATE TABLE IF NOT EXISTS user_activity_days (
+			user_id TEXT NOT NULL,
+			day     DATE NOT NULL,
+			PRIMARY KEY (user_id, day)
+		)
+	`); err != nil {
+		return fmt.Errorf("creating user_activity_days table: %w", err)
+	}
+	db.Exec("CREATE INDEX IF NOT EXISTS idx_user_activity_days_day ON user_activity_days(day)")
+	// Backfill from sign-in days, the only activity history that predates the
+	// table. Idempotent: rows that exist are left alone. A failure only costs
+	// history, so it is logged rather than blocking boot.
+	if _, err := db.Exec(`
+		INSERT INTO user_activity_days (user_id, day)
+		SELECT DISTINCT user_id, (created_at AT TIME ZONE 'UTC')::date
+		FROM sessions WHERE user_id IS NOT NULL
+		ON CONFLICT DO NOTHING
+	`); err != nil {
+		log.Printf("[warn] backfilling user_activity_days: %v", err)
+	}
+
 	// =========================================================================
 	// LIST ITEMS
 	// =========================================================================
