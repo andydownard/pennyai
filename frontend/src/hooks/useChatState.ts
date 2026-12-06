@@ -70,6 +70,11 @@ interface UseChatStateOptions {
   setEarningsTotalCents: React.Dispatch<React.SetStateAction<number>>
 }
 
+// The 400 error from POST /api/list/parse for text over 8,000 characters
+// (handlers_list.go parseTextTooLongMessage). Matched exactly; no other server
+// text is ever shown.
+const PARSE_TEXT_TOO_LONG = 'That message is too long. Send it in smaller parts.'
+
 export function useChatState(options: UseChatStateOptions) {
   // Keep stable refs for callbacks to avoid stale closures
   const optRef = useRef(options)
@@ -81,6 +86,11 @@ export function useChatState(options: UseChatStateOptions) {
   // A 202 hands the result to the stream; if it never arrives, release the box.
   const asyncLoadTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const clearAsyncLoadTimer = () => { if (asyncLoadTimerRef.current) { clearTimeout(asyncLoadTimerRef.current); asyncLoadTimerRef.current = null } }
+  // True from the moment a send starts until its result is in (or the box is
+  // released). A ref, not chatLoading: Try again calls a send from an earlier
+  // render, whose chatLoading is stale, so only this can stop a second send.
+  const sendInFlightRef = useRef(false)
+  useEffect(() => { if (!chatLoading) sendInFlightRef.current = false }, [chatLoading])
   // Optimistic "item arriving" rows: the typed items shown as shimmer ghosts
   // while the server parses. Render-only — never added to `items`, never
   // persisted or deduped client-side. Cleared when the result arrives (in
@@ -420,7 +430,7 @@ export function useChatState(options: UseChatStateOptions) {
         localStorage.setItem('ob_share', '1')
         syncOnboardingFlags()
         setTimeout(() => {
-          typePennyHome("Want your family on this list too?", [
+          typePennyHome("Want your household on this list too?", [
             { label: 'Yes, invite them', onClick: () => optRef.current.handleOpenInviteSheet() },
             { label: 'Just me for now', onClick: () => typePennyHome("Got it — solo mission!") },
           ])
@@ -451,13 +461,14 @@ export function useChatState(options: UseChatStateOptions) {
 
     // Clear loading state (for async SSE results)
     clearAsyncLoadTimer()
+    sendInFlightRef.current = false
     setChatLoading(false)
   }
 
   // --- Main chat send handler ---
   const handleSendChat = async () => {
     const { pendingImages } = optRef.current
-    if ((!chatText.trim() && pendingImages.length === 0) || chatLoading) return
+    if ((!chatText.trim() && pendingImages.length === 0) || chatLoading || sendInFlightRef.current) return
 
     // Name input mode: user typed their name in response to "what should I call you?"
     if (nameInputMode.current && chatText.trim() && pendingImages.length === 0) {
@@ -539,6 +550,7 @@ export function useChatState(options: UseChatStateOptions) {
     setChatText('')
     optRef.current.setPendingImages([])
     if (chatInputRef.current) chatInputRef.current.style.height = 'auto'
+    sendInFlightRef.current = true
     setChatLoading(true)
     // Optimistic rows for text adds (not photo/receipt adds). Shows the items
     // "arriving" instead of freezing the list; replaced by the server result.
@@ -549,6 +561,19 @@ export function useChatState(options: UseChatStateOptions) {
     optRef.current.setPennyDisambig([])
     optRef.current.setPennyDisambigIndex(0)
     clearAsyncLoadTimer()
+    // Try again puts the text back and sends it. One tap sends once: a second tap,
+    // or a tap while this command is still running (the 8-second nudge), does nothing.
+    let retried = false
+    const retry = () => {
+      if (retried || sendInFlightRef.current) return
+      retried = true
+      setChatText(chatPayloadText)
+      optRef.current.setPendingImages(chatPayloadImages)
+      setTimeout(() => handleSendChat(), 100)
+    }
+    // The nudge's Try again is for this request only: once its answer is in, the
+    // answer's own line (and button, if any) takes over.
+    let nudgeLive = true
     let keepLoading = false
     try {
       const payload = JSON.stringify({ text: chatPayloadText, images: chatPayloadImages })
@@ -559,11 +584,7 @@ export function useChatState(options: UseChatStateOptions) {
         typePennyHome("Hmm, that's taking longer than usual. Try listing specific items like 'milk, eggs, bread'.", [
           {
             label: 'Try again',
-            onClick: () => {
-              setChatText(chatPayloadText)
-              optRef.current.setPendingImages(chatPayloadImages)
-              setTimeout(() => handleSendChat(), 100)
-            },
+            onClick: () => { if (nudgeLive) retry() },
           },
         ])
       }, 8000)
@@ -575,6 +596,7 @@ export function useChatState(options: UseChatStateOptions) {
       })
 
       // Cancel timeout — response arrived
+      nudgeLive = false
       if (parseTimeoutRef.current) { clearTimeout(parseTimeoutRef.current); parseTimeoutRef.current = null }
 
       if (res.status === 401) { optRef.current.handleSessionExpired(); return }
@@ -587,7 +609,7 @@ export function useChatState(options: UseChatStateOptions) {
         // If the stream drops, the timer releases the box so the user is never stuck.
         keepLoading = true
         clearAsyncLoadTimer()
-        asyncLoadTimerRef.current = setTimeout(() => { asyncLoadTimerRef.current = null; setChatLoading(false) }, 60_000)
+        asyncLoadTimerRef.current = setTimeout(() => { asyncLoadTimerRef.current = null; sendInFlightRef.current = false; setChatLoading(false) }, 60_000)
         return
       }
 
@@ -598,11 +620,7 @@ export function useChatState(options: UseChatStateOptions) {
         typePennyHome('Hold on — give it a minute and try again.', [
           {
             label: 'Try again',
-            onClick: () => {
-              setChatText(chatPayloadText)
-              optRef.current.setPendingImages(chatPayloadImages)
-              setTimeout(() => handleSendChat(), 100)
-            },
+            onClick: retry,
           },
         ])
       } else {
@@ -612,33 +630,33 @@ export function useChatState(options: UseChatStateOptions) {
         // says one plain line that is true for any request the box takes (an add,
         // an edit, a removal, a question), never a status code or the server's text.
         console.error('[penny] parse failed:', res.status, errMsg)
+        // Text over the server's limit is the one refusal Penny repeats: the
+        // sentence is fixed and panel-approved (L28), and the same text would
+        // fail again, so there is no Try again.
+        if (res.status === 400 && errMsg === PARSE_TEXT_TOO_LONG) {
+          typePennyHome(PARSE_TEXT_TOO_LONG)
+          return
+        }
         typePennyHome("I couldn't do that. Try again?", [
           {
             label: 'Try again',
-            onClick: () => {
-              setChatText(chatPayloadText)
-              optRef.current.setPendingImages(chatPayloadImages)
-              setTimeout(() => handleSendChat(), 100)
-            },
+            onClick: retry,
           },
         ])
       }
     } catch (err) {
       // Cancel timeout on error
+      nudgeLive = false
       if (parseTimeoutRef.current) { clearTimeout(parseTimeoutRef.current); parseTimeoutRef.current = null }
       console.error('[penny] parse error:', err)
       typePennyHome("Couldn't connect — check your connection and try again.", [
         {
           label: 'Try again',
-          onClick: () => {
-            setChatText(chatPayloadText)
-            optRef.current.setPendingImages(chatPayloadImages)
-            setTimeout(() => handleSendChat(), 100)
-          },
+          onClick: retry,
         },
       ])
     }
-    finally { if (!keepLoading) setChatLoading(false) }
+    finally { if (!keepLoading) { sendInFlightRef.current = false; setChatLoading(false) } }
   }
 
   return {

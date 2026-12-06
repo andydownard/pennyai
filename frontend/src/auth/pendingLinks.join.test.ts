@@ -412,7 +412,7 @@ describe('resolveShareInvite asks the server again, with a session (FE-25)', () 
 describe('sign-in waits for the app before it stops showing the loading screen (FE-25)', () => {
   const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
     const url = String(input)
-    if (url === '/auth/me') return { ok: true, status: 200, json: async () => ({ logged_in: true, user_id: 7 }) } as Response
+    if (url === '/auth/me') return { ok: true, status: 200, json: async () => ({ logged_in: true, user_id: 'u7' }) } as Response
     if (url === '/api/config') return { ok: true, status: 200, json: async () => ({ clerk_enabled: true }) } as Response
     return { ok: false, status: 404, json: async () => ({}) } as Response
   })

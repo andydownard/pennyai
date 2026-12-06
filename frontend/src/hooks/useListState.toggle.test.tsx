@@ -21,7 +21,7 @@ function mk(id: number, name: string, extra: Partial<ListItem> = {}): ListItem {
 
 function setup(over: Record<string, unknown> = {}) {
   const opts = {
-    currentUserId: 7,
+    currentUserId: 'u7',
     showToast: vi.fn(), showChimeIn: vi.fn(), typePennyHome: vi.fn(),
     setSwapsByItemId: vi.fn(),
     lastAdded: [] as ListItem[], setLastAdded: vi.fn(),

@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 )
 
 // containsPhrase reports whether phrase occurs in lower as a run of whole words.
@@ -180,13 +181,13 @@ func (s *Server) handleTextCommand(w http.ResponseWriter, r *http.Request, sessi
 			if resp.Skipped == nil {
 				resp.Skipped = []SkippedItem{}
 			}
-			log.Printf("[parse] fast-path add for user %s: %q → %d items in %v", session.UserID, text, len(added), time.Since(start))
+			log.Printf("[parse] fast-path add for user %s: %d characters → %d items in %v", session.UserID, utf8.RuneCountInString(text), len(added), time.Since(start))
 			writeJSON(w, http.StatusCreated, resp)
 			go s.broadcastListUpdate(getUserHouseholdID(s.db, session.UserID), session.UserID)
 			return
 		}
 		// Fast path failed — fall through to full parser
-		log.Printf("[parse] fast-path failed for %q, falling back to full parser: %v", text, err)
+		log.Printf("[parse] fast-path failed for user %s (%d characters), falling back to full parser: %v", session.UserID, utf8.RuneCountInString(text), err)
 	}
 
 	// --- FULL PATH: commands, searches, updates, etc. ---
@@ -516,7 +517,7 @@ func (s *Server) buildSlowPathResponse(session Session, text string, hhIDs []str
 	if resp.Skipped == nil {
 		resp.Skipped = []SkippedItem{}
 	}
-	log.Printf("[parse] full-path for user %s: %q → action=%s in %v", session.UserID, text, resp.Action, time.Since(start))
+	log.Printf("[parse] full-path for user %s: %d characters → action=%s in %v", session.UserID, utf8.RuneCountInString(text), resp.Action, time.Since(start))
 	return resp
 }
 
