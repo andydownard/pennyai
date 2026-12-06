@@ -9,6 +9,10 @@ import (
 	"time"
 )
 
+// learningContextHeader is the first line of a learning context: Penny's own
+// instruction, kept outside the fence that holds the learned facts.
+const learningContextHeader = "What Penny knows about this user (use this context to personalize suggestions — never reference these facts directly unless relevant):"
+
 // buildLearningContext constructs a structured string of Penny's learned
 // preferences for a given user, suitable for injection into Penny's system prompt.
 // Returns "" if no learnings exist or "Learn from my choices" is off.
@@ -76,6 +80,10 @@ func (s *Server) learningContext(userID string, useCache bool) string {
 			var k, v string
 			var conf float64
 			rows.Scan(&k, &v, &conf)
+			// Stored values reach Penny's prompt: flatten each to one line
+			// with no angle brackets, so none can pose as a new fact line
+			// or close the prompt's fence.
+			v = promptField(v, 100)
 			switch {
 			case k == "shopping_frequency":
 				parts = append(parts, fmt.Sprintf("- Shopping frequency: %s (confidence %.0f%%)", v, conf*100))
@@ -99,7 +107,7 @@ func (s *Server) learningContext(userID string, useCache bool) string {
 				}
 				parts = append(parts, fmt.Sprintf("- Household role: %s", roleDesc))
 			case strings.HasPrefix(k, "repurchase_cycle:"):
-				item := strings.TrimPrefix(k, "repurchase_cycle:")
+				item := promptField(strings.TrimPrefix(k, "repurchase_cycle:"), 100)
 				parts = append(parts, fmt.Sprintf("- Buys %s every %s", item, v))
 			}
 		}
@@ -117,7 +125,7 @@ func (s *Server) learningContext(userID string, useCache bool) string {
 			var picks int
 			bpRows.Scan(&cat, &brand, &picks)
 			if picks >= 2 {
-				brandPrefs = append(brandPrefs, fmt.Sprintf("%s for %s", brand, cat))
+				brandPrefs = append(brandPrefs, fmt.Sprintf("%s for %s", promptField(brand, 60), promptField(cat, 60)))
 			}
 		}
 		if len(brandPrefs) > 0 {
@@ -129,10 +137,10 @@ func (s *Server) learningContext(userID string, useCache bool) string {
 	var allergens, diets string
 	s.db.QueryRow("SELECT COALESCE(allergens, '[]'), COALESCE(diets, '[]') FROM user_dietary_profiles WHERE user_id = ?", userID).Scan(&allergens, &diets)
 	if allergens != "[]" && allergens != "" {
-		parts = append(parts, fmt.Sprintf("- Allergens: %s — NEVER suggest products containing these", allergens))
+		parts = append(parts, fmt.Sprintf("- Allergens: %s — NEVER suggest products containing these", promptField(allergens, 300)))
 	}
 	if diets != "[]" && diets != "" {
-		parts = append(parts, fmt.Sprintf("- Dietary preferences: %s", diets))
+		parts = append(parts, fmt.Sprintf("- Dietary preferences: %s", promptField(diets, 300)))
 	}
 
 	// Penny slider position (fetched in the combined user lookup above)
@@ -156,7 +164,7 @@ func (s *Server) learningContext(userID string, useCache bool) string {
 	if len(nudges) > 0 {
 		var nudgeItems []string
 		for _, n := range nudges {
-			nudgeItems = append(nudgeItems, fmt.Sprintf("%s (%d days overdue)", n.ItemName, n.DaysOverdue))
+			nudgeItems = append(nudgeItems, fmt.Sprintf("%s (%d days overdue)", promptField(n.ItemName, 100), n.DaysOverdue))
 		}
 		parts = append(parts, "- Items due for restock: "+strings.Join(nudgeItems, ", ")+" — gently remind the user if relevant")
 	}
@@ -165,7 +173,7 @@ func (s *Server) learningContext(userID string, useCache bool) string {
 		return ""
 	}
 
-	return "What Penny knows about this user (use this context to personalize suggestions — never reference these facts directly unless relevant):\n" + strings.Join(parts, "\n")
+	return learningContextHeader + "\n" + strings.Join(parts, "\n")
 }
 
 // RepurchaseNudge represents a single "time to restock" nudge for an item

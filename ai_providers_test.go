@@ -1,10 +1,7 @@
 package main
 
 import (
-	"encoding/json"
-	"fmt"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"testing"
 )
@@ -94,29 +91,20 @@ func TestConvertToGeminiParts_MixedContent(t *testing.T) {
 }
 
 func TestConvertToGeminiParts_UnknownContentType(t *testing.T) {
-	// Non-string, non-slice type should fallback to fmt.Sprintf
-	content := 42
-	parts := convertToGeminiParts(content)
-	if len(parts) != 1 {
-		t.Fatalf("expected 1 part, got %d", len(parts))
-	}
-	if parts[0]["text"] != "42" {
-		t.Errorf("expected '42', got %v", parts[0]["text"])
+	// Content that is neither a string nor a block list has nothing to send;
+	// it is never dumped as text (HYG-12).
+	if parts := convertToGeminiParts(42); len(parts) != 0 {
+		t.Fatalf("expected no parts, got %v", parts)
 	}
 }
 
 func TestConvertToGeminiParts_EmptySliceFallback(t *testing.T) {
-	// A slice with no recognized blocks should fallback to string representation
+	// A slice with no recognized blocks yields no parts, never a text dump.
 	content := []interface{}{
 		map[string]interface{}{"type": "unknown", "data": "foo"},
 	}
-	parts := convertToGeminiParts(content)
-	if len(parts) != 1 {
-		t.Fatalf("expected 1 fallback part, got %d", len(parts))
-	}
-	// Should be a stringified version of the content
-	if _, ok := parts[0]["text"]; !ok {
-		t.Error("expected text key in fallback part")
+	if parts := convertToGeminiParts(content); len(parts) != 0 {
+		t.Fatalf("expected no parts, got %v", parts)
 	}
 }
 
@@ -217,14 +205,9 @@ func TestConvertToOpenAIContent_MixedContent(t *testing.T) {
 }
 
 func TestConvertToOpenAIContent_UnknownType(t *testing.T) {
-	// Non-string, non-slice falls back to fmt.Sprintf
-	result := convertToOpenAIContent(12345)
-	s, ok := result.(string)
-	if !ok {
-		t.Fatalf("expected string fallback, got %T", result)
-	}
-	if s != "12345" {
-		t.Errorf("expected '12345', got %q", s)
+	// Non-string, non-slice content has nothing to send (HYG-12).
+	if result := convertToOpenAIContent(12345); result != nil {
+		t.Fatalf("expected nil, got %#v", result)
 	}
 }
 
@@ -232,13 +215,8 @@ func TestConvertToOpenAIContent_EmptySliceFallback(t *testing.T) {
 	content := []interface{}{
 		map[string]interface{}{"type": "weird"},
 	}
-	result := convertToOpenAIContent(content)
-	s, ok := result.(string)
-	if !ok {
-		t.Fatalf("expected string fallback for unrecognized blocks, got %T", result)
-	}
-	if s == "" {
-		t.Error("expected non-empty fallback string")
+	if result := convertToOpenAIContent(content); result != nil {
+		t.Fatalf("expected nil for unrecognized blocks, got %#v", result)
 	}
 }
 
@@ -247,48 +225,17 @@ func TestConvertToOpenAIContent_EmptySliceFallback(t *testing.T) {
 // =============================================================================
 
 func TestCallWithFallback_AnthropicFailsGeminiSucceeds(t *testing.T) {
-	// Mock Anthropic: always 500
-	anthropicMock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusInternalServerError)
-		fmt.Fprint(w, `{"error":"overloaded"}`)
-	}))
-	defer anthropicMock.Close()
+	// Mock Anthropic: always 500, a transient failure, so Gemini is tried.
+	anthropicMock, _ := statusServer(t, http.StatusInternalServerError, `{"error":"overloaded"}`)
+	geminiMock, _ := statusServer(t, http.StatusOK, `{"candidates":[{"content":{"parts":[{"text":"fallback gemini result"}]}}]}`)
+	useAnthropic(t, anthropicMock.URL)
+	useGemini(t, geminiMock.URL)
+	t.Setenv("GEMINI_API_KEY", "gemini-test-key")
+	t.Setenv("OPENAI_API_KEY", "")
 
-	// Mock Gemini: returns valid response
-	geminiMock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(map[string]interface{}{
-			"candidates": []map[string]interface{}{
-				{"content": map[string]interface{}{
-					"parts": []map[string]interface{}{
-						{"text": "fallback gemini result"},
-					},
-				}},
-			},
-		})
-	}))
-	defer geminiMock.Close()
-
-	// We can't easily redirect the real callAnthropic/callGemini to our mock servers
-	// because the URLs are hardcoded. Instead, test callWithFallback with env vars
-	// cleared so only the anthropicKey param matters, and the function constructs
-	// its own provider list.
-
-	// Clear env vars to isolate
-	origGemini := os.Getenv("GEMINI_API_KEY")
-	origOpenAI := os.Getenv("OPENAI_API_KEY")
-	os.Setenv("GEMINI_API_KEY", "")
-	os.Setenv("OPENAI_API_KEY", "")
-	defer func() {
-		os.Setenv("GEMINI_API_KEY", origGemini)
-		os.Setenv("OPENAI_API_KEY", origOpenAI)
-	}()
-
-	// With only Anthropic key but no real server, callWithFallback should fail
-	// because the hardcoded URL won't match our mock. This tests the error path.
-	_, err := callWithFallback(Simple, "fake-key", "system", "hello", 100)
-	if err == nil {
-		t.Fatal("expected error when calling with fake key against real API URL")
+	got, err := callWithFallback(Simple, "fake-key", "system", "hello", 100)
+	if err != nil || got != "fallback gemini result" {
+		t.Fatalf("got %q, %v; want the Gemini result", got, err)
 	}
 }
 
@@ -323,8 +270,19 @@ func TestCallWithFallback_ProviderChainOrder(t *testing.T) {
 		os.Setenv("OPENAI_API_KEY", origOpenAI)
 	}()
 
-	// All three providers will be added but all will fail (fake keys, real URLs).
-	// We just verify the error mentions failure, confirming all were tried.
+	// All three providers fail with a transient 503 on local stubs, so each is
+	// tried in turn and the error reports that all failed.
+	a, aCalls := statusServer(t, http.StatusServiceUnavailable, `{"error":"down"}`)
+	g, gCalls := statusServer(t, http.StatusServiceUnavailable, `{"error":"down"}`)
+	o, oCalls := statusServer(t, http.StatusServiceUnavailable, `{"error":"down"}`)
+	useAnthropic(t, a.URL)
+	useGemini(t, g.URL)
+	useOpenAI(t, o.URL)
+	defer func() {
+		if *aCalls != 1 || *gCalls != 1 || *oCalls != 1 {
+			t.Errorf("calls: anthropic %d, gemini %d, openai %d; want 1 each", *aCalls, *gCalls, *oCalls)
+		}
+	}()
 	_, err := callWithFallback(Simple, "anthropic-test-key", "system", "test", 100)
 	if err == nil {
 		t.Fatal("expected error with fake keys")

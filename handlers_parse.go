@@ -3,6 +3,7 @@ package main
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -435,7 +436,14 @@ func (s *Server) handleReceiptScan(w http.ResponseWriter, session Session, image
 			})
 			return
 		}
-		log.Printf("[receipt] parse error for user %s: %v", session.UserID, err)
+		// receipt_unverified (no usable verdict from the model that saw the
+		// photo) takes the generic failure reply: nothing is checked off and
+		// no receipt is recorded, so no swap is verified from it.
+		if errors.Is(err, errReceiptUnverified) {
+			log.Printf("[receipt] no verdict for user %s: %v", session.UserID, err)
+		} else {
+			log.Printf("[receipt] parse error for user %s: %v", session.UserID, err)
+		}
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Couldn't read the receipt. Try again?"})
 		return
 	}

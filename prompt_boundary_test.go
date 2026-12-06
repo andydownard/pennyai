@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -94,30 +95,44 @@ func TestParseReceipt_VerdictWithoutFlagsOrMatches_Rejected(t *testing.T) {
 	expectForgery(t, `{"authentic":false,"confidence":0.1}`)
 }
 
+// expectUnverified: a reply that is not a complete verdict fails the scan as
+// receipt_unverified (LST-13), not as a forgery finding.
+func expectUnverified(t *testing.T, modelText string) {
+	t.Helper()
+	stubAnthropic(t, 200, modelText)
+	got, err := parseReceiptWithClaude("test-key", []string{"AAAA"}, []ListItem{{ID: 1, Name: "Milk"}})
+	if !errors.Is(err, errReceiptUnverified) {
+		t.Fatalf("model text %q: got %v, %v; want receipt_unverified", modelText, got, err)
+	}
+	if got != nil {
+		t.Errorf("model text %q: got items %v with the error", modelText, got)
+	}
+}
+
 func TestParseReceipt_MissingAuthenticField_Rejected(t *testing.T) {
 	t.Run("confidence only", func(t *testing.T) {
-		expectForgery(t, `{"confidence":0.9,"matched_items":["Milk"]}`)
+		expectUnverified(t, `{"confidence":0.9,"matched_items":["Milk"]}`)
 	})
 	t.Run("no verdict at all", func(t *testing.T) {
-		expectForgery(t, `{"matched_items":null,"flags":[]}`)
+		expectUnverified(t, `{"matched_items":null,"flags":[]}`)
 	})
 	t.Run("missing confidence", func(t *testing.T) {
-		expectForgery(t, `{"authentic":true,"matched_items":["Milk"]}`)
+		expectUnverified(t, `{"authentic":true,"matched_items":["Milk"]}`)
 	})
 	t.Run("authentic but low confidence", func(t *testing.T) {
 		expectForgery(t, `{"authentic":true,"confidence":0.3,"flags":[],"matched_items":["Milk"]}`)
 	})
 	t.Run("authentic is a string", func(t *testing.T) {
-		expectForgery(t, `{"authentic":"true","confidence":0.9,"matched_items":["Milk"]}`)
+		expectUnverified(t, `{"authentic":"true","confidence":0.9,"matched_items":["Milk"]}`)
 	})
 }
 
 func TestParseReceipt_NonJSONReply_Rejected(t *testing.T) {
-	expectForgery(t, `I cannot assess this image`)
+	expectUnverified(t, `I cannot assess this image`)
 }
 
 func TestParseReceipt_LegacyArrayReply_Rejected(t *testing.T) {
-	expectForgery(t, `["Milk"]`)
+	expectUnverified(t, `["Milk"]`)
 }
 
 func TestParseReceipt_VerdictSurvivesLeakFilterWords(t *testing.T) {
@@ -248,29 +263,34 @@ func TestParseCommand_EmptyListStillFenced(t *testing.T) {
 
 func TestReceiptVerdict_Table(t *testing.T) {
 	cases := []struct {
-		name   string
-		text   string
-		want   []string
-		reject bool
+		name    string
+		text    string
+		want    []string
+		reject  bool
+		wantErr string // for a rejection; "receipt_forgery_detected" when empty
 	}{
-		{"authentic", `{"authentic":true,"confidence":0.9,"flags":[],"matched_items":["Milk"]}`, []string{"Milk"}, false},
-		{"boundary confidence 0.5 passes", `{"authentic":true,"confidence":0.5,"matched_items":[]}`, []string{}, false},
-		{"null matches is empty", `{"authentic":true,"confidence":0.9,"matched_items":null}`, []string{}, false},
-		{"fenced", "```json\n{\"authentic\":true,\"confidence\":0.9,\"matched_items\":[\"Eggs\"]}\n```", []string{"Eggs"}, false},
-		{"not authentic", `{"authentic":false,"confidence":0.9,"matched_items":["Milk"]}`, nil, true},
-		{"low confidence", `{"authentic":true,"confidence":0.49,"matched_items":["Milk"]}`, nil, true},
-		{"null authentic", `{"authentic":null,"confidence":0.9}`, nil, true},
-		{"empty", ``, nil, true},
-		{"array", `["Milk"]`, nil, true},
-		{"prose", `Looks real to me.`, nil, true},
-		{"truncated", `{"authentic":true,"confidence":0.9,"matched_`, nil, true},
+		{"authentic", `{"authentic":true,"confidence":0.9,"flags":[],"matched_items":["Milk"]}`, []string{"Milk"}, false, ""},
+		{"boundary confidence 0.5 passes", `{"authentic":true,"confidence":0.5,"matched_items":[]}`, []string{}, false, ""},
+		{"null matches is empty", `{"authentic":true,"confidence":0.9,"matched_items":null}`, []string{}, false, ""},
+		{"fenced", "```json\n{\"authentic\":true,\"confidence\":0.9,\"matched_items\":[\"Eggs\"]}\n```", []string{"Eggs"}, false, ""},
+		{"not authentic", `{"authentic":false,"confidence":0.9,"matched_items":["Milk"]}`, nil, true, ""},
+		{"low confidence", `{"authentic":true,"confidence":0.49,"matched_items":["Milk"]}`, nil, true, ""},
+		{"null authentic", `{"authentic":null,"confidence":0.9}`, nil, true, "receipt_unverified"},
+		{"empty", ``, nil, true, "receipt_unverified"},
+		{"array", `["Milk"]`, nil, true, "receipt_unverified"},
+		{"prose", `Looks real to me.`, nil, true, "receipt_unverified"},
+		{"truncated", `{"authentic":true,"confidence":0.9,"matched_`, nil, true, "receipt_unverified"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			got, err := receiptVerdict(c.text)
 			if c.reject {
-				if err == nil || err.Error() != "receipt_forgery_detected" || got != nil {
-					t.Fatalf("got %v, %v; want nil, receipt_forgery_detected", got, err)
+				want := c.wantErr
+				if want == "" {
+					want = "receipt_forgery_detected"
+				}
+				if err == nil || err.Error() != want || got != nil {
+					t.Fatalf("got %v, %v; want nil, %s", got, err, want)
 				}
 				return
 			}
