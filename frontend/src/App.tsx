@@ -331,7 +331,7 @@ function AppInner() {
   const isPulling = useRef(false)
 
   // --- Toast state ---
-  const { toast, showToast: _showToast, clearToast } = useToast()
+  const { toast, showToast: _showToast, clearToast, clearToastIf } = useToast()
 
   // --- Photo state ---
   const [pendingImages, setPendingImages] = useState<string[]>([])
@@ -470,6 +470,7 @@ function AppInner() {
   const typePennyHomeRef = useRef<(msg: string, btns?: { label: string; onClick: () => void }[]) => void>(() => {})
   const handleSessionExpiredRef = useRef<() => void>(() => {})
   const showChimeInRef = useRef<(msg: string, duration?: number) => void>(() => {})
+  const hideUndoRef = useRef<(msg: string, undone: boolean) => void>(() => {})
   // Refs for swap state (useListState needs swap setters, useSwapState needs list setters)
   const setSwapsByItemIdRef = useRef<React.Dispatch<React.SetStateAction<Record<number, SwapOffer>>>>(() => {})
   const lastAddedRef = useRef<ListItem[]>([])
@@ -497,12 +498,16 @@ function AppInner() {
     reloadList, openDetail, openDetailFromReview, closeEditSheet,
     handleEditSave, handleEditDelete,
     handleToggle, handleUrgentToggle, handleClaim,
-    handleSwipeDelete, handleClearList, handleDeptClick,
+    handleSwipeDelete, commitPendingDelete, pendingUndoMessage,
+    handleClearList, handleDeptClick,
   } = useListState({
     currentUserId,
     showToast: (msg, type) => { if (type === 'error') haptic.error(); _showToast(msg, type) },
     showChimeIn: (...args) => showChimeInRef.current(...args),
     typePennyHome: (...args) => typePennyHomeRef.current(...args),
+    // G28: "Removed {item}." with Undo in Penny's bar for the undo window.
+    showUndo: (msg, onUndo) => _showToast(msg, 'success', { label: 'Undo', onClick: onUndo }),
+    hideUndo: (...args) => hideUndoRef.current(...args),
     setSwapsByItemId: (...args) => setSwapsByItemIdRef.current(...args),
     lastAdded: lastAddedRef.current,
     setLastAdded: (...args) => setLastAddedRef.current(...args),
@@ -589,7 +594,8 @@ function AppInner() {
     chatInputRef,
     homePennyText,
     homePennyTyping,
-    homePennyBtns,
+    homePennyBtns, setHomePennyBtns,
+    homePennySource,
     homePennyInterval,
     idleTimer,
     hasGreetedEmpty, hasGreetedWithItems,
@@ -636,6 +642,28 @@ function AppInner() {
 
   // Wire refs for chat state
   typePennyHomeRef.current = typePennyHome
+  // G28: the undo window ended. Take the offer out of Penny's bar if it is still there; after an
+  // Undo the words "Removed ..." are no longer true, so they go too.
+  hideUndoRef.current = (msg, undone) => {
+    clearToastIf(msg)
+    if (homePennySource.current !== msg) return
+    if (undone) typePennyHome('')
+    else setHomePennyBtns([])
+  }
+  // Anything else Penny says replaces the undo message, and ends the window at once. Only a new
+  // message counts: taking the buttons off the message already there (hideUndo) is not one.
+  const lastPennySourceRef = useRef('')
+  useEffect(() => {
+    const source = homePennySource.current
+    const changed = source !== lastPennySourceRef.current
+    lastPennySourceRef.current = source
+    const undoMsg = pendingUndoMessage()
+    if (changed && undoMsg && source !== undoMsg) commitPendingDelete(false)
+  }, [homePennyBtns]) // eslint-disable-line react-hooks/exhaustive-deps
+  // Leaving the home screen ends the window at once.
+  useEffect(() => {
+    if (screen !== 'home') commitPendingDelete(true)
+  }, [screen, commitPendingDelete])
   updateOnboardingFlagsRef.current = (flags) => {
     if (flags.ob_name) { onboardingNameAsked.current = true; localStorage.setItem('ob_name', '1') }
     if (flags.ob_share) { onboardingShareMentioned.current = true; localStorage.setItem('ob_share', '1') }
@@ -1457,7 +1485,7 @@ function AppInner() {
       }
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [screen, pennyStatus, toast?.message, pennyChimeIn, showDoneToast, items.length])
+  }, [screen, pennyStatus, toast, pennyChimeIn, showDoneToast, items.length])
 
   // Reset empty greeting when items are cleared so it greets again next time
   // Also mark that the user has added items at least once (for first-time user detection)

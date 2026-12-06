@@ -290,25 +290,30 @@ describe('useListState delete and clear', () => {
     expect(r.opts.showToast).toHaveBeenCalledTimes(2)
   })
 
-  it('handleSwipeDelete removes, rolls back on failure and throw, keeps removal on 401', async () => {
+  it('handleSwipeDelete removes; the deferred DELETE rolls back on failure and throw, keeps removal on 401', async () => {
+    // G28: the DELETE waits for the undo window; commitPendingDelete ends the window at once.
     const r = setup()
+    const swipe = async (id: number) => {
+      act(() => { r.result.current.handleSwipeDelete(id) })
+      await act(async () => { r.result.current.commitPendingDelete(); await Promise.resolve(); await Promise.resolve() })
+    }
     await load(r, [mk(1, 'Milk'), mk(2, 'Eggs')])
     action.mockResolvedValueOnce({ ok: true, status: 200 } as never)
-    await act(async () => { await r.result.current.handleSwipeDelete(1) })
+    await swipe(1)
     expect(r.result.current.items.map(i => i.id)).toEqual([2])
 
     action.mockResolvedValueOnce({ ok: false, status: 500 } as never)
-    await act(async () => { await r.result.current.handleSwipeDelete(2) })
+    await swipe(2)
     expect(r.result.current.items.map(i => i.id)).toEqual([2])
     expect(r.opts.showToast).toHaveBeenCalledTimes(1)
 
     action.mockRejectedValueOnce(new Error('x'))
-    await act(async () => { await r.result.current.handleSwipeDelete(2) })
+    await swipe(2)
     expect(r.result.current.items.map(i => i.id)).toEqual([2])
     expect(r.opts.showToast).toHaveBeenCalledTimes(2)
 
     action.mockResolvedValueOnce({ ok: false, status: 401 } as never)
-    await act(async () => { await r.result.current.handleSwipeDelete(2) })
+    await swipe(2)
     expect(r.result.current.items).toEqual([])
     expect(r.opts.showToast).toHaveBeenCalledTimes(2)
   })
