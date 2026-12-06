@@ -41,7 +41,7 @@ interface PendingSwipeDelete {
 }
 
 interface UseListStateOptions {
-  currentUserId: number | null
+  currentUserId: string | null
   // Callbacks
   showToast: (msg: string, type?: 'success' | 'error') => void
   showChimeIn: (msg: string, duration?: number) => void
@@ -389,7 +389,7 @@ export function useListState(options: UseListStateOptions) {
   const handleClaim = async (id: number) => {
     const oldItem = items.find(i => i.id === id)
     const wasClaimed = oldItem?.claimed_by_id === optRef.current.currentUserId
-    updateItem(id, { claimed_by_id: wasClaimed ? null : optRef.current.currentUserId, claimed_by_name: wasClaimed ? '' : 'Me' })
+    updateItem(id, { claimed_by_id: wasClaimed ? null : optRef.current.currentUserId, claimed_by_name: '' })
     try {
       const data = await fetchAPI(`/api/list/${id}/claim`, { method: 'PATCH' })
       if (data) {

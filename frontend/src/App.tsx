@@ -392,7 +392,7 @@ function AppInner() {
   // --- Admin state ---
   const [isAdmin, setIsAdmin] = useState(false)
   const [canSubmitFeedback, setCanSubmitFeedback] = useState(false)
-  const [currentUserId, setCurrentUserId] = useState<number | null>(null)
+  const [currentUserId, setCurrentUserId] = useState<string | null>(null)
 
   // --- NPS state ---
   const [showNPS, setShowNPS] = useState(false)
@@ -442,6 +442,7 @@ function AppInner() {
     editingListName, setEditingListName,
     listNameDraft, setListNameDraft,
     inviteLoading,
+    inviteLink,
     showInviteSheet, setShowInviteSheet,
     referralCode,
     referralFriends,
@@ -1581,8 +1582,8 @@ function AppInner() {
       localStorage.setItem('penny_invite_prompt', String(Date.now()))
       localStorage.setItem('penny_invite_prompt_count', String(promptCount + 1))
       const messages = [
-        "Want your family on this list too? It only takes a sec.",
-        "Families that share lists never wonder 'did you get milk?' again.",
+        "Want your household on this list too? It takes a few seconds.",
+        "Households that share a list never ask \"Did you get milk?\" again.",
         "Quick thought — want to invite someone to shop with you?",
         "Last thought on this — sharing your list takes about 10 seconds.",
       ]
@@ -2331,19 +2332,28 @@ function AppInner() {
             <p style={{ fontFamily: 'Avenir, Avenir Next, sans-serif', fontSize: '14px', color: 'var(--text-secondary)', margin: '0 0 8px' }}>
               Send the link, or have them scan this.
             </p>
-            <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', padding: '8px 0 16px' }}>
-              <QRCodeCanvas
-                value={referralLink(referralCode, 'qr')}
-                size={160}
-                level="M"
-                marginSize={2}
-                fgColor="#35644F"
-                bgColor="transparent"
-              />
-              <p style={{ fontFamily: 'Avenir, Avenir Next, sans-serif', fontSize: '11px', color: 'var(--text-secondary)', marginTop: '8px', textAlign: 'center' }}>
-                Scan with phone camera to join your list
+            {/* The QR carries the household join link minted when the sheet opened
+                (never a Share & Earn link); scanning it lands on the join prompt. */}
+            {inviteLink ? (
+              <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', padding: '8px 0 16px' }}>
+                <QRCodeCanvas
+                  value={inviteLink}
+                  size={160}
+                  level="M"
+                  marginSize={2}
+                  fgColor="#35644F"
+                  bgColor="transparent"
+                  data-testid="invite-qr"
+                />
+                <p style={{ fontFamily: 'Avenir, Avenir Next, sans-serif', fontSize: '11px', color: 'var(--text-secondary)', marginTop: '8px', textAlign: 'center' }}>
+                  Scan with phone camera to join your list
+                </p>
+              </div>
+            ) : inviteLoading ? (
+              <p style={{ fontFamily: 'Avenir, Avenir Next, sans-serif', fontSize: '14px', color: 'var(--text-secondary)', textAlign: 'center', padding: '8px 0 16px', margin: 0 }}>
+                Creating link…
               </p>
-            </div>
+            ) : null}
 
             {/* Share or copy the invite link */}
             <button
@@ -3213,7 +3223,9 @@ function AppInner() {
       {/* Item detail sheet */}
       {selectedItem && (
         <ItemEditSheet
-          item={selectedItem}
+          // The sheet shows the list's copy of the item, so a claim or urgent
+          // change the list rolls back after a failed request rolls back here too.
+          item={items.find(i => i.id === selectedItem.id) ?? selectedItem}
           editForm={editForm}
           setEditForm={setEditForm}
           displayBrand={displayBrand}
@@ -3226,7 +3238,6 @@ function AppInner() {
           onClose={() => closeEditSheet()}
           onUrgentToggle={handleUrgentToggle}
           onClaim={handleClaim}
-          setSelectedItem={setSelectedItem}
           openConfirmModal={openConfirmModal}
           listStyles={listStyles}
           ToggleSwitch={ToggleSwitch}

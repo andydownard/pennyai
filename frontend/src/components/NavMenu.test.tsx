@@ -4,7 +4,7 @@ import { NavMenu, AvatarMenuButton } from './NavMenu'
 
 function renderMenu(over: Partial<React.ComponentProps<typeof NavMenu>> = {}) {
   const props = {
-    open: true, active: 'home' as const, isAdmin: false, userId: 7,
+    open: true, active: 'home' as const, isAdmin: false, userId: 'u7',
     initials: 'TJ', displayName: 'Tamika Jones',
     onNavigate: vi.fn(), onLogout: vi.fn(), onClose: vi.fn(), ...over,
   }
@@ -14,7 +14,7 @@ function renderMenu(over: Partial<React.ComponentProps<typeof NavMenu>> = {}) {
 
 describe('AvatarMenuButton', () => {
   it('is an accessible menu button showing initials when the photo 404s', () => {
-    render(<AvatarMenuButton onClick={vi.fn()} expanded={false} userId={7} initials="TJ" />)
+    render(<AvatarMenuButton onClick={vi.fn()} expanded={false} userId="u7" initials="TJ" />)
     const btn = screen.getByRole('button', { name: 'Open menu' })
     expect(btn).toHaveAttribute('aria-haspopup', 'true')
     expect(btn).toHaveAttribute('aria-expanded', 'false')
@@ -26,9 +26,9 @@ describe('AvatarMenuButton', () => {
   })
 
   it('shows the photo once it loads', () => {
-    render(<AvatarMenuButton onClick={vi.fn()} expanded userId={7} initials="TJ" />)
+    render(<AvatarMenuButton onClick={vi.fn()} expanded userId="u7" initials="TJ" />)
     const img = screen.getByRole('button', { name: 'Open menu' }).querySelector('img')!
-    expect(img.getAttribute('src')).toMatch(/^\/api\/avatar\/7\?v=/)
+    expect(img.getAttribute('src')).toMatch(/^\/api\/avatar\/u7\?v=/)
     fireEvent.load(img)
     expect(img).toHaveStyle({ opacity: '1' })
   })
