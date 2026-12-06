@@ -13,6 +13,7 @@ import (
 	"net/mail"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // =============================================================================
@@ -140,7 +141,8 @@ func (s *Server) handleEmailWebhook(w http.ResponseWriter, r *http.Request) {
 	from := extractEmail(r.FormValue("from"))
 	text := strings.TrimSpace(r.FormValue("text"))
 
-	log.Printf("[email] incoming from %s: %q", from, text)
+	// Logs name lengths and user ids, never the sender or the text.
+	log.Printf("[email] incoming: %d characters", utf8.RuneCountInString(text))
 
 	if from == "" {
 		log.Printf("[email] no from address")
@@ -161,10 +163,19 @@ func (s *Server) handleEmailWebhook(w http.ResponseWriter, r *http.Request) {
 	userID, matches, err := s.inboundEmailUser(from)
 	if err != nil || matches != 1 {
 		if matches > 1 {
-			log.Printf("[email] sender %s matches several users, ignoring", from)
+			log.Printf("[email] sender matches several users, ignoring")
 		} else {
-			log.Printf("[email] unknown sender %s, ignoring", from)
+			log.Printf("[email] unknown sender, ignoring")
 		}
+		writeJSON(w, http.StatusOK, map[string]bool{"success": true})
+		return
+	}
+
+	// The parser takes at most maxParseTextChars characters (as POST
+	// /api/list/parse does). A longer email adds nothing, sends no reply, and
+	// is not claimed, so nothing downstream sees it.
+	if n := utf8.RuneCountInString(text); n > maxParseTextChars {
+		log.Printf("[email] text too long for user %s: %d characters, ignoring", userID, n)
 		writeJSON(w, http.StatusOK, map[string]bool{"success": true})
 		return
 	}
@@ -200,7 +211,7 @@ func (s *Server) handleEmailWebhook(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if text == "" && len(images) == 0 {
-		log.Printf("[email] empty email from %s, ignoring", from)
+		log.Printf("[email] empty email for user %s, ignoring", userID)
 		writeJSON(w, http.StatusOK, map[string]bool{"success": true})
 		return
 	}
@@ -231,7 +242,7 @@ func (s *Server) handleEmailWebhook(w http.ResponseWriter, r *http.Request) {
 	// Parse items with Claude — all images in one shot
 	parsed, err := s.cachedParseItems(s.config.AnthropicAPIKey, text, images)
 	if err != nil {
-		log.Printf("[email] error parsing items for %s: %v", from, err)
+		log.Printf("[email] error parsing items for user %s: %v", userID, err)
 		// Release the claim so a later redelivery can be processed.
 		if _, derr := s.db.Exec("DELETE FROM inbound_emails WHERE user_id = ? AND message_key = ?", userID, messageKey); derr != nil {
 			log.Printf("[email] error releasing claim for user %s: %v", userID, derr)
@@ -243,7 +254,7 @@ func (s *Server) handleEmailWebhook(w http.ResponseWriter, r *http.Request) {
 	// Add items to user's list
 	added, _ := addParsedItems(s.db, userID, parsed, "email")
 
-	log.Printf("[email] added %d items for user %s from %s", len(added), userID, from)
+	log.Printf("[email] added %d items for user %s", len(added), userID)
 	writeJSON(w, http.StatusOK, map[string]bool{"success": true})
 }
 
