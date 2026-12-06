@@ -22,7 +22,7 @@ interface ItemEditSheetProps {
   displayBrand: string
   setDisplayBrand: (b: string) => void
   editLoading: boolean
-  currentUserId: number | null
+  currentUserId: string | null
   itemHistory: ItemModification[]
   onSave: () => void
   onDelete: () => void
@@ -201,7 +201,7 @@ export function ItemEditSheet({
               onChange={() => {
                 const wasClaimed = item.claimed_by_id === currentUserId
                 onClaim(item.id)
-                setSelectedItem(prev => prev ? { ...prev, claimed_by_id: wasClaimed ? null : currentUserId, claimed_by_name: wasClaimed ? '' : 'Me' } : prev)
+                setSelectedItem(prev => prev ? { ...prev, claimed_by_id: wasClaimed ? null : currentUserId, claimed_by_name: '' } : prev)
               }}
             />
           )}
