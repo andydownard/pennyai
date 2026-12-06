@@ -8,7 +8,7 @@ New user must add first item within 90 seconds with zero clarifying questions.
 - **Brand defaults from global popularity** — Use aggregate app-wide preferences (not personal/household tracking) for new users. Label clearly: "I picked [brand] based on popular choices." As built (L27, 2026-12-04): a brand becomes the default only when at least two distinct users chose it and it holds at least 40% of all distinct-user picks for that category across every brand. One user picking a brand many times counts once. Ties go to the brand that sorts first.
 - **Brand defaults respect dietary attributes** — If user has ≥3 items of same dietary attribute (organic, nut-free, vegan), prioritize matching attributes over popularity.
 - **Brand correction is 1 tap** — ActionSheet with top 5 alternatives, each showing logo + name + dietary attributes. On selection: close sheet, update item, show confirmation toast ("✓ Changed to Organic Valley"), auto-dismiss 3s. No secondary confirmation modal.
-- **Household invite after 3rd item** — Soft language that names the household, never "family". (Shipped copy still says "family" in `useChatState.ts`, `App.tsx`, `OnboardingOverlay.tsx` and `ShareScreen.tsx`; see B-R1 in BACKLOG.md.) Dismissal persists in localStorage — do NOT re-trigger in same or future sessions.
+- **Household invite after 3rd item** — Soft language that names the household, never "family": Penny asks "Want your household on this list too?" (B-R1, W13, panel GO WITH CONDITIONS, 2026-12-05; every replaced line is in CONTENT_GUIDE.md). The onboarding "Shop together" step shows a house emoji. `copyVocabulary.test.ts` (vitest) fails on "family" in user-facing strings under `frontend/src`. Dismissal persists in localStorage — do NOT re-trigger in same or future sessions.
 - **Popular brand fallback** — If Claude cannot infer brand, use global popularity or generic option ("Best Value", "Kroger brand"). No personal tracking of similar households.
 
 ## UI/UX Rules
@@ -28,6 +28,8 @@ Autotune ON → slider hidden. Autotune OFF → slider appears with CSS transiti
 ### Edit Item (short form)
 
 Full-height sheet opened by tapping an item name. Top to bottom: brand (64px logo, name at 24px; tap to change it), Name, Size and Qty, then one quiet row each for Department, Priority (Normal or Urgent, applied at once, red when Urgent) and "I'll get it", then "More details" (Notes), History (only when there is history), Save, Delete item. Priority is a select, not a three-button bar: the backend has one urgent flag, so there is no Low. Design source: Edit item in the Claude Design prototype.
+
+The sheet shows the list's copy of the item (FE-19, W9, 2026-12-05), so when a claim or urgent change fails and the list rolls back, the sheet rolls back too. Deleting from the sheet has no undo (open item).
 
 ### Balance (Earnings screen)
 
@@ -55,6 +57,10 @@ The public view (`/shared/<code>`) is read-only for signed-out visitors: the ser
 
 After a join, Penny says "Welcome aboard, <name>! You're all sharing one list now." When the joiner has no name, she says "Welcome to the household! You're all sharing one list now." (`handlers_social.go`).
 
+### Invite sheet
+
+When the invite sheet opens it mints the household `/join/<code>` link (FE-6, W9, 2026-12-05), one request at a time; until it arrives the sheet says "Creating link…". The QR code and the share button use the same link, so scanning lands on the join prompt, never on a Share & Earn link. An unshared link is reused for up to 24 hours; once shared or copied it is dropped, and the next open mints a new one. A link belongs to the person who minted it: if someone else signs in on the same page, it is not shown again.
+
 ### Join prompt
 
 A `/join/<code>` link and a shared-list invite both open the same prompt; nothing joins until the person taps (FE-4, FE-25, L19, panel GO WITH CONDITIONS, 2026-12-02). `/join` lands on home with the prompt. Its title is "<name> wants to shop together!", or "Shop together!" when the invite names no one (a `/join` link never does).
@@ -70,6 +76,10 @@ A `/join/<code>` link and a shared-list invite both open the same prompt; nothin
 - **Check-off and urgent send the wanted state** (FE-8, L29): `{"checked": bool}` or `{"urgent": bool}`, never a bare flip, so a repeat or a housemate's tap cannot undo it. Offline check-offs queue the wanted state, last tap per item wins, and replay it when the connection returns.
 - **A failed load says so** (FE-3, L29). With nothing on screen, the list shows "I couldn't load your list." and a Try again button, not the empty state. A failed refresh keeps the last good list. A load that ended because the session expired is not reported as a failure.
 - **Done message** (FE-10, L30). When every item is checked, the button reads "Clear checked items" and clears checked items only.
+- **Penny's clear buttons clear what she counted** (B-R2, W7, 2026-12-05). "Clear N checked items", "Clear entire list (N items)" and "Yes, clear all N items" send the ids of the items on screen when Penny asked, so an item a housemate added meanwhile stays. The other clear buttons send no ids yet (BACKLOG.md).
+- **Clear and undo on the server** (LST-8, B-R2, W7). `POST /api/list/clear` takes an optional body `{"ids": [int]}` (at most 2,000; a malformed body is 400). With ids, only those household items are deleted, checked ones only unless `?all=true`; with no body it clears as before. 60 clears per user per hour (429). The delete and the stash share one transaction, so `users.last_cleared_items` holds exactly the rows the last non-empty clear deleted; a clear that deletes nothing keeps the old stash. Penny's undo takes the stash under a row lock (`FOR UPDATE`) and empties it, so two undos restore once; items that fail to re-insert go back into the stash.
+- **Swipe delete waits, with Undo** (G28, W12, panel GO WITH CONDITIONS, 2026-12-05). A swipe left past 80 px hides the row, and Penny says "Removed {item}." with an Undo button. The DELETE is sent only when the 10-second window ends, or at once on a second swipe, any other Penny message, leaving home, the page going hidden, `pagehide` or unmount; the page-leaving cases send a keepalive DELETE with the session cookie. Undo shows the row again and reloads the list; nothing is re-inserted, and `/api/list/restore` is never called. A 404 is silent; any other failure puts the row back, shows the existing error toast and reloads. A list reload during the window keeps the row hidden. Penny's action buttons (Undo, Review and the like) have a 44×44 px hit area. Analytics: `item_swipe_undo` and `item_swipe_delete_committed`, with no properties.
+- **Claimed badge** (G31, W14, panel GO WITH CONDITIONS, 2026-12-05). A claimed, unchecked item shows a badge: the claimer's first name (12 characters, then "…"), "You" for your own claim (matched by user id, never by name), or "Claimed" when there is no name. The badge is `aria-hidden`; the row's Edit label says it instead (CONTENT_GUIDE.md). A checked item shows no badge.
 
 ### Trip summary
 
@@ -79,6 +89,9 @@ The summary's title is "Nice work!" with a check mark; no trip is announced as t
 
 - Toasts show on every signed-in screen (FE-11, L30). Home, My Lists, Share, Admin and Receipts draw their own; the rest get it from the shared wrapper (`TOAST_OWN_SCREENS`, `App.tsx`).
 - Penny never repeats a raw server error or a status code (FE-16, L31, panel GO WITH CONDITIONS). A failed chat request says "I couldn't do that. Try again?" with a Try again button; the server's text goes to the console only. A few toasts still show the server's text (BACKLOG.md).
+- **Try again sends once** (W8, 2026-12-05). The 429, error and network replies share one retry: it puts the text and photos back and sends once. A second tap, or a tap while a send is still running, does nothing. The 8-second "taking longer" nudge's Try again does nothing while its command runs, and nothing after the answer arrives.
+- **Too long** (W8). A 400 whose error is exactly "That message is too long. Send it in smaller parts." is typed by Penny, with no button. The text is not put back in the box (open item).
+- **Swap accept** (G29, W10, 2026-12-05). One accept request per list item is in flight at a time; a second tap does nothing. A 409 toasts "Something went wrong. Try again."
 - When a settings save fails, the "Learn from my choices" and "Reorder list by how I shop" toggles roll back, and every failed save toasts "Something went wrong. Try again." (FE-13, L31). A 401 is left to the session-expired handler.
 
 ### Admin dashboard
@@ -88,7 +101,8 @@ Lazy tabs are tried once (Metrics once per period). A failed tab shows "Could no
 As built (L32, 2026-12-04):
 
 - The dashboard and analytics query through the PGDB wrapper (`adminDB()`), so they show real figures on PostgreSQL instead of silent zeros.
-- Weekly cohorts are labelled with the ISO year and ISO week in UTC (`2026-W01`), so the last days of December and the first days of January land in the right cohort. The Cohorts tab shows "Wk NaN/NaN" for that label until it reads the new form (BACKLOG.md).
+- Weekly cohorts are labelled with the ISO year and ISO week in UTC (`2026-W01`), so the last days of December and the first days of January land in the right cohort. The Cohorts tab shows the label as it comes ("2026-W49"; W6, 2026-12-05).
+- DAU, WAU and MAU count users with an activity day: a UTC day on which they signed in or used a session (`user_activity_days`; HYG-16, W6, 2026-12-05). A live session alone no longer counts. Expect a sharp drop against earlier rows, whose DAU counted every user with a live session.
 - Category alerts are inserted at most once per alert type, brand and category in any 7 days, so a lasting condition surfaces once a week, not on every run and deploy.
 - **A/B resolve** (`POST /api/admin/ab-tests/{name}/resolve`): 404 for an unknown test, 400 when the winner is not one of its variants, 409 `{"error":"already resolved","winner":...}` when it was resolved with another winner, and 200 again for the same winner. 60 calls per admin per 10 minutes (429). Once resolved, every user gets the winner as their variant, and the test records no more events.
 
