@@ -38,6 +38,7 @@ import { PennyBar } from './components/PennyBar'
 import { NPSSurveyModal } from './components/NPSSurveyModal'
 import { track, identify } from './analytics'
 import { TripPlannerSheet, type ShoppingTrip } from './components/TripPlannerSheet'
+import { DietarySheet } from './components/DietarySheet'
 import { ItemEditSheet } from './components/ItemEditSheet'
 import { SettingsScreen } from './components/SettingsScreen'
 import { PageIcon } from './components/PageIcon'
@@ -604,6 +605,8 @@ function AppInner() {
     onboardingNameAsked, onboardingShareMentioned,
     onboardingSwapsMentioned,
     onboardingLinkEmailMentioned,
+    onboardingDietAsked,
+    dietarySheetOpen, closeDietarySheet, handleDietarySaved, handleDietaryFailed,
     nameInputMode,
     typePennyHome,
     handleSendChat,
@@ -670,6 +673,7 @@ function AppInner() {
     if (flags.ob_share) { onboardingShareMentioned.current = true; localStorage.setItem('ob_share', '1') }
     if (flags.ob_swaps) { onboardingSwapsMentioned.current = true; localStorage.setItem('ob_swaps', '1') }
     if (flags.ob_link_email) { onboardingLinkEmailMentioned.current = true; localStorage.setItem('ob_link_email', '1') }
+    if (flags.ob_diet) { onboardingDietAsked.current = true; localStorage.setItem('ob_diet', '1') }
   }
 
   const [showWrapped, setShowWrapped] = useState(false)
@@ -2212,6 +2216,7 @@ function AppInner() {
           onAutotuneToggle={toggleAutotune}
           onStoreOrderToggle={toggleStoreOrder}
           track={track}
+          showToast={showToast}
         />
       </SettingsScreen>
       {renderNavMenu()}
@@ -3202,6 +3207,14 @@ function AppInner() {
           listStyles={listStyles}
         />
       )}
+
+      {/* Allergies and diets: "Yes" on Penny's allergy question (G30) */}
+      <DietarySheet
+        open={dietarySheetOpen}
+        onClose={closeDietarySheet}
+        onSaved={handleDietarySaved}
+        onFailed={handleDietaryFailed}
+      />
 
       {/* NPS Survey Modal — Penny asks */}
       {showNPS && (

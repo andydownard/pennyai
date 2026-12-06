@@ -118,7 +118,10 @@ export function useChatState(options: UseChatStateOptions) {
   const onboardingShareMentioned = useRef(localStorage.getItem('ob_share') === '1')
   const onboardingSwapsMentioned = useRef(localStorage.getItem('ob_swaps') === '1')
   const onboardingLinkEmailMentioned = useRef(localStorage.getItem('ob_link_email') === '1')
+  const onboardingDietAsked = useRef(localStorage.getItem('ob_diet') === '1')
   const nameInputMode = useRef(false)
+  // The "Allergies and diets" sheet, opened by "Yes" on the allergy question.
+  const [dietarySheetOpen, setDietarySheetOpen] = useState(false)
 
   const syncOnboardingFlags = () => {
     const flags: Record<string, string> = {}
@@ -126,6 +129,7 @@ export function useChatState(options: UseChatStateOptions) {
     if (onboardingShareMentioned.current) flags.ob_share = '1'
     if (onboardingSwapsMentioned.current) flags.ob_swaps = '1'
     if (onboardingLinkEmailMentioned.current) flags.ob_link_email = '1'
+    if (onboardingDietAsked.current) flags.ob_diet = '1'
     fetchAPI('/api/settings', {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
@@ -424,6 +428,18 @@ export function useChatState(options: UseChatStateOptions) {
           nameInputMode.current = true
         }, 2500)
       }
+      // After 2nd item on list: ask about allergies and diets (G30)
+      else if (!onboardingDietAsked.current && items.length + addedItems.length >= 2) {
+        onboardingDietAsked.current = true
+        localStorage.setItem('ob_diet', '1')
+        syncOnboardingFlags()
+        setTimeout(() => {
+          typePennyHome('Does anyone in your household have a food allergy or special diet?', [
+            { label: 'Yes', onClick: () => setDietarySheetOpen(true) },
+            { label: 'No', onClick: () => typePennyHome('Got it. You can add them later in Penny settings.') },
+          ])
+        }, 3000)
+      }
       // After 3rd item on list: mention sharing
       else if (!onboardingShareMentioned.current && items.length + addedItems.length >= 3) {
         onboardingShareMentioned.current = true
@@ -464,6 +480,15 @@ export function useChatState(options: UseChatStateOptions) {
     sendInFlightRef.current = false
     setChatLoading(false)
   }
+
+  // --- Allergies and diets sheet (opened from the allergy question) ---
+  const closeDietarySheet = () => setDietarySheetOpen(false)
+  const handleDietarySaved = () => {
+    setDietarySheetOpen(false)
+    typePennyHome("Got it. I'll remember that.")
+  }
+  // The sheet stays open with the choices kept.
+  const handleDietaryFailed = () => typePennyHome('Something went wrong. Try again.')
 
   // --- Main chat send handler ---
   const handleSendChat = async () => {
@@ -678,7 +703,9 @@ export function useChatState(options: UseChatStateOptions) {
     onboardingNameAsked, onboardingShareMentioned,
     onboardingSwapsMentioned,
     onboardingLinkEmailMentioned,
+    onboardingDietAsked,
     nameInputMode, syncOnboardingFlags,
+    dietarySheetOpen, closeDietarySheet, handleDietarySaved, handleDietaryFailed,
     // Functions
     typePennyHome,
     handleSendChat,

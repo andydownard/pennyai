@@ -117,8 +117,10 @@ describe('initial state', () => {
     localStorage.setItem('ob_share', '1')
     localStorage.setItem('ob_swaps', '1')
     localStorage.setItem('ob_link_email', '1')
+    localStorage.setItem('ob_diet', '1')
     const { result } = setup()
     expect(result.current.onboardingNameAsked.current).toBe(true)
+    expect(result.current.onboardingDietAsked.current).toBe(true)
     expect(result.current.onboardingShareMentioned.current).toBe(true)
     expect(result.current.onboardingSwapsMentioned.current).toBe(true)
     expect(result.current.onboardingLinkEmailMentioned.current).toBe(true)
@@ -896,6 +898,7 @@ describe('processParseResult: onboarding nudges', () => {
   })
 
   it('mentions sharing once the list reaches three items', () => {
+    localStorage.setItem('ob_diet', '1')
     const { result, opts } = setup({ items: [mkItem(10), mkItem(11)] })
     add(result)
     expect(localStorage.getItem('ob_share')).toBe('1')
@@ -906,6 +909,7 @@ describe('processParseResult: onboarding nudges', () => {
   })
 
   it('"Just me for now" answers in kind', () => {
+    localStorage.setItem('ob_diet', '1')
     const { result } = setup({ items: [mkItem(10), mkItem(11)] })
     add(result)
     act(() => { vi.advanceTimersByTime(3000) })
@@ -919,6 +923,7 @@ describe('processParseResult: onboarding nudges', () => {
     add(result)
     expect(localStorage.getItem('ob_share')).toBeNull()
     localStorage.setItem('ob_share', '1')
+    localStorage.setItem('ob_diet', '1')
     const again = setup({ items: [mkItem(10), mkItem(11)] })
     add(again.result)
     expect(fetchAPI).not.toHaveBeenCalled()
@@ -926,6 +931,7 @@ describe('processParseResult: onboarding nudges', () => {
 
   it('mentions deals at five items once sharing has been mentioned', () => {
     localStorage.setItem('ob_share', '1')
+    localStorage.setItem('ob_diet', '1')
     const { result } = setup({ items: [mkItem(10), mkItem(11), mkItem(12), mkItem(13)] })
     add(result)
     expect(localStorage.getItem('ob_swaps')).toBe('1')
@@ -967,6 +973,107 @@ describe('processParseResult: onboarding nudges', () => {
     const { result } = setup({ loginCount: 2, settingsEmail: 'a@b.co' })
     add(result)
     expect(localStorage.getItem('ob_link_email')).toBeNull()
+  })
+
+  // G30 (panel B item 2): the allergy question, after the name ask and
+  // before the share ask, once the list holds two items.
+  const DIET_ASK = 'Does anyone in your household have a food allergy or special diet?'
+
+  it('never asks about allergies at the first item', () => {
+    const { result } = setup({ items: [] })
+    add(result)
+    act(() => { vi.advanceTimersByTime(5000) })
+    expect(localStorage.getItem('ob_diet')).toBeNull()
+    expect(result.current.homePennyText).not.toBe(DIET_ASK)
+  })
+
+  it('asks about allergies once the list reaches two items, after 3 seconds, and syncs ob_diet', () => {
+    const { result } = setup({ items: [mkItem(10)] })
+    add(result)
+    expect(localStorage.getItem('ob_diet')).toBe('1')
+    expect(result.current.onboardingDietAsked.current).toBe(true)
+    expect(localStorage.getItem('ob_share')).toBeNull()
+    const [url, init] = vi.mocked(fetchAPI).mock.calls[0]
+    expect(url).toBe('/api/settings')
+    expect(JSON.parse(JSON.parse(init!.body as string).onboarding_flags)).toEqual({ ob_diet: '1' })
+    act(() => { vi.advanceTimersByTime(2999) })
+    expect(result.current.homePennyText).not.toBe(DIET_ASK)
+    act(() => { vi.advanceTimersByTime(1) })
+    typeOut(DIET_ASK)
+    expect(result.current.homePennyText).toBe(DIET_ASK)
+    expect(result.current.homePennyBtns.map(b => b.label)).toEqual(['Yes', 'No'])
+  })
+
+  it('asks the name first, then allergies, then sharing', () => {
+    const { result, rerender, opts } = setup({ loginCount: 1, settingsFirstName: '', items: [] })
+    add(result)
+    expect(localStorage.getItem('ob_name')).toBe('1')
+    expect(localStorage.getItem('ob_diet')).toBeNull()
+    opts.items = [mkItem(1)]
+    rerender()
+    add(result, [mkItem(2)])
+    expect(localStorage.getItem('ob_diet')).toBe('1')
+    expect(localStorage.getItem('ob_share')).toBeNull()
+    opts.items = [mkItem(1), mkItem(2)]
+    rerender()
+    add(result, [mkItem(3)])
+    expect(localStorage.getItem('ob_share')).toBe('1')
+  })
+
+  it('"Yes" opens the sheet; "No" answers and the question never returns', () => {
+    const { result } = setup({ items: [mkItem(10)] })
+    add(result)
+    act(() => { vi.advanceTimersByTime(3000) })
+    expect(result.current.dietarySheetOpen).toBe(false)
+    run(() => result.current.homePennyBtns[0].onClick())
+    expect(result.current.dietarySheetOpen).toBe(true)
+    run(() => result.current.closeDietarySheet())
+    expect(result.current.dietarySheetOpen).toBe(false)
+    run(() => result.current.homePennyBtns[1].onClick())
+    typeOut('Got it. You can add them later in Penny settings.')
+    expect(result.current.homePennyText).toBe('Got it. You can add them later in Penny settings.')
+
+    // Asked once per user: a later add, or a fresh mount (reload), does not ask again.
+    vi.mocked(fetchAPI).mockClear()
+    const again = setup({ items: [mkItem(10)] })
+    add(again.result)
+    act(() => { vi.advanceTimersByTime(5000) })
+    expect(again.result.current.homePennyText).not.toBe(DIET_ASK)
+    expect(localStorage.getItem('ob_share')).toBeNull()
+  })
+
+  it('after Save, Penny says she will remember and the sheet closes', () => {
+    const { result } = setup({ items: [mkItem(10)] })
+    add(result)
+    act(() => { vi.advanceTimersByTime(3000) })
+    run(() => result.current.homePennyBtns[0].onClick())
+    run(() => result.current.handleDietarySaved())
+    expect(result.current.dietarySheetOpen).toBe(false)
+    typeOut("Got it. I'll remember that.")
+    expect(result.current.homePennyText).toBe("Got it. I'll remember that.")
+  })
+
+  it('after a failed Save, Penny says so and the sheet stays open', () => {
+    const { result } = setup({ items: [mkItem(10)] })
+    add(result)
+    act(() => { vi.advanceTimersByTime(3000) })
+    run(() => result.current.homePennyBtns[0].onClick())
+    run(() => result.current.handleDietaryFailed())
+    expect(result.current.dietarySheetOpen).toBe(true)
+    typeOut('Something went wrong. Try again.')
+    expect(result.current.homePennyText).toBe('Something went wrong. Try again.')
+  })
+
+  it('typing on replaces the question; it is not asked again', () => {
+    const { result } = setup({ items: [mkItem(10)] })
+    add(result)
+    act(() => { vi.advanceTimersByTime(3000) })
+    typeOut(DIET_ASK)
+    run(() => result.current.typePennyHome('Added 1 item'))
+    typeOut('Added 1 item')
+    expect(result.current.homePennyBtns).toEqual([])
+    expect(result.current.homePennyText).toBe('Added 1 item')
+    expect(localStorage.getItem('ob_diet')).toBe('1')
   })
 
   it('shows no nudges when nothing was added', () => {

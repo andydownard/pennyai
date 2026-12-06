@@ -3,7 +3,40 @@ package main
 import (
 	"encoding/json"
 	"net/http"
+	"strings"
+	"time"
 )
+
+// Limits on PATCH /api/preferences (G30, panel B S1 and S2).
+const (
+	dietaryMaxEntries     = 20
+	dietaryMaxEntryRunes  = 40
+	dietaryPatchesPerHour = 30
+)
+
+// cleanDietaryEntries trims, lowercases, drops blanks and removes duplicates,
+// keeping the order of first use. ok is false when the cleaned list has more
+// than dietaryMaxEntries entries or any entry is longer than
+// dietaryMaxEntryRunes characters.
+func cleanDietaryEntries(in []string) (out []string, ok bool) {
+	out = []string{}
+	seen := map[string]bool{}
+	for _, v := range in {
+		v = strings.ToLower(strings.TrimSpace(v))
+		if v == "" || seen[v] {
+			continue
+		}
+		if len([]rune(v)) > dietaryMaxEntryRunes {
+			return nil, false
+		}
+		seen[v] = true
+		out = append(out, v)
+	}
+	if len(out) > dietaryMaxEntries {
+		return nil, false
+	}
+	return out, true
+}
 
 // handleDietaryPreferences handles GET and PATCH for /api/preferences.
 // GET: returns user's dietary profile (allergens, diets, avoid_brands).
@@ -51,6 +84,10 @@ func (s *Server) handleDietaryPreferences(w http.ResponseWriter, r *http.Request
 		})
 
 	case http.MethodPatch:
+		if checkRateLimitBucket(&s.parseLimiter, "preferences:"+session.UserID, time.Hour, dietaryPatchesPerHour) {
+			writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "Too many requests. Give Penny a moment."})
+			return
+		}
 		var body struct {
 			Allergens   *[]string `json:"allergens"`
 			Diets       *[]string `json:"diets"`
@@ -58,6 +95,17 @@ func (s *Server) handleDietaryPreferences(w http.ResponseWriter, r *http.Request
 		}
 		if !decodeJSON(w, r, &body) {
 			return
+		}
+		for _, field := range []*[]string{body.Allergens, body.Diets, body.AvoidBrands} {
+			if field == nil {
+				continue
+			}
+			cleaned, ok := cleanDietaryEntries(*field)
+			if !ok {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Too many entries."})
+				return
+			}
+			*field = cleaned
 		}
 
 		// Read existing profile (if any) for partial update
@@ -97,6 +145,14 @@ func (s *Server) handleDietaryPreferences(w http.ResponseWriter, r *http.Request
 			dbError(w, err, "Failed to update dietary profile")
 			return
 		}
+
+		// Penny's learned block carries the household's allergens, so a
+		// change here makes every member's cached context stale.
+		s.db.Exec(`DELETE FROM penny_context_cache WHERE user_id = ?
+			OR user_id IN (SELECT hm.user_id FROM household_members hm
+				JOIN users u ON u.household_id = hm.household_id
+				WHERE u.id = ? AND COALESCE(u.household_id, 0) <> 0)`,
+			session.UserID, session.UserID)
 
 		s.recordSignal(session.UserID, "dietary_profile_updated", "preferences", "", map[string]interface{}{
 			"allergens":    existAllergens,
