@@ -169,9 +169,25 @@ test.describe('chimes over the done message\'s buttons', () => {
   async function doneThenHousemateAdds(page: Page, item: { name: string; department?: string | (() => Promise<string>) }) {
     await checkOffMilkInTheUI(page)
     const department = typeof item.department === 'function' ? await item.department() : item.department
+    // The page's own reload (from the server's list-update) that brings the item.
+    const seen = page.waitForResponse(async r => {
+      if (new URL(r.url()).pathname !== '/api/list' || r.request().method() !== 'GET') return false
+      const rows = (await r.json().catch(() => [])) as Array<{ name: string }>
+      return rows.some(i => i.name === item.name)
+    }, { timeout: 15_000 })
     await addItemViaAPI(page, { name: item.name, department })
-    await expect(page.getByText(item.name, { exact: true })).toBeVisible({ timeout: 15_000 })
+    await seen
+    if (department) await openDepartment(page, department)
     await expect(penny(page).getByRole('button', { name: ANY_CLEAR_BUTTON })).toBeVisible()
+  }
+
+  /** Open a department if it is folded (a done one folds 600 ms after its last check). */
+  async function openDepartment(page: Page, department: string) {
+    const header = page.getByRole('button', { name: new RegExp(`^${department.replace(/[.*+?^${}()|[\]\\&]/g, '\\$&')}, \\d+ of \\d+ items checked$`) })
+    await expect(header).toBeVisible({ timeout: 15_000 })
+    await page.waitForTimeout(700) // let a pending fold land first
+    if (await header.getAttribute('aria-expanded') !== 'true') await header.click()
+    await expect(header).toHaveAttribute('aria-expanded', 'true')
   }
 
   test('"Marked Milk as urgent!" shows', async ({ page }) => {
@@ -212,7 +228,7 @@ test.describe('chimes over the done message\'s buttons', () => {
       route.fulfill({ status: 200, json: { quote: 'Chime test quote' } }))
     await doneThenHousemateAdds(page, { name: 'Bread', department: 'Bakery' })
     await addItemViaAPI(page, { name: 'Rolls', department: 'Bakery' })
-    await expect(page.getByText('Rolls', { exact: true })).toBeVisible({ timeout: 15_000 })
+    await expect(page.getByRole('button', { name: 'Check off Rolls', exact: true })).toBeVisible({ timeout: 15_000 })
     await expect(penny(page).getByRole('button', { name: ANY_CLEAR_BUTTON })).toBeVisible()
     await page.getByRole('button', { name: 'Check off Bread', exact: true }).click()
     await expect(penny(page).getByText('Chime test quote', { exact: true }).first()).toBeVisible({ timeout: 5000 })
