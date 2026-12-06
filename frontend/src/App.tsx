@@ -23,7 +23,8 @@ import { useKeyboardOpen } from './hooks/useKeyboardOpen'
 import { useAuthState, type MeResponse } from './hooks/useAuthState'
 import { useSettingsState } from './hooks/useSettingsState'
 import { useSwapState, type SkippedItem } from './hooks/useSwapState'
-import { useListState } from './hooks/useListState'
+import { useListState, checkedIds } from './hooks/useListState'
+import { pennyAwaitsAnswer, type PennyButton } from './pennyBar'
 import { useChatState } from './hooks/useChatState'
 import { useListStream } from './hooks/useListStream'
 
@@ -643,6 +644,11 @@ function AppInner() {
 
   // Wire refs for chat state
   typePennyHomeRef.current = typePennyHome
+  // The buttons in Penny's bar now, and the ones the last toast put there, for showChimeIn: a
+  // chime that arrives later (the quote fetch) must see the bar as it is then.
+  const homePennyBtnsRef = useRef(homePennyBtns)
+  homePennyBtnsRef.current = homePennyBtns
+  const toastPennyBtnsRef = useRef<PennyButton[] | null>(null)
   // G28: the undo window ended. Take the offer out of Penny's bar if it is still there; after an
   // Undo the words "Removed ..." are no longer true, so they go too.
   hideUndoRef.current = (msg, undone) => {
@@ -1087,7 +1093,9 @@ function AppInner() {
   // updateItem, reloadList — extracted to useListState hook
 
   // Show a Penny chime-in message with auto-clear
+  // Dropped while Penny's bar shows a question with buttons: the chime would wipe them unanswered.
   const showChimeIn = (msg: string, duration = 4000) => {
+    if (pennyAwaitsAnswer(homePennyBtnsRef.current, toastPennyBtnsRef.current)) return
     if (chimeInTimer.current) clearTimeout(chimeInTimer.current)
     setPennyChimeIn(msg)
     chimeInTimer.current = setTimeout(() => setPennyChimeIn(null), duration)
@@ -1441,12 +1449,14 @@ function AppInner() {
     if (allDone && !pennyStatus) {
       // Clear any chime-in so the done message takes priority
       if (pennyChimeIn) { setPennyChimeIn(null); if (chimeInTimer.current) { clearTimeout(chimeInTimer.current); chimeInTimer.current = null } }
+      const shownChecked = checkedIds(items)
       const doneBtns = [
         { label: 'Save List', onClick: () => { setShowDoneToast(false); setShowFireworks(false); setSaveNameInput(''); pushModalState(); setShowSaveSheet(true) } },
         // Checked items only. These buttons stay in Penny's bar after a housemate adds an item,
         // and "clear all" would delete that item too. In the done state every item is checked, so
-        // clearing the checked ones is the same list.
-        { label: 'Clear checked items', onClick: () => { setShowDoneToast(false); setShowFireworks(false); handleClearList() } },
+        // clearing the checked ones is the same list. Only the items checked when Penny said so are
+        // sent: one a housemate checks off later is not deleted unseen.
+        { label: 'Clear checked items', onClick: () => { setShowDoneToast(false); setShowFireworks(false); handleClearList(false, shownChecked) } },
       ]
       fetch(`/api/penny/quote?context=done${settingsFirstName ? '&name=' + encodeURIComponent(settingsFirstName) : ''}`)
         .then(r => r.ok ? r.json() : null)
@@ -1458,10 +1468,11 @@ function AppInner() {
       const btns: { label: string; onClick: () => void }[] = []
       if (toast.action) btns.push({ label: toast.action.label, onClick: () => { toast.action!.onClick(); clearToast() } })
       else if ((lastAdded.length > 0 || lastSkipped.length > 0) && toast.type !== 'error' && !hasReviewedRef.current) btns.push({ label: 'Review', onClick: () => { hasReviewedRef.current = true; pushModalState(); setShowReviewSheet(true); clearToast() } })
+      toastPennyBtnsRef.current = btns
       typePennyHome(toast.message, btns)
     } else if (pennyChimeIn) {
-      // Don't let chime-ins interrupt an actively typing message
-      if (!homePennyInterval.current) typePennyHome(pennyChimeIn)
+      // Don't let chime-ins interrupt an actively typing message, or a question's buttons
+      if (!homePennyInterval.current && !pennyAwaitsAnswer(homePennyBtns, toastPennyBtnsRef.current)) typePennyHome(pennyChimeIn)
     } else if (items.length === 0 && !hasGreetedEmpty.current) {
       hasGreetedEmpty.current = true
       if (loginCount <= 1 && !settingsFirstName) {
@@ -1925,6 +1936,8 @@ function AppInner() {
 
   const handleSaveList = async () => {
     if (!saveNameInput.trim()) return
+    // The checked items as the shopper sees them at the tap: only these are cleared after the save.
+    const shownChecked = checkedIds(items)
     try {
       const payload: { name: string; store_name?: string } = { name: saveNameInput.trim() }
       if (saveStoreInput.trim()) payload.store_name = saveStoreInput.trim()
@@ -1936,7 +1949,7 @@ function AppInner() {
       if (data) {
         setShowSaveSheet(false); setSaveNameInput(''); setSaveStoreInput('')
         loadStoreLists().catch(() => {})
-        handleClearList(); typePennyHome('List saved! You can load it anytime.')
+        handleClearList(false, shownChecked); typePennyHome('List saved! You can load it anytime.')
       }
       else showToast('Couldn\'t save your list — please try again', 'error')
     } catch { showToast('Couldn\'t save your list — please try again', 'error') }
