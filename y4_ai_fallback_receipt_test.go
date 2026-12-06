@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 // Owner decision 5 (2026-12-05): an Anthropic billing failure, a revoked or
@@ -342,7 +343,8 @@ func TestReceiptScan_UnverifiedDoesNotUseDailySlot(t *testing.T) {
 	cookies := receiptUser(t, server, "user-y4-unverified")
 	server.receiptEnhancer = func(string, int, []string, []string) {}
 
-	verdictErr := errReceiptUnverified
+	// A provider-side failure, as parseReceiptWithClaude wraps it.
+	var verdictErr error = fmt.Errorf("%w: %w", errReceiptUnverified, &providerError{Status: 529, Err: errors.New("overloaded")})
 	server.parseReceipt = func(string, []string, []ListItem) ([]string, error) {
 		if verdictErr != nil {
 			return nil, verdictErr
@@ -390,7 +392,7 @@ func TestReceiptScan_UnverifiedBurstIsBounded(t *testing.T) {
 	calls := 0
 	server.parseReceipt = func(string, []string, []ListItem) ([]string, error) {
 		calls++
-		return nil, errReceiptUnverified
+		return nil, fmt.Errorf("%w: %w", errReceiptUnverified, &providerError{Status: 503, Err: errors.New("down")})
 	}
 	limited := 0
 	for i := 0; i < receiptAttemptsPerDay+5; i++ {
@@ -436,4 +438,102 @@ func TestReceiptSlot_ConcurrentReserveAndRelease(t *testing.T) {
 	if _, blocked := reserveReceiptSlot(user); !blocked {
 		t.Fatal("a double release freed two slots")
 	}
+}
+
+// Only a provider-side or account-side failure gives the slot back. The
+// uploaded image can cause a refusal, a content 400 or an unusable reply, so
+// each of those still uses a slot. These run through the real verdict call.
+func TestReceiptScan_ImageCausedUnverifiedStillUsesSlot(t *testing.T) {
+	cases := map[string]struct {
+		status int
+		body   string
+	}{
+		"refusal":     {200, `{"stop_reason":"refusal","content":[]}`},
+		"content 400": {400, anthropicContentBody},
+		"unparseable": {200, `{"stop_reason":"end_turn","content":[{"type":"text","text":"Looks real to me."}]}`},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			server := newTestServer(t)
+			cookies := receiptUser(t, server, "user-y4-img-"+strings.ReplaceAll(name, " ", "-"))
+			a, aCalls := statusServer(t, c.status, c.body)
+			useAnthropic(t, a.URL)
+			for i := 0; i < 3; i++ {
+				if code := scanReceipt(t, server, cookies, fmt.Sprintf("QUJDimg%d", i)); code != http.StatusInternalServerError {
+					t.Fatalf("scan %d: status %d, want 500", i, code)
+				}
+			}
+			if code := scanReceipt(t, server, cookies, "QUJDimg-fourth"); code != http.StatusTooManyRequests {
+				t.Errorf("fourth scan: status %d, want 429 (slots used)", code)
+			}
+			if *aCalls != 3 {
+				t.Errorf("verdict calls = %d, want 3", *aCalls)
+			}
+		})
+	}
+}
+
+// Provider-side failures through the real verdict call do give the slot back:
+// a transport error, an overload, and a billing failure.
+func TestReceiptScan_ProviderSideUnverifiedReleasesSlot(t *testing.T) {
+	cases := map[string]string{
+		"transport": "",
+		"529":       "529",
+		"billing":   "402",
+	}
+	for name, kind := range cases {
+		t.Run(name, func(t *testing.T) {
+			server := newTestServer(t)
+			cookies := receiptUser(t, server, "user-y4-prov-"+name)
+			switch kind {
+			case "":
+				useAnthropic(t, closedServerURL(t))
+			case "529":
+				a, _ := statusServer(t, 529, `{"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}`)
+				useAnthropic(t, a.URL)
+			case "402":
+				a, _ := statusServer(t, 402, anthropicBillingBody)
+				useAnthropic(t, a.URL)
+			}
+			for i := 0; i < 4; i++ {
+				if code := scanReceipt(t, server, cookies, fmt.Sprintf("QUJDprov%d", i)); code != http.StatusInternalServerError {
+					t.Fatalf("scan %d: status %d, want 500 (slot given back)", i, code)
+				}
+			}
+		})
+	}
+}
+
+// Verdict calls are capped at receiptAttemptsPerWeek a week as well as
+// receiptAttemptsPerDay a day.
+func TestReceiptSlot_WeeklyAttemptCap(t *testing.T) {
+	if receiptAttemptsPerWeek != 20 {
+		t.Fatalf("receiptAttemptsPerWeek = %d, want 20", receiptAttemptsPerWeek)
+	}
+	user := "user-y4-weekly-attempts"
+	key := "receipt_" + user
+	old := time.Now().Add(-48 * time.Hour)
+	times := make([]time.Time, 0, receiptAttemptsPerWeek)
+	for i := 0; i < receiptAttemptsPerWeek-1; i++ {
+		times = append(times, old.Add(time.Duration(i)*time.Second))
+	}
+	rateLimitMu.Lock()
+	receiptAttemptWeekLimiter.Store(key, times)
+	rateLimitMu.Unlock()
+
+	slot, blocked := reserveReceiptSlot(user)
+	if blocked {
+		t.Fatal("the 20th attempt of the week was blocked")
+	}
+	releaseReceiptSlot(user, slot) // the attempt stays counted
+	if _, blocked := reserveReceiptSlot(user); !blocked {
+		t.Fatal("the 21st attempt of the week was allowed")
+	}
+}
+
+// checkReceiptRateLimit takes a receipt slot for userID and reports whether
+// the scan is blocked. Tests only; the handler uses reserveReceiptSlot.
+func checkReceiptRateLimit(userID string) bool {
+	_, blocked := reserveReceiptSlot(userID)
+	return blocked
 }

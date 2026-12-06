@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"strconv"
 	"strings"
@@ -15,19 +16,22 @@ import (
 // Receipt rate limiters, per user. A slot is a scan that used the verdict:
 // receiptSlotsPerDay a day and receiptSlotsPerWeek a week. A scan whose
 // verdict failed on the provider's side (receipt_unverified) gives its slot
-// back, so receiptAttemptLimiter bounds the AI calls themselves: at most
-// receiptAttemptsPerDay verdict calls a day, whatever their outcome, so a
-// burst of scans that each fail verification still stops.
+// back, so the attempt limiters bound the AI calls themselves: at most
+// receiptAttemptsPerDay verdict calls a day and receiptAttemptsPerWeek a week,
+// whatever their outcome, so a burst of scans that each fail verification
+// still stops.
 var (
-	receiptDayLimiter     sync.Map
-	receiptWeekLimiter    sync.Map
-	receiptAttemptLimiter sync.Map
+	receiptDayLimiter         sync.Map
+	receiptWeekLimiter        sync.Map
+	receiptAttemptLimiter     sync.Map
+	receiptAttemptWeekLimiter sync.Map
 )
 
 const (
-	receiptSlotsPerDay    = 3
-	receiptSlotsPerWeek   = 10
-	receiptAttemptsPerDay = 10
+	receiptSlotsPerDay     = 3
+	receiptSlotsPerWeek    = 10
+	receiptAttemptsPerDay  = 10
+	receiptAttemptsPerWeek = 20
 )
 
 // =============================================================================
@@ -625,13 +629,6 @@ func (s *Server) handleReceiptRouting(w http.ResponseWriter, r *http.Request) {
 	writeNotFound(w, "Not found")
 }
 
-// checkReceiptRateLimit takes a receipt slot for userID and reports whether
-// the scan is blocked (see reserveReceiptSlot).
-func checkReceiptRateLimit(userID string) bool {
-	_, blocked := reserveReceiptSlot(userID)
-	return blocked
-}
-
 // receiptSlot is one reserved scan; releaseReceiptSlot gives it back once.
 type receiptSlot struct {
 	at       time.Time
@@ -654,7 +651,7 @@ func recentTimes(store *sync.Map, key string, window time.Duration, now time.Tim
 	return recent
 }
 
-// reserveReceiptSlot checks the attempt, day and week limits together and,
+// reserveReceiptSlot checks the attempt and slot limits together and,
 // only when all three allow the scan, records it in each, under one lock, so
 // concurrent scans cannot pass a limit between check and record. It returns
 // the reservation, or blocked = true.
@@ -664,15 +661,37 @@ func reserveReceiptSlot(userID string) (*receiptSlot, bool) {
 	defer rateLimitMu.Unlock()
 	now := time.Now()
 	attempts := recentTimes(&receiptAttemptLimiter, key, 24*time.Hour, now)
+	weekAttempts := recentTimes(&receiptAttemptWeekLimiter, key, 7*24*time.Hour, now)
 	day := recentTimes(&receiptDayLimiter, key, 24*time.Hour, now)
 	week := recentTimes(&receiptWeekLimiter, key, 7*24*time.Hour, now)
-	if len(attempts) >= receiptAttemptsPerDay || len(day) >= receiptSlotsPerDay || len(week) >= receiptSlotsPerWeek {
+	if len(attempts) >= receiptAttemptsPerDay || len(weekAttempts) >= receiptAttemptsPerWeek ||
+		len(day) >= receiptSlotsPerDay || len(week) >= receiptSlotsPerWeek {
 		return nil, true
 	}
 	receiptAttemptLimiter.Store(key, append(attempts, now))
+	receiptAttemptWeekLimiter.Store(key, append(weekAttempts, now))
 	receiptDayLimiter.Store(key, append(day, now))
 	receiptWeekLimiter.Store(key, append(week, now))
 	return &receiptSlot{at: now}, false
+}
+
+// receiptFailureIsProviderSide reports whether a receipt_unverified error was
+// the provider's or its account's fault, not the image's: a transport error or
+// timeout, or a providerError that is not a refusal and is billing, auth,
+// model or transient. A refusal, a request-class 4xx, an unusable reply, or a
+// bare receipt_unverified is something the uploaded image can cause, so it
+// keeps its slot.
+func receiptFailureIsProviderSide(err error) bool {
+	var pe *providerError
+	if errors.As(err, &pe) {
+		switch aiFailureClass(err) {
+		case aiClassBilling, aiClassAuth, aiClassModel, "transient":
+			return true
+		}
+		return false
+	}
+	var ne net.Error
+	return errors.As(err, &ne)
 }
 
 // releaseReceiptSlot gives back a day and week slot taken by
