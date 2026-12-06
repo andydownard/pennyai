@@ -27,6 +27,8 @@ import (
 // quote, the async enhanced receipt pass). Tests that stub
 // http.DefaultClient.Transport or http.DefaultTransport keep working: the stub
 // replaces the guard for the length of that test and restores it after.
+//
+// Every new HTTP client must go through http.DefaultTransport (leave Transport nil); egress_transport_scan_test.go fails the suite otherwise.
 
 type egressGuard struct {
 	next http.RoundTripper
