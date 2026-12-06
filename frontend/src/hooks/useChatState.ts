@@ -427,7 +427,7 @@ export function useChatState(options: UseChatStateOptions) {
         localStorage.setItem('ob_share', '1')
         syncOnboardingFlags()
         setTimeout(() => {
-          typePennyHome("Want your family on this list too?", [
+          typePennyHome("Want your household on this list too?", [
             { label: 'Yes, invite them', onClick: () => optRef.current.handleOpenInviteSheet() },
             { label: 'Just me for now', onClick: () => typePennyHome("Got it — solo mission!") },
           ])
