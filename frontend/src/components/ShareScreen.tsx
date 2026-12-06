@@ -131,7 +131,7 @@ export function ShareScreen({
   const handleEmailInvite = useCallback(() => {
     const subject = encodeURIComponent('Try Penny — the household shopping list')
     const body = encodeURIComponent(
-      `Hey!\n\nI've been using Penny to manage my grocery list. She organizes everything, suggests brands, and keeps the whole family in sync.\n\nTry it: ${referralLink(referralCode)}\n\nEmail or type your list — Penny handles the rest.`
+      `Hey!\n\nI've been using Penny to manage my grocery list. She organizes everything, suggests brands, and keeps the whole household on the same list.\n\nTry it: ${referralLink(referralCode)}\n\nEmail or type your list — Penny handles the rest.`
     )
     window.open(`mailto:?subject=${subject}&body=${body}`, '_self')
   }, [referralCode])
@@ -249,7 +249,7 @@ export function ShareScreen({
                 opacity: inviteLoading ? 0.5 : 1,
               }}
             >
-              {inviteLoading ? 'Creating link…' : 'Invite your family to this list'}
+              {inviteLoading ? 'Creating link…' : 'Invite someone to this list'}
             </button>
             <p style={{ fontFamily: FONT, fontSize: FONT_XS, color: 'var(--text-secondary)', marginTop: '8px', lineHeight: 1.5 }}>
               Everyone on your list shops together in real time

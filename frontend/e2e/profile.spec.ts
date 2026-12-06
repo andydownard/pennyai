@@ -116,7 +116,25 @@ test.describe('Share & Earn screen', () => {
   test('shows household section with invite button', async ({ page }) => {
     await page.goto('/share')
     await expect(page.getByText('Shared List')).toBeVisible({ timeout: 10_000 })
-    await expect(page.getByRole('button', { name: 'Invite your family to this list' })).toBeVisible()
+    await expect(page.getByRole('button', { name: 'Invite someone to this list' })).toBeVisible()
+  })
+
+  test('invite button fits in two lines at 375px with a 20px root font', async ({ page }) => {
+    await page.setViewportSize({ width: 375, height: 800 })
+    await page.goto('/share')
+    await expect(page.getByText('Shared List')).toBeVisible({ timeout: 10_000 })
+    await page.evaluate(() => { document.documentElement.style.fontSize = '20px' })
+    const btn = page.getByRole('button', { name: 'Invite someone to this list' })
+    await expect(btn).toBeVisible()
+    const lines = await btn.evaluate((el) => {
+      const cs = getComputedStyle(el)
+      const inner = el.clientHeight - parseFloat(cs.paddingTop) - parseFloat(cs.paddingBottom)
+      const lh = cs.lineHeight === 'normal' ? parseFloat(cs.fontSize) * 1.2 : parseFloat(cs.lineHeight)
+      return Math.round(inner / lh)
+    })
+    expect(lines).toBeLessThanOrEqual(2)
+    const box = await btn.boundingBox()
+    expect(box!.x + box!.width).toBeLessThanOrEqual(375)
   })
 
   test('shows referral section', async ({ page }) => {
