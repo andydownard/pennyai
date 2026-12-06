@@ -47,8 +47,24 @@ export function useSettingsState(options: UseSettingsStateOptions) {
   const [listName, setListName] = useState('')
   const [editingListName, setEditingListName] = useState(false)
   const [listNameDraft, setListNameDraft] = useState('')
-  const [inviteLoading, setInviteLoading] = useState(false)
+  // inviteLoading (returned below) is true while a link is minted or shared.
+  const [inviteMinting, setInviteMinting] = useState(false)
+  const [inviteSharing, setInviteSharing] = useState(false)
+  const sharingRef = useRef(false)
   const [showInviteSheet, setShowInviteSheet] = useState(false)
+  // The household join link the invite sheet shows as a QR code and the button
+  // shares. Minting one is a server mutation (an invites row, counted against
+  // the daily invite limit), so it is minted once when the sheet opens and kept
+  // until it has been handed out. mintRef holds the request in flight, so a
+  // second open or a tap on the button while it runs sends nothing new.
+  // A link belongs to the person who minted it: if someone else signs in on the
+  // same page, it is never shown or shared again.
+  const [inviteLinkState, setInviteLink] = useState<{ link: string; user: string | null } | null>(null)
+  const inviteLinkRef = useRef<{ link: string; at: number; user: string | null } | null>(null)
+  const mintRef = useRef<{ user: string | null; promise: Promise<string | null> } | null>(null)
+  const inviteUserRef = useRef(options.currentUserId)
+  inviteUserRef.current = options.currentUserId
+  const inviteLink = inviteLinkState && inviteLinkState.user === options.currentUserId ? inviteLinkState.link : null
 
   // --- Referral state ---
   const [referralCode, setReferralCode] = useState('')
@@ -152,27 +168,83 @@ export function useSettingsState(options: UseSettingsStateOptions) {
   // INVITE HANDLERS
   // =========================================================================
 
+  // Invites expire after seven days on the server. A link kept longer than a
+  // day is not shown again; the next open mints a fresh one.
+  const INVITE_LINK_REUSE_MS = 24 * 60 * 60 * 1000
+
+  const keptInviteLink = (): string | null => {
+    const kept = inviteLinkRef.current
+    if (kept && kept.user === inviteUserRef.current && Date.now() - kept.at < INVITE_LINK_REUSE_MS) return kept.link
+    return null
+  }
+
+  const forgetInviteLink = () => {
+    inviteLinkRef.current = null
+    setInviteLink(null)
+  }
+
+  // Mint one invite link, or join the request already in flight. Resolves the
+  // link, or null after toasting why there is none.
+  const mintInviteLink = (): Promise<string | null> => {
+    const user = inviteUserRef.current
+    if (mintRef.current && mintRef.current.user === user) return mintRef.current.promise
+    setInviteMinting(true)
+    const mint: { user: string | null; promise: Promise<string | null> } = { user, promise: Promise.resolve(null) }
+    mint.promise = (async () => {
+      try {
+        const data = await fetchAPI('/api/settings/invite', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({}),
+        })
+        if (!data || Array.isArray(data) || !data.link) {
+          showToastRef.current('Couldn\'t create invite link — please try again', 'error')
+          return null
+        }
+        // The person changed while this ran: the link is not theirs to see.
+        if (inviteUserRef.current !== user) return null
+        const link = data.link as string
+        inviteLinkRef.current = { link, at: Date.now(), user }
+        setInviteLink({ link, user })
+        return link
+      } catch {
+        showToastRef.current('Couldn\'t connect — check your connection and try again', 'error')
+        return null
+      } finally {
+        if (mintRef.current === mint) {
+          mintRef.current = null
+          setInviteMinting(false)
+        }
+      }
+    })()
+    mintRef.current = mint
+    return mint.promise
+  }
+
   const handleOpenInviteSheet = () => {
     setShowInviteSheet(true)
+    if (keptInviteLink()) return
+    if (inviteLinkRef.current) forgetInviteLink()
+    void mintInviteLink()
   }
 
   const handleShareInviteLink = async () => {
-    setInviteLoading(true)
+    // One share at a time: a second tap while the share sheet is up does nothing.
+    if (sharingRef.current) return
+    sharingRef.current = true
+    setInviteSharing(true)
     try {
-      const data = await fetchAPI('/api/settings/invite', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({}),
-      })
-      if (!data || Array.isArray(data) || !data.link) {
-        showToastRef.current('Couldn\'t create invite link — please try again', 'error')
-        return
-      }
-      const link = data.link as string
+      const link = keptInviteLink() ?? await mintInviteLink()
+      if (!link) return
       const message = `Join our household shopping list on Groflo! ${link}`
       if (navigator.share) {
         track('invite_shared', { method: 'native_share' })
-        try { await navigator.share({ title: 'Join my Groflo list', text: message, url: link }); setShowInviteSheet(false); return } catch { /* fall through */ }
+        try {
+          await navigator.share({ title: 'Join my Groflo list', text: message, url: link })
+          forgetInviteLink()
+          setShowInviteSheet(false)
+          return
+        } catch { /* fall through */ }
       }
       track('invite_shared', { method: 'clipboard' })
       try {
@@ -181,9 +253,13 @@ export function useSettingsState(options: UseSettingsStateOptions) {
       } catch {
         window.prompt('Copy this invite link', link)
       }
+      // The link has been handed out: the next sheet mints a fresh one.
+      forgetInviteLink()
       setShowInviteSheet(false)
-    } catch { showToastRef.current('Couldn\'t connect — check your connection and try again', 'error') }
-    finally { setInviteLoading(false) }
+    } finally {
+      sharingRef.current = false
+      setInviteSharing(false)
+    }
   }
 
   // =========================================================================
@@ -248,7 +324,8 @@ export function useSettingsState(options: UseSettingsStateOptions) {
     listNameDraft, setListNameDraft,
 
     // Invite state
-    inviteLoading,
+    inviteLoading: inviteMinting || inviteSharing,
+    inviteLink,
     showInviteSheet, setShowInviteSheet,
 
     // Referral state
