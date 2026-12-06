@@ -167,6 +167,7 @@ func (s *Server) handleTextCommand(w http.ResponseWriter, r *http.Request, sessi
 			// Record learning signals async
 			if len(added) > 0 {
 				go func(uid string, items []ListItem) {
+					defer recoverBackground("recordItemSignals")
 					for _, item := range items {
 						s.recordSignal(uid, "item_added", item.Department, item.Brand, map[string]interface{}{
 							"name": item.Name, "source": item.Source,
@@ -183,7 +184,7 @@ func (s *Server) handleTextCommand(w http.ResponseWriter, r *http.Request, sessi
 			}
 			log.Printf("[parse] fast-path add for user %s: %d characters → %d items in %v", session.UserID, utf8.RuneCountInString(text), len(added), time.Since(start))
 			writeJSON(w, http.StatusCreated, resp)
-			go s.broadcastListUpdate(getUserHouseholdID(s.db, session.UserID), session.UserID)
+			s.goBroadcastListUpdate(getUserHouseholdID(s.db, session.UserID), session.UserID)
 			return
 		}
 		// Fast path failed — fall through to full parser
@@ -203,14 +204,14 @@ func (s *Server) handleTextCommand(w http.ResponseWriter, r *http.Request, sessi
 			Items:   []ListItem{},
 			Skipped: []SkippedItem{},
 		})
-		go s.executeSlowPathCommand(session, text, hhIDs, start)
+		safeGo("executeSlowPathCommand", func() { s.executeSlowPathCommand(session, text, hhIDs, start) })
 		return
 	}
 
 	// Synchronous path (tests, email webhook, clients without SSE)
 	resp := s.buildSlowPathResponse(session, text, hhIDs, start)
 	writeJSON(w, http.StatusCreated, resp)
-	go s.broadcastListUpdate(getUserHouseholdID(s.db, session.UserID), session.UserID)
+	s.goBroadcastListUpdate(getUserHouseholdID(s.db, session.UserID), session.UserID)
 }
 
 // executeSlowPathCommand runs the full Claude command parser in the background
@@ -507,7 +508,7 @@ func (s *Server) buildSlowPathResponse(session Session, text string, hhIDs []str
 			for _, item := range added {
 				s.db.Exec("UPDATE list_items SET needs_enrichment = 1 WHERE id = ?", item.ID)
 			}
-			go s.retryEnrichItems(session.UserID)
+			safeGo("retryEnrichItems", func() { s.retryEnrichItems(session.UserID) })
 		}
 	}
 
@@ -555,6 +556,7 @@ func (s *Server) handleImageParse(w http.ResponseWriter, session Session, text s
 	// Record learning signals for added items (async)
 	if len(added) > 0 {
 		go func(uid string, items []ListItem) {
+			defer recoverBackground("recordItemSignals")
 			for _, item := range items {
 				s.recordSignal(uid, "item_added", item.Department, item.Brand, map[string]interface{}{
 					"name": item.Name, "source": item.Source,
@@ -564,6 +566,6 @@ func (s *Server) handleImageParse(w http.ResponseWriter, session Session, text s
 	}
 
 	writeJSON(w, http.StatusCreated, resp)
-	go s.broadcastListUpdate(getUserHouseholdID(s.db, session.UserID), session.UserID)
+	s.goBroadcastListUpdate(getUserHouseholdID(s.db, session.UserID), session.UserID)
 }
 

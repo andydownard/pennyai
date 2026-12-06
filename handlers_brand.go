@@ -1740,6 +1740,7 @@ func (s *Server) handleBrandFeedbackSubmit(w http.ResponseWriter, r *http.Reques
 
 	// Create GitHub issue asynchronously (tagged as brand portal)
 	go func() {
+		defer recoverBackground("brandFeedbackGitHubIssue")
 		if s.config.GitHubPAT == "" || s.config.GitHubRepo == "" {
 			return
 		}

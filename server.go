@@ -340,10 +340,10 @@ func main() {
 	go func() {
 		ticker := time.NewTicker(1 * time.Hour)
 		defer ticker.Stop()
-		for range ticker.C {
+		tickLoop("cleanExpiredSessions", ticker.C, func() {
 			server.sessions.CleanExpired()
 			cleanExpiredBrandSessions(pgdb)
-		}
+		})
 	}()
 
 	// Release fully_free budget reservations older than 24 hours (REB-10).
@@ -649,38 +649,36 @@ func main() {
 		}
 	})
 
-	go server.warmLogoCache()
+	safeGo("warmLogoCache", server.warmLogoCache)
 
 	// Prune stale rate-limiter entries every 5 minutes
-	go func() {
-		for range time.Tick(5 * time.Minute) {
-			pruneLimiters(server)
-		}
-	}()
+	go tickLoop("pruneLimiters", time.Tick(5*time.Minute), func() { pruneLimiters(server) })
 
 	// Weekly brand email digest (checks hourly, sends every 7 days per brand)
-	go server.runBrandDigestLoop()
+	safeGo("brandDigestLoop", server.runBrandDigestLoop)
 
 	// Learning loop: derives insights from raw signals every 6 hours
-	go server.runLearningLoop()
+	safeGo("learningLoop", server.runLearningLoop)
 
 	// Daily metrics aggregation: deal performance, category insights, business metrics
-	go server.runDailyMetricsLoop()
+	safeGo("dailyMetricsLoop", server.runDailyMetricsLoop)
 
 	// Keep-alive: self-ping every 4 minutes to prevent Railway from sleeping the container
 	go func() {
 		time.Sleep(30 * time.Second) // Wait for server to be ready
 		for {
 			time.Sleep(4 * time.Minute)
-			resp, err := http.Get("http://localhost:" + cfg.Port + "/health")
-			if err != nil {
-				log.Printf("[keepalive] self-ping failed: %v", err)
-			} else {
-				resp.Body.Close()
-				if resp.StatusCode != 200 {
-					log.Printf("[keepalive] self-ping returned %d", resp.StatusCode)
+			safely("keepalive", func() {
+				resp, err := http.Get("http://localhost:" + cfg.Port + "/health")
+				if err != nil {
+					log.Printf("[keepalive] self-ping failed: %v", err)
+				} else {
+					resp.Body.Close()
+					if resp.StatusCode != 200 {
+						log.Printf("[keepalive] self-ping returned %d", resp.StatusCode)
+					}
 				}
-			}
+			})
 		}
 	}()
 
@@ -708,6 +706,7 @@ func pruneLimiters(server *Server) {
 	pruneBucketLimiter(&abResolveLimiter, abResolveWindow)
 	pruneBucketLimiter(&abEventLimiter, abEventWindow)
 	pruneBucketLimiter(&brandDepositLimiter, brandDepositWindow)
+	pruneBucketLimiter(&adminPayoutLimiter, adminPayoutWindow)
 	server.pruneLogoMisses()
 }
 

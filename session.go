@@ -105,6 +105,7 @@ func (s *SessionStore) GetSession(token string) (Session, bool) {
 	// This runs on a cache miss, so at least once per sessionCacheTTL of use.
 	activeUserID := session.UserID
 	go func() {
+		defer recoverBackground("sessionLastUsed")
 		now := time.Now().UTC()
 		_, _ = s.db.Exec("UPDATE sessions SET last_used = ? WHERE token = ?", now, token)
 		s.recordActivityDay(activeUserID, now)

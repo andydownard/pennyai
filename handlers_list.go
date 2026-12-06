@@ -321,7 +321,7 @@ func (s *Server) handleListAdd(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, http.StatusCreated, item)
-	go s.broadcastListUpdate(getUserHouseholdID(s.db, session.UserID), session.UserID)
+	s.goBroadcastListUpdate(getUserHouseholdID(s.db, session.UserID), session.UserID)
 }
 
 // listStateRequest is the optional body of PATCH /api/list/{id}/toggle,
@@ -444,6 +444,7 @@ func (s *Server) handleListToggle(w http.ResponseWriter, r *http.Request, id int
 	// F3: Record department order event when item is checked (fire-and-forget)
 	if changed && item.Checked && item.Department != "" {
 		go func(db dbExecer, userID string, department string) {
+			defer recoverBackground("departmentOrderEvent")
 			// Determine store from active shopping trip (if any)
 			var storeName string
 			var storeID sql.NullInt64
@@ -467,7 +468,7 @@ func (s *Server) handleListToggle(w http.ResponseWriter, r *http.Request, id int
 	}
 
 	writeJSON(w, http.StatusOK, item)
-	go s.broadcastListUpdate(getUserHouseholdID(s.db, session.UserID), session.UserID)
+	s.goBroadcastListUpdate(getUserHouseholdID(s.db, session.UserID), session.UserID)
 }
 
 // handleListUrgent handles PATCH /api/list/{id}/urgent
@@ -511,7 +512,7 @@ func (s *Server) handleListUrgent(w http.ResponseWriter, r *http.Request, id int
 	}
 
 	writeJSON(w, http.StatusOK, item)
-	go s.broadcastListUpdate(getUserHouseholdID(s.db, session.UserID), session.UserID)
+	s.goBroadcastListUpdate(getUserHouseholdID(s.db, session.UserID), session.UserID)
 }
 
 // handleListClaim handles PATCH /api/list/{id}/claim
@@ -577,7 +578,7 @@ func (s *Server) handleListClaim(w http.ResponseWriter, r *http.Request, id int)
 		return
 	}
 	writeJSON(w, http.StatusOK, updated)
-	go s.broadcastListUpdate(getUserHouseholdID(s.db, session.UserID), session.UserID)
+	s.goBroadcastListUpdate(getUserHouseholdID(s.db, session.UserID), session.UserID)
 }
 
 // handleItemHistory handles GET /api/list/{id}/history
@@ -723,7 +724,7 @@ func (s *Server) handleListEdit(w http.ResponseWriter, r *http.Request, id int) 
 	}
 
 	writeJSON(w, http.StatusOK, item)
-	go s.broadcastListUpdate(getUserHouseholdID(s.db, session.UserID), session.UserID)
+	s.goBroadcastListUpdate(getUserHouseholdID(s.db, session.UserID), session.UserID)
 }
 
 // handleListDelete handles DELETE /api/list/{id}
@@ -749,7 +750,7 @@ func (s *Server) handleListDelete(w http.ResponseWriter, r *http.Request, id int
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]bool{"success": true})
-	go s.broadcastListUpdate(getUserHouseholdID(s.db, session.UserID), session.UserID)
+	s.goBroadcastListUpdate(getUserHouseholdID(s.db, session.UserID), session.UserID)
 }
 
 // =============================================================================
@@ -994,7 +995,7 @@ func (s *Server) handleListClear(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, http.StatusOK, map[string]bool{"success": true})
-	go s.broadcastListUpdate(getUserHouseholdID(s.db, session.UserID), session.UserID)
+	s.goBroadcastListUpdate(getUserHouseholdID(s.db, session.UserID), session.UserID)
 }
 
 // stashedItem is one entry of users.last_cleared_items: an item a clear
@@ -1171,7 +1172,7 @@ func (s *Server) handleListRestore(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, http.StatusOK, map[string]bool{"success": true})
-	go s.broadcastListUpdate(getUserHouseholdID(s.db, session.UserID), session.UserID)
+	s.goBroadcastListUpdate(getUserHouseholdID(s.db, session.UserID), session.UserID)
 }
 
 // =============================================================================

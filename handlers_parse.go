@@ -348,8 +348,10 @@ func (s *Server) handleSwapAction(w http.ResponseWriter, req ParseAndAddRequest,
 		s.db.QueryRow("SELECT swap_credits_cents FROM users WHERE id = ?", session.UserID).Scan(&newBalance)
 
 		// Record learning signal
-		go s.recordSignal(session.UserID, "swap_accepted", offerBrand, fmt.Sprintf("%d", discountCents), map[string]interface{}{
-			"deal_id": req.SwapDealID, "deal_type": dealType, "discount_cents": discountCents,
+		safeGo("recordSignal", func() {
+			s.recordSignal(session.UserID, "swap_accepted", offerBrand, fmt.Sprintf("%d", discountCents), map[string]interface{}{
+				"deal_id": req.SwapDealID, "deal_type": dealType, "discount_cents": discountCents,
+			})
 		})
 
 		resp.Action = "swap_accepted"
@@ -381,8 +383,10 @@ func (s *Server) handleSwapAction(w http.ResponseWriter, req ParseAndAddRequest,
 			ON CONFLICT(user_id, deal_id) DO UPDATE SET decline_count = swap_suppressions.decline_count + 1`,
 			session.UserID, req.SwapDealID)
 
-		go s.recordSignal(session.UserID, "swap_declined", "", req.DeclineReason, map[string]interface{}{
-			"deal_id": req.SwapDealID, "reason": req.DeclineReason,
+		safeGo("recordSignal", func() {
+			s.recordSignal(session.UserID, "swap_declined", "", req.DeclineReason, map[string]interface{}{
+				"deal_id": req.SwapDealID, "reason": req.DeclineReason,
+			})
 		})
 
 		resp.Action = "swap_declined"
@@ -390,7 +394,7 @@ func (s *Server) handleSwapAction(w http.ResponseWriter, req ParseAndAddRequest,
 	}
 
 	writeJSON(w, http.StatusCreated, resp)
-	go s.broadcastListUpdate(getUserHouseholdID(s.db, session.UserID), session.UserID)
+	s.goBroadcastListUpdate(getUserHouseholdID(s.db, session.UserID), session.UserID)
 }
 
 // handleReceiptScan processes receipt photo scanning and cross-references against the list.
@@ -542,7 +546,7 @@ func (s *Server) handleReceiptScan(w http.ResponseWriter, session Session, image
 		if enhance == nil {
 			enhance = s.processReceiptEnhanced
 		}
-		go enhance(session.UserID, receiptID, matchedNames, images)
+		safeGo("receiptEnhancer", func() { enhance(session.UserID, receiptID, matchedNames, images) })
 	}
 
 	resp := ParseResponse{
@@ -557,5 +561,5 @@ func (s *Server) handleReceiptScan(w http.ResponseWriter, session Session, image
 		resp.Message = "I couldn't match any receipt items to your list. You might have already checked them off!"
 	}
 	writeJSON(w, http.StatusCreated, resp)
-	go s.broadcastListUpdate(getUserHouseholdID(s.db, session.UserID), session.UserID)
+	s.goBroadcastListUpdate(getUserHouseholdID(s.db, session.UserID), session.UserID)
 }

@@ -24,6 +24,7 @@ func TestPruneLimiters_DropsStaleBucketKeyedLimiters(t *testing.T) {
 		{"bugReportLimiter", &bugReportLimiter, bugReportKey{server, "prune-stale"}, bugReportKey{server, "prune-fresh"}, time.Hour},
 		{"abResolveLimiter", &abResolveLimiter, abResolveKey{server, "prune-stale"}, abResolveKey{server, "prune-fresh"}, abResolveWindow},
 		{"brandDepositLimiter", &brandDepositLimiter, brandDepositKey{server, "prune-stale"}, brandDepositKey{server, "prune-fresh"}, brandDepositWindow},
+		{"adminPayoutLimiter", &adminPayoutLimiter, adminPayoutKey{server, "prune-stale"}, adminPayoutKey{server, "prune-fresh"}, adminPayoutWindow},
 	}
 	for _, c := range cases {
 		c := c
