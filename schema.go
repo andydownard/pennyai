@@ -597,6 +597,9 @@ func initDB(db *sql.DB) error {
 	if err != nil {
 		return fmt.Errorf("creating inbound_emails table: %w", err)
 	}
+	// The long-email reply guards (inbound_emails.replied_at,
+	// users.last_email_reply_at): nullable, additive.
+	addInboundReplyColumns(db)
 
 	// receipts: tracks receipt photo submissions for dedup
 	_, err = db.Exec(`
