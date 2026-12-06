@@ -38,20 +38,33 @@ func (defaultClientTransport) RoundTrip(r *http.Request) (*http.Response, error)
 // sendTransactionalEmail sends an HTML email via SendGrid. subject and htmlBody
 // are caller-provided; the from address is always noreply@groflo.io.
 func (s *Server) sendTransactionalEmail(to, subject, htmlBody string) error {
+	return s.sendTransactionalEmailWithHeaders(to, subject, "", htmlBody, nil)
+}
+
+// sendTransactionalEmailWithHeaders is sendTransactionalEmail with an
+// optional plain-text part (sent first when not empty) and optional extra
+// headers (personalizations[0].headers). With "" and nil the payload is the
+// one sendTransactionalEmail has always sent.
+func (s *Server) sendTransactionalEmailWithHeaders(to, subject, textBody, htmlBody string, headers map[string]string) error {
+	personalization := map[string]interface{}{
+		"to":      []map[string]string{{"email": to}},
+		"subject": subject,
+	}
+	if len(headers) > 0 {
+		personalization["headers"] = headers
+	}
+	content := []map[string]string{}
+	if textBody != "" {
+		content = append(content, map[string]string{"type": "text/plain", "value": textBody})
+	}
+	content = append(content, map[string]string{"type": "text/html", "value": htmlBody})
 	payload := map[string]interface{}{
-		"personalizations": []map[string]interface{}{
-			{
-				"to":      []map[string]string{{"email": to}},
-				"subject": subject,
-			},
-		},
+		"personalizations": []map[string]interface{}{personalization},
 		"from": map[string]string{
 			"email": "noreply@groflo.io",
 			"name":  "Groflo",
 		},
-		"content": []map[string]string{
-			{"type": "text/html", "value": htmlBody},
-		},
+		"content": content,
 	}
 	body, _ := json.Marshal(payload)
 	req, err := http.NewRequest("POST", sendGridURL, strings.NewReader(string(body)))

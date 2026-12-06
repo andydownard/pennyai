@@ -139,10 +139,12 @@ func (s *Server) handleEmailWebhook(w http.ResponseWriter, r *http.Request) {
 	}
 
 	from := extractEmail(r.FormValue("from"))
-	text := strings.TrimSpace(r.FormValue("text"))
+	// rawText names the message for redelivery dedup; the parser gets the
+	// cleaned text built below.
+	rawText := strings.TrimSpace(r.FormValue("text"))
 
 	// Logs name lengths and user ids, never the sender or the text.
-	log.Printf("[email] incoming: %d characters", utf8.RuneCountInString(text))
+	log.Printf("[email] incoming: %d characters", utf8.RuneCountInString(rawText))
 
 	if from == "" {
 		log.Printf("[email] no from address")
@@ -171,23 +173,26 @@ func (s *Server) handleEmailWebhook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// The parser takes at most maxParseTextChars characters (as POST
-	// /api/list/parse does). A longer email adds nothing, sends no reply, and
-	// is not claimed, so nothing downstream sees it.
-	if n := utf8.RuneCountInString(text); n > maxParseTextChars {
-		log.Printf("[email] text too long for user %s: %d characters, ignoring", userID, n)
-		writeJSON(w, http.StatusOK, map[string]bool{"success": true})
-		return
+	// A real email is not dropped for length (owner decision 2026-12-05).
+	// The cap (maxParseTextChars, as POST /api/list/parse) applies to the
+	// cleaned message: the plain part (else the HTML part as text) without
+	// reply history, forwarded header lines, quoted lines or a signature.
+	// Still over the cap, the first part, cut at a line, is processed, and
+	// the sender may get one reply saying so (prepareLongEmailReply).
+	text, textCut := cutInboundText(cleanInboundText(r.FormValue("text"), r.FormValue("html"), r.FormValue("subject")))
+	if textCut {
+		log.Printf("[email] long email for user %s: processing the first %d characters", userID, utf8.RuneCountInString(text))
 	}
 
 	// Collect all image attachments (max 5 MB each)
 	const maxImageSize = maxImageBytes
 	var images []string
+	oversized := 0
 	if r.MultipartForm != nil && r.MultipartForm.File != nil {
 		for _, headers := range r.MultipartForm.File {
 			for _, h := range headers {
 				if h.Size > maxImageSize {
-					log.Printf("[email] skipping oversized image %s (%d bytes)", h.Filename, h.Size)
+					oversized++
 					continue
 				}
 				f, err := h.Open()
@@ -210,6 +215,11 @@ func (s *Server) handleEmailWebhook(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	// A count, never a filename: attachment names are user text.
+	if oversized > 0 {
+		log.Printf("[email] skipped %d oversized attachment(s) for user %s", oversized, userID)
+	}
+
 	if text == "" && len(images) == 0 {
 		log.Printf("[email] empty email for user %s, ignoring", userID)
 		writeJSON(w, http.StatusOK, map[string]bool{"success": true})
@@ -226,7 +236,7 @@ func (s *Server) handleEmailWebhook(w http.ResponseWriter, r *http.Request) {
 
 	// Claim the message once per user (unique key, not check-then-act), so a
 	// SendGrid redelivery adds nothing. Fail closed: no claim, no processing.
-	messageKey := inboundMessageKey(r.FormValue("headers"), from, r.FormValue("subject"), text, time.Now())
+	messageKey := inboundMessageKey(r.FormValue("headers"), from, r.FormValue("subject"), rawText, time.Now())
 	res, err := s.db.Exec("INSERT INTO inbound_emails (user_id, message_key) VALUES (?, ?) ON CONFLICT DO NOTHING", userID, messageKey)
 	if err != nil {
 		log.Printf("[email] error claiming message for user %s: %v", userID, err)
@@ -255,7 +265,18 @@ func (s *Server) handleEmailWebhook(w http.ResponseWriter, r *http.Request) {
 	added, _ := addParsedItems(s.db, userID, parsed, "email")
 
 	log.Printf("[email] added %d items for user %s", len(added), userID)
+
+	// Only a claimed, parsed message whose text was cut may get a reply, to
+	// the authenticated From address alone. The guards (and the per-message
+	// and per-user claims) run now; the send runs after the 200 is written.
+	var sendReply func()
+	if textCut {
+		sendReply = s.prepareLongEmailReply(userID, from, messageKey, r.FormValue("headers"), r.FormValue("envelope"))
+	}
 	writeJSON(w, http.StatusOK, map[string]bool{"success": true})
+	if sendReply != nil {
+		sendReply()
+	}
 }
 
 // inboundEmailUser returns the id of the user whose email is addr and how
