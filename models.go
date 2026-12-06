@@ -172,6 +172,9 @@ type Server struct {
 	parseItems   func(apiKey, text string, images []string) ([]ParsedItem, error)
 	parseCommand func(apiKey, text string, items []ListItem, name, learningContext string) (*ParsedCommand, error)
 	parseReceipt func(apiKey string, images []string, currentItems []ListItem) ([]string, error)
+	// receiptEnhancer runs a stored receipt's structured extraction and swap
+	// verification; nil means processReceiptEnhanced. Tests stub it.
+	receiptEnhancer func(userID string, receiptID int, matchedNames []string, images []string)
 	logoCache    sync.Map // domain -> *cachedLogo
 	parseCache   sync.Map // normalized text -> *parseCacheEntry
 
