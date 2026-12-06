@@ -80,6 +80,8 @@ jobs:
 
       - run: npm ci
       - run: npx tsc --noEmit
+      # Fails on brand-forbidden words (bot, chatbot, family, ...) in user-facing text.
+      - run: npm run lint:vocab
       - run: npx vitest run
       - run: npx vite build
 

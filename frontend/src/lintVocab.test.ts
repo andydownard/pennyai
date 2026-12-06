@@ -12,6 +12,12 @@ describe('lint-vocab', () => {
     expect(labels(`const a = 'visit thrift.ly today'`)).toEqual(['thrift.ly'])
   })
 
+  it('flags family and families, the household words the brand forbids', () => {
+    expect(labels(`const a = 'Share with your family'`)).toEqual(['family'])
+    expect(labels(`<p>Families love Groflo</p>`)).toEqual(['families'])
+    expect(findViolations(`const familyId = 1; const a = 'familyName'`)).toEqual([])
+  })
+
   it('flags JSX text and reports the line', () => {
     const v = findViolations(`const x = (\n  <p>\n    Chat with our Bot\n  </p>\n)`)
     expect(v).toHaveLength(1)
