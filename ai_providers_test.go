@@ -4,8 +4,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"net/http/httptest"
 	"os"
+	"sync"
 	"testing"
 )
 
@@ -247,48 +247,40 @@ func TestConvertToOpenAIContent_EmptySliceFallback(t *testing.T) {
 // =============================================================================
 
 func TestCallWithFallback_AnthropicFailsGeminiSucceeds(t *testing.T) {
-	// Mock Anthropic: always 500
-	anthropicMock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusInternalServerError)
-		fmt.Fprint(w, `{"error":"overloaded"}`)
-	}))
-	defer anthropicMock.Close()
+	// No request leaves the machine: the default transport is stubbed, so
+	// Anthropic answers 500 and Gemini answers a valid result.
+	t.Setenv("GEMINI_API_KEY", "gemini-test-key")
+	t.Setenv("OPENAI_API_KEY", "")
+	var mu sync.Mutex
+	var hosts []string
+	stubDefaultTransport(t, func(r *http.Request) (*http.Response, error) {
+		mu.Lock()
+		hosts = append(hosts, r.URL.Host)
+		mu.Unlock()
+		if r.URL.Host == "generativelanguage.googleapis.com" {
+			b, _ := json.Marshal(map[string]interface{}{
+				"candidates": []map[string]interface{}{
+					{"content": map[string]interface{}{
+						"parts": []map[string]interface{}{{"text": "fallback gemini result"}},
+					}},
+				},
+			})
+			return stubResponse(200, string(b)), nil
+		}
+		return stubResponse(500, `{"error":"overloaded"}`), nil
+	})
 
-	// Mock Gemini: returns valid response
-	geminiMock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(map[string]interface{}{
-			"candidates": []map[string]interface{}{
-				{"content": map[string]interface{}{
-					"parts": []map[string]interface{}{
-						{"text": "fallback gemini result"},
-					},
-				}},
-			},
-		})
-	}))
-	defer geminiMock.Close()
-
-	// We can't easily redirect the real callAnthropic/callGemini to our mock servers
-	// because the URLs are hardcoded. Instead, test callWithFallback with env vars
-	// cleared so only the anthropicKey param matters, and the function constructs
-	// its own provider list.
-
-	// Clear env vars to isolate
-	origGemini := os.Getenv("GEMINI_API_KEY")
-	origOpenAI := os.Getenv("OPENAI_API_KEY")
-	os.Setenv("GEMINI_API_KEY", "")
-	os.Setenv("OPENAI_API_KEY", "")
-	defer func() {
-		os.Setenv("GEMINI_API_KEY", origGemini)
-		os.Setenv("OPENAI_API_KEY", origOpenAI)
-	}()
-
-	// With only Anthropic key but no real server, callWithFallback should fail
-	// because the hardcoded URL won't match our mock. This tests the error path.
-	_, err := callWithFallback(Simple, "fake-key", "system", "hello", 100)
-	if err == nil {
-		t.Fatal("expected error when calling with fake key against real API URL")
+	got, err := callWithFallback(Simple, "fake-key", "system", "hello", 100)
+	if err != nil {
+		t.Fatalf("callWithFallback: %v", err)
+	}
+	if got != "fallback gemini result" {
+		t.Fatalf("result = %q, want the Gemini fallback", got)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(hosts) == 0 || hosts[0] != "api.anthropic.com" || hosts[len(hosts)-1] != "generativelanguage.googleapis.com" {
+		t.Fatalf("providers called %v, want Anthropic first and Gemini last", hosts)
 	}
 }
 
@@ -312,26 +304,34 @@ func TestCallWithFallback_NoProviders(t *testing.T) {
 }
 
 func TestCallWithFallback_ProviderChainOrder(t *testing.T) {
-	// Verify that callWithFallback builds providers in the correct order:
-	// Anthropic, Gemini, OpenAI — by checking the env-based construction.
-	origGemini := os.Getenv("GEMINI_API_KEY")
-	origOpenAI := os.Getenv("OPENAI_API_KEY")
-	os.Setenv("GEMINI_API_KEY", "gemini-test-key")
-	os.Setenv("OPENAI_API_KEY", "openai-test-key")
-	defer func() {
-		os.Setenv("GEMINI_API_KEY", origGemini)
-		os.Setenv("OPENAI_API_KEY", origOpenAI)
-	}()
+	// callWithFallback tries Anthropic, then Gemini, then OpenAI. Every
+	// provider answers 500 from a stubbed transport (no real request), and
+	// the order of the requests is checked.
+	t.Setenv("GEMINI_API_KEY", "gemini-test-key")
+	t.Setenv("OPENAI_API_KEY", "openai-test-key")
+	var mu sync.Mutex
+	var hosts []string
+	stubDefaultTransport(t, func(r *http.Request) (*http.Response, error) {
+		mu.Lock()
+		if len(hosts) == 0 || hosts[len(hosts)-1] != r.URL.Host {
+			hosts = append(hosts, r.URL.Host)
+		}
+		mu.Unlock()
+		return stubResponse(500, `{"error":"down"}`), nil
+	})
 
-	// All three providers will be added but all will fail (fake keys, real URLs).
-	// We just verify the error mentions failure, confirming all were tried.
 	_, err := callWithFallback(Simple, "anthropic-test-key", "system", "test", 100)
 	if err == nil {
-		t.Fatal("expected error with fake keys")
+		t.Fatal("expected error when every provider fails")
 	}
-	// The error should mention "all AI providers failed"
 	if !contains(err.Error(), "all AI providers failed") {
 		t.Errorf("expected 'all AI providers failed' in error, got: %v", err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	want := []string{"api.anthropic.com", "generativelanguage.googleapis.com", "api.openai.com"}
+	if fmt.Sprint(hosts) != fmt.Sprint(want) {
+		t.Fatalf("providers called in order %v, want %v", hosts, want)
 	}
 }
 

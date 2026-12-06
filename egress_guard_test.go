@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"os"
 	"sort"
 	"strings"
 	"sync"
@@ -54,6 +55,10 @@ func (g *egressGuard) RoundTrip(r *http.Request) (*http.Response, error) {
 	g.mu.Lock()
 	g.blocked[key]++
 	g.mu.Unlock()
+	// Printed at once so a -v run shows which test made the request.
+	if g == testEgressGuard {
+		fmt.Fprintf(os.Stderr, "test egress guard: BLOCKED %s\n", key)
+	}
 	if r.Body != nil {
 		r.Body.Close()
 	}
