@@ -81,16 +81,21 @@ func msgBudgetBelowCommitted(spentCents, reservedCents int) string {
 		(float64(spentCents)+float64(reservedCents))/100, float64(spentCents)/100, float64(reservedCents)/100)
 }
 
-// budgetBelowCommitted reports whether budgetCents (0 = unlimited) is below
-// spent + reserved. A budget left as it is (equal to currentCents) cuts
-// nothing and is never refused, so other edits on a legacy row already below
-// the floor still work. budgetFloorSQL is the same test for an UPDATE's WHERE;
-// it takes the new budget three times.
+// budgetBelowCommitted reports whether budgetCents (0 = unlimited) cuts the
+// deal's budget (currentCents, 0 = unlimited) below spent + reserved.
+// Decision 9 forbids only a cut: a budget left as it is or raised cuts
+// nothing and is never refused, so edits and raises on a legacy row already
+// below the floor still work. Going from unlimited to a finite budget is a
+// cut. budgetFloorSQL is the same test for an UPDATE's WHERE; it takes the new
+// budget three times.
 func budgetBelowCommitted(budgetCents, currentCents, spentCents, reservedCents int) bool {
-	return budgetCents != 0 && budgetCents != currentCents && float64(budgetCents) < float64(spentCents)+float64(reservedCents)
+	if budgetCents == 0 || (currentCents != 0 && budgetCents >= currentCents) {
+		return false
+	}
+	return float64(budgetCents) < float64(spentCents)+float64(reservedCents)
 }
 
-const budgetFloorSQL = "(? = 0 OR ? >= budget_spent_cents + budget_reserved_cents OR total_budget_cents = ?)"
+const budgetFloorSQL = "(? = 0 OR ? >= budget_spent_cents + budget_reserved_cents OR (total_budget_cents <> 0 AND ? >= total_budget_cents))"
 
 // brandBudgetRereadHook, when set (tests only), runs just before updateBrandDeal
 // re-reads a deal whose UPDATE was refused.

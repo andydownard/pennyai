@@ -965,3 +965,41 @@ func TestY14_B_BrandPutRetriesWhenFloorsPassOnReread(t *testing.T) {
 		t.Errorf("budget %d, want 1000", r.budget)
 	}
 }
+
+// A raise cuts nothing: raising a legacy budget that is below spent + reserved
+// is accepted on both PUTs even while it stays under the floor. A cut is
+// still refused, and so is going from unlimited (0) to a budget under it.
+func TestY14_B_RaiseBelowFloorAccepted(t *testing.T) {
+	server := newTestServer(t)
+	admin := loginAdmin(t, server)
+	floor := "Budget must be at least $40.00: $34.00 already spent plus $6.00 held for swaps awaiting a receipt."
+	dealID := createFullyFreeDeal(t, server, "Acme", "Acme Organic Milk", "milk", 500, 1000)
+	server.db.Exec("UPDATE brand_deals SET budget_spent_cents = 3400, budget_reserved_cents = 600 WHERE id = ?", dealID)
+	if code, body := y14AdminPut(server, admin, dealID, 2000); code != http.StatusOK {
+		t.Fatalf("admin raise 1000 -> 2000 (floor 4000): %d %v, want 200", code, body)
+	}
+	if m := reb10Deal(t, server, dealID); m.total != 2000 {
+		t.Errorf("admin budget %d, want 2000", m.total)
+	}
+	if code, body := y14AdminPut(server, admin, dealID, 1500); code != http.StatusBadRequest || body["error"] != floor {
+		t.Errorf("admin cut 2000 -> 1500: %d %v, want 400", code, body)
+	}
+	// Unlimited to a finite budget under the floor is a cut.
+	server.db.Exec("UPDATE brand_deals SET total_budget_cents = 0 WHERE id = ?", dealID)
+	if code, body := y14AdminPut(server, admin, dealID, 3000); code != http.StatusBadRequest || body["error"] != floor {
+		t.Errorf("admin 0 -> 3000: %d %v, want 400", code, body)
+	}
+
+	cookie := brn9Brand(t, server, "RaiseCo")
+	brandDeal := y14BrandFullyFree(t, server, cookie, 10000, 0, 0)
+	server.db.Exec("UPDATE brand_deals SET total_budget_cents = 1000, budget_spent_cents = 3400, budget_reserved_cents = 600 WHERE id = ?", brandDeal)
+	if code, body := brn9Put(server, cookie, brandDeal, map[string]interface{}{"daily_budget_cents": 2000}); code != http.StatusOK {
+		t.Fatalf("brand raise 1000 -> 2000 (floor 4000): %d %v, want 200", code, body)
+	}
+	if r := brn9Load(t, server, brandDeal); r.budget != 2000 {
+		t.Errorf("brand budget %d, want 2000", r.budget)
+	}
+	if code, body := brn9Put(server, cookie, brandDeal, map[string]interface{}{"daily_budget_cents": 1500}); code != http.StatusBadRequest || body["error"] != floor {
+		t.Errorf("brand cut 2000 -> 1500: %d %v, want 400", code, body)
+	}
+}
