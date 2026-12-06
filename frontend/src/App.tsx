@@ -24,7 +24,7 @@ import { useAuthState, type MeResponse } from './hooks/useAuthState'
 import { useSettingsState } from './hooks/useSettingsState'
 import { useSwapState, type SkippedItem } from './hooks/useSwapState'
 import { useListState, checkedIds } from './hooks/useListState'
-import { pennyAwaitsAnswer, type PennyButton } from './pennyBar'
+import { pennyAwaitsAnswer } from './pennyBar'
 import { useChatState } from './hooks/useChatState'
 import { useListStream } from './hooks/useListStream'
 
@@ -644,11 +644,12 @@ function AppInner() {
 
   // Wire refs for chat state
   typePennyHomeRef.current = typePennyHome
-  // The buttons in Penny's bar now, and the ones the last toast put there, for showChimeIn: a
-  // chime that arrives later (the quote fetch) must see the bar as it is then.
+  // The buttons in Penny's bar now, for showChimeIn: an ambient chime that arrives later (the
+  // quote fetch) must see the bar as it is then.
   const homePennyBtnsRef = useRef(homePennyBtns)
   homePennyBtnsRef.current = homePennyBtns
-  const toastPennyBtnsRef = useRef<PennyButton[] | null>(null)
+  // True while the chime in pennyChimeIn is ambient (a check-off or department chime).
+  const chimeAmbientRef = useRef(false)
   // G28: the undo window ended. Take the offer out of Penny's bar if it is still there; after an
   // Undo the words "Removed ..." are no longer true, so they go too.
   hideUndoRef.current = (msg, undone) => {
@@ -769,12 +770,12 @@ function AppInner() {
           }
         }, 600)
         // Skip dept chime-in when entire list is done — the done celebration handles it
-        if (!allChecked) showChimeIn(pickRandom(DEPT_DONE_MESSAGES).replace('{dept}', newlyDone[0]), 3750)
+        if (!allChecked) showChimeIn(pickRandom(DEPT_DONE_MESSAGES).replace('{dept}', newlyDone[0]), 3750, { ambient: true })
       } else if (!allChecked && Math.random() < 0.3) {
         fetch(`/api/penny/quote?context=chime${settingsFirstName ? '&name=' + encodeURIComponent(settingsFirstName) : ''}`)
           .then(r => r.ok ? r.json() : null)
-          .then(data => showChimeIn(data?.quote || pickRandom(CHIME_IN_MESSAGES), 5000))
-          .catch(() => showChimeIn(pickRandom(CHIME_IN_MESSAGES), 5000))
+          .then(data => showChimeIn(data?.quote || pickRandom(CHIME_IN_MESSAGES), 5000, { ambient: true }))
+          .catch(() => showChimeIn(pickRandom(CHIME_IN_MESSAGES), 5000, { ambient: true }))
       }
     }
     // Auto-expand departments that were done but now have unchecked items (user unchecked something)
@@ -1093,9 +1094,12 @@ function AppInner() {
   // updateItem, reloadList — extracted to useListState hook
 
   // Show a Penny chime-in message with auto-clear
-  // Dropped while Penny's bar shows a question with buttons: the chime would wipe them unanswered.
-  const showChimeIn = (msg: string, duration = 4000) => {
-    if (pennyAwaitsAnswer(homePennyBtnsRef.current, toastPennyBtnsRef.current)) return
+  // An ambient chime (check-off, department done) is dropped while Penny's bar holds a question
+  // (asQuestion): it would wipe the answers. Confirmations and the trip chime always show.
+  const showChimeIn = (msg: string, duration = 4000, opts: { ambient?: boolean } = {}) => {
+    const ambient = !!opts.ambient
+    if (ambient && pennyAwaitsAnswer(homePennyBtnsRef.current)) return
+    chimeAmbientRef.current = ambient
     if (chimeInTimer.current) clearTimeout(chimeInTimer.current)
     setPennyChimeIn(msg)
     chimeInTimer.current = setTimeout(() => setPennyChimeIn(null), duration)
@@ -1468,11 +1472,10 @@ function AppInner() {
       const btns: { label: string; onClick: () => void }[] = []
       if (toast.action) btns.push({ label: toast.action.label, onClick: () => { toast.action!.onClick(); clearToast() } })
       else if ((lastAdded.length > 0 || lastSkipped.length > 0) && toast.type !== 'error' && !hasReviewedRef.current) btns.push({ label: 'Review', onClick: () => { hasReviewedRef.current = true; pushModalState(); setShowReviewSheet(true); clearToast() } })
-      toastPennyBtnsRef.current = btns
       typePennyHome(toast.message, btns)
     } else if (pennyChimeIn) {
-      // Don't let chime-ins interrupt an actively typing message, or a question's buttons
-      if (!homePennyInterval.current && !pennyAwaitsAnswer(homePennyBtns, toastPennyBtnsRef.current)) typePennyHome(pennyChimeIn)
+      // Don't let chime-ins interrupt an actively typing message, nor an ambient one a question
+      if (!homePennyInterval.current && !(chimeAmbientRef.current && pennyAwaitsAnswer(homePennyBtns))) typePennyHome(pennyChimeIn)
     } else if (items.length === 0 && !hasGreetedEmpty.current) {
       hasGreetedEmpty.current = true
       if (loginCount <= 1 && !settingsFirstName) {

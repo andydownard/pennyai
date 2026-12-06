@@ -1,5 +1,5 @@
 import { test, expect, type Page } from '@playwright/test'
-import { login, addItemViaAPI, getSessionCookie } from './helpers'
+import { login, addItemViaAPI, getSessionCookie, navigateTo } from './helpers'
 
 /**
  * The clear button in Penny's "you're done" message.
@@ -152,4 +152,70 @@ test.describe('Penny\'s done message: the clear button', () => {
     expect(request.postDataJSON()).toEqual({ ids: [milkId] })
     await expect.poll(() => listNames(page)).toEqual(['Bread'])
   })
+
 })
+
+/**
+ * The done message's buttons stay in Penny's bar after a housemate adds an item. They are not a
+ * question, so chimes still show over them: the shopper's own confirmations, a housemate's trip,
+ * and the check-off chimes.
+ */
+test.describe('chimes over the done message\'s buttons', () => {
+  test.beforeEach(async ({ page }) => {
+    await login(page)
+  })
+
+  /** Done, then a housemate adds Bread (unchecked): the done buttons stay in the bar. */
+  async function doneThenHousemateAdds(page: Page, item: { name: string; department?: string | (() => Promise<string>) }) {
+    await checkOffMilkInTheUI(page)
+    const department = typeof item.department === 'function' ? await item.department() : item.department
+    await addItemViaAPI(page, { name: item.name, department })
+    await expect(page.getByText(item.name, { exact: true })).toBeVisible({ timeout: 15_000 })
+    await expect(penny(page).getByRole('button', { name: ANY_CLEAR_BUTTON })).toBeVisible()
+  }
+
+  test('"Marked Milk as urgent!" shows', async ({ page }) => {
+    // Bread joins Milk's department, so that department is no longer done and Milk's row shows.
+    const cookie = `session=${await getSessionCookie(page)}`
+    await doneThenHousemateAdds(page, { name: 'Bread', department: () => departmentOfMilk(page, cookie) })
+    await page.getByRole('button', { name: 'Edit Milk', exact: true }).click()
+    const sheet = page.getByRole('dialog', { name: 'Edit item' })
+    await sheet.getByRole('combobox', { name: 'Priority' }).selectOption('urgent')
+    await expect(penny(page).getByText('Marked Milk as urgent!', { exact: true }).first()).toBeVisible({ timeout: 5000 })
+  })
+
+  async function departmentOfMilk(page: Page, cookie: string): Promise<string> {
+    const rows = (await (await page.request.get('/api/list', { headers: { Cookie: cookie } })).json()) as Array<{ name: string; department: string }>
+    return rows.find(i => i.name === 'Milk')!.department
+  }
+
+  test('a housemate\'s trip chime shows', async ({ page }) => {
+    let trips: unknown[] = []
+    await page.route(url => url.pathname === '/api/trips', route =>
+      route.request().method() === 'GET' ? route.fulfill({ status: 200, json: trips }) : route.fallback())
+    await doneThenHousemateAdds(page, { name: 'Bread' })
+    const today = await page.evaluate(() => {
+      const d = new Date()
+      return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0')
+    })
+    trips = [{ id: 1, user_id: 2, user_name: 'Sam', trip_date: today, trip_time: '', time_label: '', is_mine: false, created_at: '' }]
+    // Coming back home reloads the trips.
+    await navigateTo(page, 'Profile')
+    await navigateTo(page, 'Shopping List')
+    // (The day word is not checked here: formatTripTime rounds today's noon to "tomorrow".)
+    await expect(penny(page).getByText(/^Sam is heading to the store /).first()).toBeVisible({ timeout: 10_000 })
+  })
+
+  test('a check-off chime shows', async ({ page }) => {
+    await page.addInitScript(() => { Math.random = () => 0 }) // every chance chime fires
+    await page.route(url => url.pathname === '/api/penny/quote' && url.searchParams.get('context') === 'chime', route =>
+      route.fulfill({ status: 200, json: { quote: 'Chime test quote' } }))
+    await doneThenHousemateAdds(page, { name: 'Bread', department: 'Bakery' })
+    await addItemViaAPI(page, { name: 'Rolls', department: 'Bakery' })
+    await expect(page.getByText('Rolls', { exact: true })).toBeVisible({ timeout: 15_000 })
+    await expect(penny(page).getByRole('button', { name: ANY_CLEAR_BUTTON })).toBeVisible()
+    await page.getByRole('button', { name: 'Check off Bread', exact: true }).click()
+    await expect(penny(page).getByText('Chime test quote', { exact: true }).first()).toBeVisible({ timeout: 5000 })
+  })
+})
+

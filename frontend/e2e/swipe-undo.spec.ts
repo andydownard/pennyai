@@ -238,7 +238,8 @@ test.describe('Swipe delete with Undo (G28)', () => {
     await page.getByRole('button', { name: 'Check off Filters', exact: true }).click()
     // Penny's done message, with its buttons, is in the bar.
     await expect(penny(page).getByRole('button', { name: /^Clear (all \d+ items|checked items)$/ })).toBeVisible({ timeout: 15_000 })
-    // A finished department folds up; open it to reach the rows.
+    // A finished department folds up (600 ms after the last check); wait for that, then open it.
+    await expect(page.getByRole('button', { name: 'Edit Coffee', exact: true })).toHaveCount(0)
     await page.getByRole('button', { name: /^Other, 2 of 2 items checked$/ }).click()
     await swipeLeft(page, 'Coffee')
     await expect(penny(page).getByText('Removed Coffee.', { exact: true }).first()).toBeVisible()
