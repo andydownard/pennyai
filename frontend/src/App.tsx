@@ -1436,7 +1436,8 @@ function AppInner() {
   // Watch for penny messages on home page and type them out
   useEffect(() => {
     if (screen !== 'home') return
-    const allDone = showDoneToast && items.length > 0 && items.every(i => i.checked)
+    // A pending swipe-undo outranks the done message: its Undo must stay in the bar (G28).
+    const allDone = showDoneToast && items.length > 0 && items.every(i => i.checked) && !pendingUndoMessage()
     if (allDone && !pennyStatus) {
       // Clear any chime-in so the done message takes priority
       if (pennyChimeIn) { setPennyChimeIn(null); if (chimeInTimer.current) { clearTimeout(chimeInTimer.current); chimeInTimer.current = null } }

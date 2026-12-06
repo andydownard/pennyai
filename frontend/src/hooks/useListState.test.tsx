@@ -301,6 +301,8 @@ describe('useListState delete and clear', () => {
     action.mockResolvedValueOnce({ ok: true, status: 200 } as never)
     await swipe(1)
     expect(r.result.current.items.map(i => i.id)).toEqual([2])
+    // The server no longer has item 1; a failed delete below reloads the list from it.
+    api.mockImplementation(async (url: string) => (url === '/api/list' ? [mk(2, 'Eggs')] : url === '/api/list/swaps' ? [] : null) as never)
 
     action.mockResolvedValueOnce({ ok: false, status: 500 } as never)
     await swipe(2)

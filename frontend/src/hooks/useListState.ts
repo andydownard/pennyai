@@ -426,9 +426,14 @@ export function useListState(options: UseListStateOptions) {
     track('item_swipe_delete_committed')
     let rollback = false
     try {
-      // keepalive when the page is going away: the request outlives it. If it is lost, the item
-      // was never deleted and comes back on the next load (fail-safe).
-      const result = await fetchAction(`/api/list/${item.id}`, keepalive ? { method: 'DELETE', keepalive: true } : { method: 'DELETE' })
+      // When the page is going away the request must leave now and outlive it: keepalive, sent in
+      // this tick with the pennyai session cookie (the server checks the cookie first), never
+      // after waiting for a Clerk token. If it is lost, the item was never deleted and comes back
+      // on the next load (fail-safe).
+      const url = `/api/list/${item.id}`
+      const result = keepalive
+        ? await fetch(url, { method: 'DELETE', keepalive: true, credentials: 'include' }).then(r => ({ ok: r.ok, status: r.status }))
+        : await fetchAction(url, { method: 'DELETE' })
       // 404: already gone (a housemate removed it). 401: the session handler takes over.
       rollback = !result.ok && result.status !== 401 && result.status !== 404
     } catch {
@@ -438,6 +443,7 @@ export function useListState(options: UseListStateOptions) {
     if (rollback) {
       setItems(prev => prev.some(i => i.id === item.id) ? prev : sortItems([...prev, item]))
       optRef.current.showToast('Couldn\'t delete that item — please try again', 'error')
+      reloadList().catch(() => {}) // server truth: a housemate may have changed it meanwhile
     }
   }
 

@@ -44,7 +44,9 @@ async function load(r: ReturnType<typeof setup>, list: ListItem[]) {
   await act(async () => { await r.result.current.reloadList() })
 }
 
-const deletes = () => action.mock.calls.filter(c => (c[1] as RequestInit | undefined)?.method === 'DELETE')
+// Keepalive DELETEs go straight to fetch (no token wait); the others through fetchAction.
+const rawFetch = vi.fn()
+const deletes = () => [...action.mock.calls, ...rawFetch.mock.calls].filter(c => (c[1] as RequestInit | undefined)?.method === 'DELETE')
 const restores = () => [...api.mock.calls, ...action.mock.calls].filter(c => String(c[0]).includes('/api/list/restore'))
 const ids = (r: ReturnType<typeof setup>) => r.result.current.items.map(i => i.id)
 // The Undo callback Penny's bar was given for the nth swipe.
@@ -61,9 +63,15 @@ beforeEach(() => {
     if (init?.method === 'DELETE') serverList = serverList.filter(i => `/api/list/${i.id}` !== url)
     return { ok: true, status: 200 } as never
   })
+  rawFetch.mockReset()
+  rawFetch.mockImplementation(async (url: string, init?: RequestInit) => {
+    if (init?.method === 'DELETE') serverList = serverList.filter(i => `/api/list/${i.id}` !== url)
+    return { ok: true, status: 200 } as Response
+  })
+  vi.stubGlobal('fetch', rawFetch)
   vi.useFakeTimers({ shouldAdvanceTime: false })
 })
-afterEach(() => { vi.useRealTimers() })
+afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals() })
 
 describe('swipe delete is deferred (G28)', () => {
   it('hides the row and offers Undo with the name as the row shows it; no DELETE yet', async () => {
@@ -193,10 +201,13 @@ describe('swipe delete is deferred (G28)', () => {
     act(() => { r.result.current.handleSwipeDelete(1) })
     expect(r.result.current.pendingUndoMessage()).toBe('Removed Milk.')
     act(() => { r.result.current.commitPendingDelete(true) })
+    // Sent in the same tick, with no token wait, so it leaves an unloading page.
+    expect(rawFetch).toHaveBeenCalledTimes(1)
     act(() => { r.result.current.commitPendingDelete(true) })
     await flush()
     expect(deletes()).toHaveLength(1)
-    expect((deletes()[0][1] as RequestInit).keepalive).toBe(true)
+    expect(deletes()[0][1]).toEqual({ method: 'DELETE', keepalive: true, credentials: 'include' })
+    expect(action).not.toHaveBeenCalled()
     expect(r.result.current.pendingUndoMessage()).toBeNull()
     act(() => { vi.advanceTimersByTime(UNDO_WINDOW_MS * 2) })
     await flush()
@@ -241,7 +252,7 @@ describe('swipe delete is deferred (G28)', () => {
       await flush()
       Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true })
       expect(deletes()).toHaveLength(1)
-      expect((deletes()[0][1] as RequestInit).keepalive).toBe(true)
+      expect(deletes()[0][1]).toEqual({ method: 'DELETE', keepalive: true, credentials: 'include' })
     })
   }
 
@@ -262,7 +273,7 @@ describe('swipe delete is deferred (G28)', () => {
     r.unmount()
     await flush()
     expect(deletes()).toHaveLength(1)
-    expect((deletes()[0][1] as RequestInit).keepalive).toBe(true)
+    expect(deletes()[0][1]).toEqual({ method: 'DELETE', keepalive: true, credentials: 'include' })
   })
 
   it('DELETE 404: no error toast, row stays gone', async () => {
@@ -303,4 +314,43 @@ describe('swipe delete is deferred (G28)', () => {
       expect(r.opts.showToast).toHaveBeenCalledWith("Couldn't delete that item — please try again", 'error')
     })
   }
+
+  it('after a failed DELETE the list is reloaded, so a housemate edit made in the window shows', async () => {
+    const r = setup()
+    await load(r, [mk(1, 'Milk'), mk(2, 'Eggs')])
+    action.mockResolvedValueOnce({ ok: false, status: 500 } as never)
+    act(() => { r.result.current.handleSwipeDelete(1) })
+    serverList = [mk(1, 'Oat milk'), mk(2, 'Eggs')] // renamed by a housemate during the window
+    act(() => { vi.advanceTimersByTime(UNDO_WINDOW_MS) })
+    await flush(); await flush()
+    expect(r.result.current.items.find(i => i.id === 1)?.name).toBe('Oat milk')
+    expect(r.result.current.items.filter(i => i.id === 1)).toHaveLength(1)
+  })
+
+  for (const [what, mock] of [
+    ['500', () => rawFetch.mockResolvedValueOnce({ ok: false, status: 500 } as Response)],
+    ['network throw', () => rawFetch.mockRejectedValueOnce(new Error('x'))],
+  ] as const) {
+    it(`keepalive DELETE ${what}: the row comes back with the error toast`, async () => {
+      const r = setup()
+      await load(r, [mk(1, 'Milk'), mk(2, 'Eggs')])
+      mock()
+      act(() => { r.result.current.handleSwipeDelete(1) })
+      act(() => { r.result.current.commitPendingDelete(true) })
+      await flush(); await flush()
+      expect(ids(r).sort()).toEqual([1, 2])
+      expect(r.opts.showToast).toHaveBeenCalledWith("Couldn't delete that item — please try again", 'error')
+    })
+  }
+
+  it('keepalive DELETE 404 is done: no toast, row stays gone', async () => {
+    const r = setup()
+    await load(r, [mk(1, 'Milk'), mk(2, 'Eggs')])
+    rawFetch.mockResolvedValueOnce({ ok: false, status: 404 } as Response)
+    act(() => { r.result.current.handleSwipeDelete(1) })
+    act(() => { r.result.current.commitPendingDelete(true) })
+    await flush()
+    expect(ids(r)).toEqual([2])
+    expect(r.opts.showToast).not.toHaveBeenCalled()
+  })
 })

@@ -228,4 +228,26 @@ test.describe('Swipe delete with Undo (G28)', () => {
     await expect(page.getByRole('button', { name: 'Edit Jam', exact: true })).toBeVisible()
     expect(reqs.deletes).toEqual([])
   })
+
+  test('in the done state (every item checked) a swipe still gets Undo and nothing is sent', async ({ page }) => {
+    const reqs = watchRequests(page)
+    await setup(page, [{ name: 'Coffee' }, { name: 'Filters' }])
+    await page.getByRole('button', { name: 'Check off Coffee', exact: true }).click()
+    await page.getByRole('button', { name: 'Check off Filters', exact: true }).click()
+    // Penny's done message, with its buttons, is in the bar.
+    await expect(penny(page).getByRole('button', { name: /^Clear (all \d+ items|checked items)$/ })).toBeVisible({ timeout: 15_000 })
+    // A finished department folds up; open it to reach the rows.
+    await page.getByRole('button', { name: /^Other, 2 of 2 items checked$/ }).click()
+    await swipeLeft(page, 'Coffee')
+    await expect(penny(page).getByText('Removed Coffee.', { exact: true }).first()).toBeVisible()
+    const undo = penny(page).getByRole('button', { name: 'Undo', exact: true })
+    await expect(undo).toBeVisible()
+    await page.waitForTimeout(3000)
+    expect(reqs.deletes).toEqual([])
+    await undo.click()
+    await expect(page.getByRole('button', { name: 'Edit Coffee', exact: true })).toBeVisible()
+    await page.waitForTimeout(UNDO_WINDOW_MS)
+    expect(reqs.deletes).toEqual([])
+    expect((await itemIds(page)).map(i => i.name).sort()).toEqual(['Coffee', 'Filters'])
+  })
 })
