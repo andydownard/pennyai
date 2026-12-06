@@ -29,7 +29,6 @@ interface ItemEditSheetProps {
   onClose: () => void
   onUrgentToggle: (id: number) => void
   onClaim: (id: number) => void
-  setSelectedItem: React.Dispatch<React.SetStateAction<ListItem | null>>
   openConfirmModal: (opts: { title: string; message?: string; confirmLabel?: string; destructive?: boolean; onConfirm: () => void }) => void
   listStyles: {
     overlay: React.CSSProperties
@@ -57,7 +56,7 @@ export function ItemEditSheet({
   item, editForm, setEditForm, displayBrand, setDisplayBrand,
   editLoading, currentUserId, itemHistory,
   onSave, onDelete, onClose, onUrgentToggle, onClaim,
-  setSelectedItem, openConfirmModal, listStyles,
+  openConfirmModal, listStyles,
   ToggleSwitch, QuantityControl,
 }: ItemEditSheetProps) {
   const [showMore, setShowMore] = useState(false)
@@ -173,7 +172,6 @@ export function ItemEditSheet({
                 const shouldBeUrgent = e.target.value === 'urgent'
                 if (item.urgent !== shouldBeUrgent) {
                   onUrgentToggle(item.id)
-                  setSelectedItem(prev => prev ? { ...prev, urgent: shouldBeUrgent } : prev)
                 }
               }}
               style={{ ...quietSelect, ...(item.urgent ? { color: 'var(--error)', fontWeight: 600 } : null) }}
@@ -198,11 +196,7 @@ export function ItemEditSheet({
           {(!item.claimed_by_id || item.claimed_by_id === currentUserId) && (
             <ToggleSwitch
               value={item.claimed_by_id === currentUserId}
-              onChange={() => {
-                const wasClaimed = item.claimed_by_id === currentUserId
-                onClaim(item.id)
-                setSelectedItem(prev => prev ? { ...prev, claimed_by_id: wasClaimed ? null : currentUserId, claimed_by_name: wasClaimed ? '' : 'Me' } : prev)
-              }}
+              onChange={() => onClaim(item.id)}
             />
           )}
         </div>

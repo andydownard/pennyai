@@ -3185,7 +3185,9 @@ function AppInner() {
       {/* Item detail sheet */}
       {selectedItem && (
         <ItemEditSheet
-          item={selectedItem}
+          // The sheet shows the list's copy of the item, so a claim or urgent
+          // change the list rolls back after a failed request rolls back here too.
+          item={items.find(i => i.id === selectedItem.id) ?? selectedItem}
           editForm={editForm}
           setEditForm={setEditForm}
           displayBrand={displayBrand}
@@ -3198,7 +3200,6 @@ function AppInner() {
           onClose={() => closeEditSheet()}
           onUrgentToggle={handleUrgentToggle}
           onClaim={handleClaim}
-          setSelectedItem={setSelectedItem}
           openConfirmModal={openConfirmModal}
           listStyles={listStyles}
           ToggleSwitch={ToggleSwitch}
