@@ -208,3 +208,32 @@ func TestInitDB_ActivityBackfillIsIdempotent(t *testing.T) {
 		t.Errorf("second backfill changed row count %d -> %d", after, again)
 	}
 }
+
+// Once user_activity_days holds any row, boot no longer re-scans sessions:
+// the backfill is a one-time job for the table's first deploy.
+func TestInitDB_ActivityBackfillSkippedWhenTableHasRows(t *testing.T) {
+	rawDB, pgdb := openTestDB(t)
+	server := &Server{db: pgdb, sessions: NewSessionStore(pgdb)}
+	u1, _ := upsertUser(pgdb, "5551150011")
+	u2, _ := upsertUser(pgdb, "5551150012")
+	if _, err := rawDB.Exec("DELETE FROM user_activity_days"); err != nil {
+		t.Fatalf("clear: %v", err)
+	}
+	// One live activity row already exists.
+	if _, err := rawDB.Exec("INSERT INTO user_activity_days (user_id, day) VALUES ($1, CURRENT_DATE)", u1.ID); err != nil {
+		t.Fatalf("seed activity row: %v", err)
+	}
+	insertOldSession(t, server, "y7-bf-skip-1", u1.ID, 4)
+	insertOldSession(t, server, "y7-bf-skip-2", u2.ID, 6)
+
+	if err := initDB(rawDB); err != nil {
+		t.Fatalf("initDB: %v", err)
+	}
+	var n int
+	if err := rawDB.QueryRow("SELECT COUNT(*) FROM user_activity_days").Scan(&n); err != nil {
+		t.Fatalf("count: %v", err)
+	}
+	if n != 1 {
+		t.Errorf("activity rows after boot = %d, want 1 (backfill must skip a non-empty table)", n)
+	}
+}

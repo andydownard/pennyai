@@ -130,12 +130,15 @@ func initDB(db *sql.DB) error {
 	}
 	db.Exec("CREATE INDEX IF NOT EXISTS idx_user_activity_days_day ON user_activity_days(day)")
 	// Backfill from sign-in days, the only activity history that predates the
-	// table. Idempotent: rows that exist are left alone. A failure only costs
-	// history, so it is logged rather than blocking boot.
+	// table. It runs once: when the table already holds any row, boot skips
+	// the sessions scan. Idempotent: rows that exist are left alone. A failure
+	// only costs history, so it is logged rather than blocking boot.
 	if _, err := db.Exec(`
 		INSERT INTO user_activity_days (user_id, day)
 		SELECT DISTINCT user_id, (created_at AT TIME ZONE 'UTC')::date
-		FROM sessions WHERE user_id IS NOT NULL
+		FROM sessions
+		WHERE user_id IS NOT NULL
+		  AND NOT EXISTS (SELECT 1 FROM user_activity_days)
 		ON CONFLICT DO NOTHING
 	`); err != nil {
 		log.Printf("[warn] backfilling user_activity_days: %v", err)
