@@ -282,7 +282,7 @@ func (s *Server) handleFullyFreeRebates(w http.ResponseWriter, r *http.Request) 
 		       bd.receipt_grace_days, bd.max_rebate_cents
 		FROM swap_rebates sr
 		JOIN brand_deals bd ON bd.id = sr.deal_id
-		WHERE sr.user_id = ? AND bd.deal_type = 'fully_free'
+		WHERE sr.user_id = ? AND bd.deal_type = 'fully_free' AND sr.status <> 'duplicate'
 		ORDER BY sr.created_at DESC LIMIT 50`,
 		session.UserID,
 	)

@@ -36,7 +36,7 @@ func (s *Server) handleWrapped(w http.ResponseWriter, r *http.Request) {
 	var totalSavingsCents int
 	s.db.QueryRow(`
 		SELECT COALESCE(SUM(amount_cents), 0) FROM swap_rebates
-		WHERE user_id = ? AND created_at >= ? AND created_at < ?`,
+		WHERE user_id = ? AND status <> 'duplicate' AND created_at >= ? AND created_at < ?`,
 		session.UserID, startOfMonth, endOfMonth,
 	).Scan(&totalSavingsCents)
 
@@ -180,7 +180,7 @@ func (s *Server) handleMilestoneCheck(w http.ResponseWriter, r *http.Request) {
 
 	// Get total lifetime savings
 	var totalCents int
-	s.db.QueryRow(`SELECT COALESCE(SUM(amount_cents), 0) FROM swap_rebates WHERE user_id = ?`,
+	s.db.QueryRow(`SELECT COALESCE(SUM(amount_cents), 0) FROM swap_rebates WHERE user_id = ? AND status <> 'duplicate'`,
 		session.UserID).Scan(&totalCents)
 
 	// Find highest reached but unacked milestone

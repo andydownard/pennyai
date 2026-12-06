@@ -315,7 +315,7 @@ func (s *Server) handleRebates(w http.ResponseWriter, r *http.Request) {
 		SELECT sr.id, bd.offer_brand, bd.offer_product, sr.amount_cents, sr.status, sr.created_at
 		FROM swap_rebates sr
 		JOIN brand_deals bd ON bd.id = sr.deal_id
-		WHERE sr.user_id = ?
+		WHERE sr.user_id = ? AND sr.status <> 'duplicate'
 		ORDER BY sr.created_at DESC
 		LIMIT 100
 	`, session.UserID)
