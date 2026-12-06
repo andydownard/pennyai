@@ -64,6 +64,17 @@ func validateDealMoney(db dbExecer, categoryID, discountCents, budgetCents int) 
 	return nil
 }
 
+// msgBudgetRebateFee refuses a fully_free budget that cannot pay one rebate
+// and Groflo's fee.
+const msgBudgetRebateFee = "Budget must cover at least one rebate plus the platform fee."
+
+// fullyFreeBudgetCovers reports whether a fully_free deal's budget pays at
+// least one maximum rebate plus the platform fee. Written as a subtraction so
+// a huge fee cannot overflow the sum into a pass.
+func fullyFreeBudgetCovers(budgetCents, maxRebateCents, platformFeeCents int) bool {
+	return budgetCents-platformFeeCents >= maxRebateCents
+}
+
 func (s *Server) handleBrandDeals(w http.ResponseWriter, r *http.Request) {
 	bs, ok := s.requireBrandSession(w, r)
 	if !ok {
@@ -238,6 +249,12 @@ func (s *Server) createBrandDeal(w http.ResponseWriter, r *http.Request, bs Bran
 			writeBadRequest(w, "max_rebate_cents is required for fully_free deals")
 			return
 		}
+		// The rebate is the money paid out, so it has the discount's cap
+		// even when the brand sends a separate display discount.
+		if req.MaxRebateCents > maxDealDiscountCents {
+			writeJSON(w, http.StatusBadRequest, map[string]interface{}{"error": "Discount cannot exceed $100.00."})
+			return
+		}
 		if req.UPC == "" {
 			writeBadRequest(w, "upc is required for fully_free deals")
 			return
@@ -272,6 +289,10 @@ func (s *Server) createBrandDeal(w http.ResponseWriter, r *http.Request, bs Bran
 	// at least one swap (no unlimited budgets).
 	if refusal := validateDealMoney(s.db, categoryID, req.DiscountCents, req.TotalBudgetCents); refusal != nil {
 		writeJSON(w, http.StatusBadRequest, refusal)
+		return
+	}
+	if req.DealType == "fully_free" && !fullyFreeBudgetCovers(req.TotalBudgetCents, req.MaxRebateCents, req.PlatformFeeCents) {
+		writeBadRequest(w, msgBudgetRebateFee)
 		return
 	}
 
@@ -325,14 +346,16 @@ func (s *Server) createBrandDeal(w http.ResponseWriter, r *http.Request, bs Bran
 
 func (s *Server) updateBrandDeal(w http.ResponseWriter, r *http.Request, bs BrandSession, dealID int) {
 	// Load the deal, scoped to its owner. Another brand's deal is not found.
-	var status, reviewStatus, allergenNotes, whyBullets string
-	var categoryID, discountCents, budgetCents int
+	var status, reviewStatus, allergenNotes, whyBullets, dealType string
+	var categoryID, discountCents, budgetCents, maxRebateCents, platformFeeCents int
 	err := s.db.QueryRow(
 		`SELECT status, COALESCE(review_status,''), COALESCE(category_id,0), discount_cents, total_budget_cents,
-		        COALESCE(allergen_notes,''), COALESCE(why_bullets::text,'[]')
+		        COALESCE(allergen_notes,''), COALESCE(why_bullets::text,'[]'),
+		        COALESCE(deal_type,''), COALESCE(max_rebate_cents,0), COALESCE(platform_fee_cents,0)
 		 FROM brand_deals WHERE id = ? AND brand_user_id = ?`,
 		dealID, bs.BrandUserID,
-	).Scan(&status, &reviewStatus, &categoryID, &discountCents, &budgetCents, &allergenNotes, &whyBullets)
+	).Scan(&status, &reviewStatus, &categoryID, &discountCents, &budgetCents, &allergenNotes, &whyBullets,
+		&dealType, &maxRebateCents, &platformFeeCents)
 	if err == sql.ErrNoRows {
 		writeNotFound(w, "Deal not found")
 		return
@@ -382,6 +405,13 @@ func (s *Server) updateBrandDeal(w http.ResponseWriter, r *http.Request, bs Bran
 		}
 		if refusal := validateDealMoney(s.db, categoryID, newDiscount, newBudget); refusal != nil {
 			writeJSON(w, http.StatusBadRequest, refusal)
+			return
+		}
+		// PUT cannot change max_rebate_cents or platform_fee_cents, so a new
+		// budget is checked against the stored ones.
+		if req.TotalBudgetCents != nil && dealType == "fully_free" &&
+			!fullyFreeBudgetCovers(newBudget, maxRebateCents, platformFeeCents) {
+			writeBadRequest(w, msgBudgetRebateFee)
 			return
 		}
 	}
@@ -450,6 +480,12 @@ func (s *Server) updateBrandDeal(w http.ResponseWriter, r *http.Request, bs Bran
 		args = append(args, *req.DiscountCents)
 	} else if req.TotalBudgetCents != nil && req.DiscountCents == nil {
 		where += " AND discount_cents <= ?"
+		args = append(args, *req.TotalBudgetCents)
+	}
+	// A fully_free budget keeps covering one rebate plus the fee, decided
+	// from the row the UPDATE writes.
+	if req.TotalBudgetCents != nil {
+		where += " AND (COALESCE(deal_type,'') <> 'fully_free' OR ? - COALESCE(platform_fee_cents,0) >= COALESCE(max_rebate_cents,0))"
 		args = append(args, *req.TotalBudgetCents)
 	}
 
