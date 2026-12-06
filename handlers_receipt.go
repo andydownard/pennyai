@@ -2,8 +2,10 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"strconv"
 	"strings"
@@ -11,10 +13,25 @@ import (
 	"time"
 )
 
-// Receipt rate limiters: 3/day and 10/week per user
+// Receipt rate limiters, per user. A slot is a scan that used the verdict:
+// receiptSlotsPerDay a day and receiptSlotsPerWeek a week. A scan whose
+// verdict failed on the provider's side (receipt_unverified) gives its slot
+// back, so the attempt limiters bound the AI calls themselves: at most
+// receiptAttemptsPerDay verdict calls a day and receiptAttemptsPerWeek a week,
+// whatever their outcome, so a burst of scans that each fail verification
+// still stops.
 var (
-	receiptDayLimiter  sync.Map
-	receiptWeekLimiter sync.Map
+	receiptDayLimiter         sync.Map
+	receiptWeekLimiter        sync.Map
+	receiptAttemptLimiter     sync.Map
+	receiptAttemptWeekLimiter sync.Map
+)
+
+const (
+	receiptSlotsPerDay     = 3
+	receiptSlotsPerWeek    = 10
+	receiptAttemptsPerDay  = 10
+	receiptAttemptsPerWeek = 20
 )
 
 // =============================================================================
@@ -548,9 +565,21 @@ Rules:
 		"text": "Extract all structured data from this receipt.",
 	})
 
-	text, err := callClaudeHard(s.config.AnthropicAPIKey, systemPrompt, contentBlocks, 4096)
+	// Anthropic only, like the verdict: these line items decide swap money,
+	// so no fallback provider reads the receipt. A failure leaves the receipt
+	// without line items, as an Anthropic outage always has. The logs carry
+	// the failure class and sizes, never receipt text.
+	if s.config.AnthropicAPIKey == "" {
+		return nil
+	}
+	text, err := callAnthropic(s.config.AnthropicAPIKey, anthropicModels[Hard], systemPrompt, contentBlocks, 4096)
 	if err != nil {
-		log.Printf("[receipt] structured extraction failed: %v", err)
+		var pe *providerError
+		status := 0
+		if errors.As(err, &pe) {
+			status = pe.Status
+		}
+		log.Printf("[receipt] structured extraction failed (class=%s status=%d)", aiFailureClass(err), status)
 		return nil
 	}
 	text = stripCodeFence(text)
@@ -558,7 +587,7 @@ Rules:
 
 	var result receiptStructure
 	if err := json.Unmarshal([]byte(text), &result); err != nil {
-		log.Printf("[receipt] failed to parse structured extraction: %v (text: %.200s)", err, text)
+		log.Printf("[receipt] structured extraction reply is not the expected JSON (%d bytes)", len(text))
 		return nil
 	}
 	// Sanitize extracted string fields
@@ -600,14 +629,96 @@ func (s *Server) handleReceiptRouting(w http.ResponseWriter, r *http.Request) {
 	writeNotFound(w, "Not found")
 }
 
-// checkReceiptRateLimit enforces 3/day and 10/week per user.
-func checkReceiptRateLimit(userID string) bool {
+// receiptSlot is one reserved scan; releaseReceiptSlot gives it back once.
+type receiptSlot struct {
+	at       time.Time
+	released bool
+}
+
+// recentTimes returns key's entries in store younger than window.
+func recentTimes(store *sync.Map, key string, window time.Duration, now time.Time) []time.Time {
+	raw, ok := store.Load(key)
+	if !ok {
+		return nil
+	}
+	times := raw.([]time.Time)
+	recent := make([]time.Time, 0, len(times))
+	for _, t := range times {
+		if now.Sub(t) < window {
+			recent = append(recent, t)
+		}
+	}
+	return recent
+}
+
+// reserveReceiptSlot checks the attempt and slot limits together and,
+// only when all three allow the scan, records it in each, under one lock, so
+// concurrent scans cannot pass a limit between check and record. It returns
+// the reservation, or blocked = true.
+func reserveReceiptSlot(userID string) (*receiptSlot, bool) {
 	key := fmt.Sprintf("receipt_%s", userID)
-	if checkRateLimit(&receiptDayLimiter, key, 24*time.Hour, 3) {
-		return true
+	rateLimitMu.Lock()
+	defer rateLimitMu.Unlock()
+	now := time.Now()
+	attempts := recentTimes(&receiptAttemptLimiter, key, 24*time.Hour, now)
+	weekAttempts := recentTimes(&receiptAttemptWeekLimiter, key, 7*24*time.Hour, now)
+	day := recentTimes(&receiptDayLimiter, key, 24*time.Hour, now)
+	week := recentTimes(&receiptWeekLimiter, key, 7*24*time.Hour, now)
+	if len(attempts) >= receiptAttemptsPerDay || len(weekAttempts) >= receiptAttemptsPerWeek ||
+		len(day) >= receiptSlotsPerDay || len(week) >= receiptSlotsPerWeek {
+		return nil, true
 	}
-	if checkRateLimit(&receiptWeekLimiter, key, 7*24*time.Hour, 10) {
-		return true
+	receiptAttemptLimiter.Store(key, append(attempts, now))
+	receiptAttemptWeekLimiter.Store(key, append(weekAttempts, now))
+	receiptDayLimiter.Store(key, append(day, now))
+	receiptWeekLimiter.Store(key, append(week, now))
+	return &receiptSlot{at: now}, false
+}
+
+// receiptFailureIsProviderSide reports whether a receipt_unverified error was
+// the provider's or its account's fault, not the image's: a transport error or
+// timeout, or a providerError that is not a refusal and is billing, auth,
+// model or transient. A refusal, a request-class 4xx, an unusable reply, or a
+// bare receipt_unverified is something the uploaded image can cause, so it
+// keeps its slot.
+func receiptFailureIsProviderSide(err error) bool {
+	var pe *providerError
+	if errors.As(err, &pe) {
+		switch aiFailureClass(err) {
+		case aiClassBilling, aiClassAuth, aiClassModel, "transient":
+			return true
+		}
+		return false
 	}
-	return false
+	var ne net.Error
+	return errors.As(err, &ne)
+}
+
+// releaseReceiptSlot gives back a day and week slot taken by
+// reserveReceiptSlot, once. The attempt stays counted.
+func releaseReceiptSlot(userID string, slot *receiptSlot) {
+	if slot == nil {
+		return
+	}
+	key := fmt.Sprintf("receipt_%s", userID)
+	rateLimitMu.Lock()
+	defer rateLimitMu.Unlock()
+	if slot.released {
+		return
+	}
+	slot.released = true
+	for _, store := range []*sync.Map{&receiptDayLimiter, &receiptWeekLimiter} {
+		raw, ok := store.Load(key)
+		if !ok {
+			continue
+		}
+		times := raw.([]time.Time)
+		for i, t := range times {
+			if t.Equal(slot.at) {
+				kept := append(append(make([]time.Time, 0, len(times)-1), times[:i]...), times[i+1:]...)
+				store.Store(key, kept)
+				break
+			}
+		}
+	}
 }
