@@ -197,8 +197,8 @@ func TestREB5_VerifyRequiresSession(t *testing.T) {
 }
 
 // TestREB5_VerifyBudgetExhaustedWritesNothing: a valid receipt claim on a deal
-// whose remaining budget cannot cover rebate + fee is refused, and the guarded
-// rebate claim rolls back with the transaction. Since REB-10 a live
+// whose remaining budget cannot cover rebate + fee is refused, no money moves,
+// and the rebate is marked 'ended' (PANEL-C A1). Since REB-10 a live
 // reservation always pays, so the accept's 24-hour reservation is lapsed first.
 func TestREB5_VerifyBudgetExhaustedWritesNothing(t *testing.T) {
 	server := newTestServer(t)
@@ -211,8 +211,10 @@ func TestREB5_VerifyBudgetExhaustedWritesNothing(t *testing.T) {
 	if code != http.StatusBadRequest {
 		t.Fatalf("verify over budget: got %d %v, want 400", code, body)
 	}
+	// Since PANEL-C (decision 8) a refusal after the hold lapsed ends the
+	// rebate; no money moves.
 	status, spent, _ := reb5State(t, server, dealID, rebateID)
-	if status != "pending_purchase" || spent != 200 {
-		t.Errorf("state changed: status %q spent %d, want pending_purchase 200", status, spent)
+	if status != "ended" || spent != 200 {
+		t.Errorf("state changed: status %q spent %d, want ended 200", status, spent)
 	}
 }

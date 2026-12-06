@@ -362,7 +362,11 @@ func (s *Server) handleSwapAction(w http.ResponseWriter, req ParseAndAddRequest,
 		case "trial":
 			resp.Message = fmt.Sprintf("Free trial added! %s (%s). You save $%.2f. ($%.2f total saved!)", trialProductName, trialSize, float64(discountCents)/100, float64(newBalance)/100)
 		case "fully_free":
-			resp.Message = fmt.Sprintf("It's FREE! Add %s %s to your cart — scan your receipt after purchase to get $%.2f back.", offerBrand, offerProduct, float64(maxRebateCents)/100)
+			// Penny types this line (PANEL-C C): the shopper hears the window
+			// the moment they accept. penny_line is set for fully_free only,
+			// so every other accept still types "Nice swap!".
+			resp.Message = fullyFreeAcceptMessage(fullyFreeReservationTTL)
+			resp.PennyLine = resp.Message
 		default:
 			resp.Message = fmt.Sprintf("Swapped! You save $%.2f. ($%.2f total saved!)", float64(discountCents)/100, float64(newBalance)/100)
 		}

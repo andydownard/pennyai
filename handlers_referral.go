@@ -341,6 +341,9 @@ func (s *Server) handleRebates(w http.ResponseWriter, r *http.Request) {
 	// Summary totals
 	var pendingCents, paidCents, totalCents int
 	for _, r := range rebates {
+		if r.Status == "ended" {
+			continue // listed, but no rebate: the swap ended before the receipt came in
+		}
 		totalCents += r.AmountCents
 		switch r.Status {
 		case "pending":

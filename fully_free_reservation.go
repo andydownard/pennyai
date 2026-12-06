@@ -3,6 +3,7 @@ package main
 import (
 	"database/sql"
 	"log"
+	"strconv"
 	"time"
 )
 
@@ -23,6 +24,27 @@ import (
 // On expiry the rebate stays pending_purchase without a reservation: a later
 // verification is paid only from free budget.
 const fullyFreeReservationTTL = 24 * time.Hour
+
+// fullyFreeAcceptMessage is what Penny says on a fully_free accept (PANEL-C
+// C), built from the reservation window so the number lives in one place.
+func fullyFreeAcceptMessage(ttl time.Duration) string {
+	return "Nice swap! Snap your receipt within " + fullyFreeWindowText(ttl) + " to get your rebate."
+}
+
+// fullyFreeWindowText writes a window as "24 hours", "1 hour" or, when it is
+// not a whole number of hours, "90 minutes".
+func fullyFreeWindowText(ttl time.Duration) string {
+	if ttl%time.Hour == 0 {
+		if h := int(ttl / time.Hour); h != 1 {
+			return strconv.Itoa(h) + " hours"
+		}
+		return "1 hour"
+	}
+	if m := int(ttl / time.Minute); m != 1 {
+		return strconv.Itoa(m) + " minutes"
+	}
+	return "1 minute"
+}
 
 // fullyFreeReservationSweepEvery is how often the background sweep runs. An
 // accept also sweeps its own deal first, so freed budget is usable at once.

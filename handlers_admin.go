@@ -464,7 +464,13 @@ func (s *Server) handleAdminDeals(w http.ResponseWriter, r *http.Request) {
 			writeBadRequest(w, "id is required")
 			return
 		}
-		_, err := s.db.Exec(`
+		// The budget is never cut below what the deal has spent plus what it
+		// holds for swaps awaiting a receipt (decision 9), decided in the
+		// UPDATE's WHERE. 0 (unlimited) and an unchanged budget are always
+		// allowed, so Pause and other edits work on a legacy row. A refusal re-reads
+		// the amounts; if they moved so the budget now fits, it tries again.
+		for attempt := 0; ; attempt++ {
+			res, err := s.db.Exec(`
 			UPDATE brand_deals SET competitor_product = ?, offer_brand = ?, offer_product = ?,
 			       discount_cents = ?, total_budget_cents = ?, status = ?, ends_at = ?,
 			       offer_price_cents = ?, competitor_price_cents = ?,
@@ -472,19 +478,32 @@ func (s *Server) handleAdminDeals(w http.ResponseWriter, r *http.Request) {
 			       offer_unit_price = ?, competitor_unit_price = ?,
 			       unit_label = ?, why_bullets = ?, allergen_notes = ?,
 			       deal_type = ?, quantity_offered = ?, trial_product_name = ?, trial_size = ?, campaign_tag = ?
-			WHERE id = ?`,
-			deal.CompetitorProduct, deal.OfferBrand, deal.OfferProduct,
-			deal.DiscountCents, deal.TotalBudgetCents, deal.Status, nullIfEmpty(deal.EndsAt),
-			deal.OfferPriceCents, deal.CompetitorPriceCents,
-			deal.OfferSize, deal.CompetitorSize,
-			deal.OfferUnitPrice, deal.CompetitorUnitPrice,
-			deal.UnitLabel, jsonArrayText(deal.WhyBullets), deal.AllergenNotes,
-			deal.DealType, deal.QuantityOffered, deal.TrialProductName, deal.TrialSize, deal.CampaignTag,
-			deal.ID,
-		)
-		if err != nil {
-			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to update deal"})
-			return
+			WHERE id = ? AND `+budgetFloorSQL,
+				deal.CompetitorProduct, deal.OfferBrand, deal.OfferProduct,
+				deal.DiscountCents, deal.TotalBudgetCents, deal.Status, nullIfEmpty(deal.EndsAt),
+				deal.OfferPriceCents, deal.CompetitorPriceCents,
+				deal.OfferSize, deal.CompetitorSize,
+				deal.OfferUnitPrice, deal.CompetitorUnitPrice,
+				deal.UnitLabel, jsonArrayText(deal.WhyBullets), deal.AllergenNotes,
+				deal.DealType, deal.QuantityOffered, deal.TrialProductName, deal.TrialSize, deal.CampaignTag,
+				deal.ID, deal.TotalBudgetCents, deal.TotalBudgetCents, deal.TotalBudgetCents,
+			)
+			if err != nil {
+				writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to update deal"})
+				return
+			}
+			if n, _ := res.RowsAffected(); n > 0 {
+				break
+			}
+			var current, spent, reserved int
+			if err := s.db.QueryRow("SELECT total_budget_cents, budget_spent_cents, budget_reserved_cents FROM brand_deals WHERE id = ?", deal.ID).
+				Scan(&current, &spent, &reserved); err != nil {
+				break // no such deal: answered as before
+			}
+			if budgetBelowCommitted(deal.TotalBudgetCents, current, spent, reserved) || attempt >= 2 {
+				writeBadRequest(w, msgBudgetBelowCommitted(spent, reserved))
+				return
+			}
 		}
 		writeJSON(w, http.StatusOK, deal)
 

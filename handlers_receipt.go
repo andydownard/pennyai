@@ -352,6 +352,7 @@ func (s *Server) verifySwapPurchases(userID string, receiptID int) int {
 
 	used := map[int]bool{}
 	verified := 0
+	var claimedEvents []int
 	for _, ps := range pending {
 		// An empty brand or product matches nothing: strings.Contains(x, "")
 		// is true for every line.
@@ -382,6 +383,7 @@ func (s *Server) verifySwapPurchases(userID string, receiptID int) int {
 			}
 			used[line.id] = true
 			verified++
+			claimedEvents = append(claimedEvents, ps.eventID)
 			break
 		}
 	}
@@ -393,7 +395,44 @@ func (s *Server) verifySwapPurchases(userID string, receiptID int) int {
 		log.Printf("[receipt] verified %d swap purchases for user %s via receipt %d", verified, userID, receiptID)
 	}
 
+	// PANEL-C A0: a claim just written for a fully_free swap verifies that
+	// swap's pending rebate here, in the same job; the client triggers
+	// nothing. Only userID's own rebate for the claimed event is touched.
+	for _, eventID := range claimedEvents {
+		s.verifyFullyFreeRebatesForEvent(userID, eventID)
+	}
+
 	return verified
+}
+
+// verifyFullyFreeRebatesForEvent runs the fully_free verification for userID's
+// pending_purchase rebate on swapEventID, if there is one. Verifying makes the
+// rebate payable only through the admin payout rules; it sends nothing.
+func (s *Server) verifyFullyFreeRebatesForEvent(userID string, swapEventID int) {
+	rows, err := s.db.Query(
+		`SELECT sr.id FROM swap_rebates sr JOIN brand_deals bd ON bd.id = sr.deal_id
+		 WHERE sr.swap_event_id = ? AND sr.user_id = ? AND sr.status = 'pending_purchase' AND bd.deal_type = 'fully_free'`,
+		swapEventID, userID)
+	if err != nil {
+		log.Printf("[receipt] fully_free rebate lookup for swap event %d failed: %v", swapEventID, err)
+		return
+	}
+	var ids []int
+	for rows.Next() {
+		var id int
+		if rows.Scan(&id) == nil {
+			ids = append(ids, id)
+		}
+	}
+	rows.Close()
+	for _, id := range ids {
+		res, err := s.verifyFullyFreeRebate(userID, id)
+		if err != nil {
+			log.Printf("[receipt] fully_free verification of rebate %d failed: %v", id, err)
+			continue
+		}
+		log.Printf("[receipt] fully_free rebate %d: outcome %d", id, res.outcome)
+	}
 }
 
 // =============================================================================

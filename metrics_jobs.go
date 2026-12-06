@@ -592,7 +592,7 @@ func (s *Server) processUserCohorts() {
 	rows, err = s.db.Query(`
 		SELECT user_id, COALESCE(SUM(amount_cents), 0) as total_savings
 		FROM swap_rebates
-		WHERE status <> 'duplicate'
+		WHERE `+rebateCountsTowardSavingsSQL+`
 		GROUP BY user_id
 	`)
 	if err != nil {

@@ -409,8 +409,8 @@ func TestREB10_VerifyAfterExpiryWithFreeBudget(t *testing.T) {
 }
 
 // After expiry, money another shopper has reserved is not free: the late
-// receipt is refused with the existing answer, the rebate stays
-// pending_purchase, and the other shopper's reservation is untouched.
+// receipt is refused with the existing answer, the rebate is ended (PANEL-C),
+// and the other shopper's reservation is untouched.
 func TestREB10_VerifyAfterExpiryWhenBudgetReservedByAnother(t *testing.T) {
 	server := newTestServer(t)
 	dealID := createFullyFreeDeal(t, server, "Acme", "Acme Organic Milk", "milk", 500, 600)
@@ -430,10 +430,11 @@ func TestREB10_VerifyAfterExpiryWhenBudgetReservedByAnother(t *testing.T) {
 	if code != 400 || body["error"] != "Deal budget exhausted — rebate cannot be verified" {
 		t.Fatalf("late verify: %d %v, want 400 budget exhausted", code, body)
 	}
+	// PANEL-C A1 (decision 8): the refused late rebate is ended.
 	var status string
 	server.db.QueryRow("SELECT status FROM swap_rebates WHERE id = ?", late).Scan(&status)
-	if status != "pending_purchase" {
-		t.Errorf("late rebate status %q, want pending_purchase", status)
+	if status != "ended" {
+		t.Errorf("late rebate status %q, want ended", status)
 	}
 	if m := reb10Deal(t, server, dealID); m.spent != 0 || m.reserved != 600 {
 		t.Errorf("deal money: spent %d reserved %d, want 0 and 600", m.spent, m.reserved)
