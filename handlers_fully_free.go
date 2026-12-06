@@ -15,7 +15,8 @@ import (
 // event, with a priced line naming the deal's product or brand. The rebate is
 // that line's price capped at max_rebate_cents; the client's receipt_price_cents
 // and receipt_image are accepted for old callers and ignored. Then we debit the
-// brand's budget (rebate + platform fee) and update the rebate status.
+// brand's budget (rebate + platform fee), consuming the reservation the accept
+// made (REB-10), and update the rebate status.
 func (s *Server) handleFullyFreeReceiptVerify(w http.ResponseWriter, r *http.Request) {
 	if !requireMethod(w, r, http.MethodPost) {
 		return
@@ -133,15 +134,34 @@ func (s *Server) handleFullyFreeReceiptVerify(w http.ResponseWriter, r *http.Req
 	}
 	defer tx.Rollback()
 
-	// Claim the rebate FIRST, with status in the WHERE clause. This is the
-	// check-then-act fix (B11): the status read above happened before tx.Begin,
-	// so two concurrent verifications both passed it and each ran the budget
-	// debit below — individually atomic, so both succeeded, and the brand paid
-	// rebate + platform fee twice for one rebate. A loser affects zero rows and
-	// gets a 409 before any money moves.
+	// Lock the rebate row FIRST and read the reservation it still holds
+	// (REB-10). The row lock serialises this verification with any other
+	// verification of the same rebate and with the reservation sweep, so the
+	// hold read here is consumed exactly once and never also released. The
+	// status read above happened before tx.Begin (B11): a concurrent loser
+	// finds the row no longer pending_purchase and gets a 409 before any money
+	// moves.
+	var heldCents int
+	var holdLive bool
+	err = tx.QueryRow(
+		`SELECT reserved_cents, (reserved_cents > 0 AND reserved_until > NOW())
+		 FROM swap_rebates WHERE id = ? AND user_id = ? AND status = 'pending_purchase' FOR UPDATE`,
+		req.RebateID, session.UserID,
+	).Scan(&heldCents, &holdLive)
+	if err == sql.ErrNoRows {
+		writeConflict(w, "Rebate is not awaiting purchase verification")
+		return
+	}
+	if err != nil {
+		log.Printf("[fully_free] failed to lock rebate %d: %v", req.RebateID, err)
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to update rebate"})
+		return
+	}
+
 	verifiedAt := time.Now().UTC().Format("2006-01-02 15:04:05")
 	claim, err := tx.Exec(
-		`UPDATE swap_rebates SET status = 'verified', amount_cents = ?, verified_amount_cents = ?, verified_at = ?, receipt_image_url = ?
+		`UPDATE swap_rebates SET status = 'verified', amount_cents = ?, verified_amount_cents = ?, verified_at = ?, receipt_image_url = ?,
+		        reserved_cents = 0
 		 WHERE id = ? AND user_id = ? AND status = 'pending_purchase'`,
 		actualRebate, actualRebate, verifiedAt, "", req.RebateID, session.UserID,
 	)
@@ -161,30 +181,31 @@ func (s *Server) handleFullyFreeReceiptVerify(w http.ResponseWriter, r *http.Req
 		return
 	}
 
-	// Atomic budget debit — conditional UPDATE prevents overspend
-	if budgetTotal > 0 {
-		result, err := tx.Exec(
-			"UPDATE brand_deals SET budget_spent_cents = budget_spent_cents + ? WHERE id = ? AND (total_budget_cents = 0 OR budget_spent_cents + ? <= total_budget_cents)",
-			totalDebit, dealID, totalDebit,
-		)
-		if err != nil {
-			log.Printf("[fully_free] failed to debit deal %d budget: %v", dealID, err)
-			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to process verification"})
-			return
-		}
-		rows, _ := result.RowsAffected()
-		if rows == 0 {
-			writeBadRequest(w, "Deal budget exhausted — rebate cannot be verified")
-			return
-		}
-	} else {
-		// Unlimited budget
-		if _, err := tx.Exec("UPDATE brand_deals SET budget_spent_cents = budget_spent_cents + ? WHERE id = ?",
-			totalDebit, dealID); err != nil {
-			log.Printf("[fully_free] failed to debit deal %d budget: %v", dealID, err)
-			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to process verification"})
-			return // deferred tx.Rollback() leaves the rebate pending
-		}
+	// Move the hold from reserved to spent, in one UPDATE. A live reservation
+	// that covers the cost pays unconditionally: the money was set aside at
+	// accept. Otherwise (no reservation, an expired one, or a cost above the
+	// hold) the debit needs free budget: spent + debit + every other live
+	// reservation must stay within the budget. An expired hold not yet swept is
+	// released here, which is the same arithmetic as a sweep followed by
+	// today's conditional debit.
+	debitSQL := `UPDATE brand_deals SET budget_reserved_cents = budget_reserved_cents - ?, budget_spent_cents = budget_spent_cents + ?
+		 WHERE id = ?`
+	debitArgs := []interface{}{heldCents, totalDebit, dealID}
+	if !holdLive || totalDebit > heldCents {
+		debitSQL += " AND (total_budget_cents = 0 OR budget_spent_cents + ? + budget_reserved_cents - ? <= total_budget_cents)"
+		debitArgs = append(debitArgs, totalDebit, heldCents)
+	}
+	result, err := tx.Exec(debitSQL, debitArgs...)
+	if err != nil {
+		log.Printf("[fully_free] failed to debit deal %d budget: %v", dealID, err)
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to process verification"})
+		return
+	}
+	if rows, _ := result.RowsAffected(); rows == 0 {
+		// The deferred tx.Rollback() leaves the rebate pending_purchase and
+		// its reservation (if any) where it was.
+		writeBadRequest(w, "Deal budget exhausted — rebate cannot be verified")
+		return
 	}
 
 	// The rebate was already marked verified by the guarded claim at the top of

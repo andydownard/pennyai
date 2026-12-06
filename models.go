@@ -226,6 +226,8 @@ type BrandDeal struct {
 	DiscountCents       int    `json:"discount_cents"`
 	TotalBudgetCents    int    `json:"daily_budget_cents"` // JSON tag kept for backward compat (was daily_budget_cents, renamed B15)
 	BudgetSpentCents    int    `json:"budget_spent_cents"`
+	// Held by fully_free accepts awaiting a receipt (REB-10): unavailable, not spent.
+	BudgetReservedCents int    `json:"budget_reserved_cents"`
 	Status              string `json:"status"`
 	StartsAt            string `json:"starts_at"`
 	EndsAt              string `json:"ends_at"`

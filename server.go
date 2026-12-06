@@ -346,6 +346,9 @@ func main() {
 		}
 	}()
 
+	// Release fully_free budget reservations older than 24 hours (REB-10).
+	server.startFullyFreeReservationSweep()
+
 	http.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 

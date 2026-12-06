@@ -198,11 +198,13 @@ func TestREB5_VerifyRequiresSession(t *testing.T) {
 
 // TestREB5_VerifyBudgetExhaustedWritesNothing: a valid receipt claim on a deal
 // whose remaining budget cannot cover rebate + fee is refused, and the guarded
-// rebate claim rolls back with the transaction.
+// rebate claim rolls back with the transaction. Since REB-10 a live
+// reservation always pays, so the accept's 24-hour reservation is lapsed first.
 func TestREB5_VerifyBudgetExhaustedWritesNothing(t *testing.T) {
 	server := newTestServer(t)
 	dealID, rebateID, cookies := acceptedFullyFreeRebate(t, server, 500, 600)
 	seedVerifiedReceiptClaim(t, server, "user-1", rebateID, 500)
+	server.db.Exec("UPDATE swap_rebates SET reserved_until = NOW() - INTERVAL '1 minute' WHERE id = ?", rebateID)
 	server.db.Exec("UPDATE brand_deals SET budget_spent_cents = 200 WHERE id = ?", dealID)
 
 	code, body := reb5Verify(server, map[string]interface{}{"rebate_id": rebateID}, cookies)
