@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -387,9 +388,14 @@ func TestUptimeCheck_CurlArguments(t *testing.T) {
 // printed code, CRLF header lines, the token header and a refused connection.
 func TestUptimeCheck_AgainstARealCurl(t *testing.T) {
 	opsRequireTools(t, "bash", "curl")
+	// The handler runs on the server's goroutine; guard the token it records.
+	var mu sync.Mutex
 	var gotToken string
+	token := func() string { mu.Lock(); defer mu.Unlock(); return gotToken }
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
 		gotToken = r.Header.Get("X-Uptime-Token")
+		mu.Unlock()
 		switch r.URL.Path {
 		case "/ok":
 			w.Write([]byte(`{"status":"ok"}`))
@@ -431,12 +437,12 @@ func TestUptimeCheck_AgainstARealCurl(t *testing.T) {
 		}
 	}
 
-	if out := run(srv.URL+"/ok", "tok-123"); gotToken != "tok-123" || strings.Contains(out, "tok-123") {
-		t.Errorf("token reached the server as %q (want tok-123) or was printed:\n%s", gotToken, out)
+	if out := run(srv.URL+"/ok", "tok-123"); token() != "tok-123" || strings.Contains(out, "tok-123") {
+		t.Errorf("token reached the server as %q (want tok-123) or was printed:\n%s", token(), out)
 	}
 	run(srv.URL+"/ok", "")
-	if gotToken != "" {
-		t.Errorf("a token header %q was sent although none is set", gotToken)
+	if got := token(); got != "" {
+		t.Errorf("a token header %q was sent although none is set", got)
 	}
 
 	url := srv.URL + "/ok"
