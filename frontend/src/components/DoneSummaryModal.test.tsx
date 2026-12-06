@@ -236,3 +236,33 @@ describe('DoneSummaryModal title (a trip is never announced as the first)', () =
     expect(screen.getByRole('dialog', { name: 'Trip summary' })).toHaveTextContent('First trip complete!')
   })
 })
+
+describe('DoneSummaryModal finish clears only the items it saved', () => {
+  it('sends the ids of the checked items it saved, checked-only (all is false)', async () => {
+    replies({ lists: [MASTER], merge: { ok: true } })
+    const { props } = setup()
+    fireEvent.click(finishButton())
+    await waitFor(() => expect(props.onFinish).toHaveBeenCalledTimes(1))
+    expect(props.handleClearList).toHaveBeenCalledTimes(1)
+    expect(props.handleClearList).toHaveBeenCalledWith(false, [1, 2])
+  })
+
+  it('an item a housemate checks off while the save runs is not in the ids', async () => {
+    let answerLists: (v: unknown) => void = () => {}
+    api.mockImplementation((async (url: string, init?: RequestInit) => {
+      const method = init?.method ?? 'GET'
+      if (url === '/api/saved-lists' && method === 'GET') return new Promise(res => { answerLists = res })
+      if (/^\/api\/saved-lists\/\d+\/merge$/.test(url) && method === 'POST') return { ok: true }
+      throw new Error(`unexpected request ${method} ${url}`)
+    }) as never)
+    const { props, rerender } = setup()
+    fireEvent.click(finishButton())
+    await waitFor(() => expect(api).toHaveBeenCalledTimes(1))
+    // The list reloads with Bread checked by a housemate before the save answers.
+    const later = [mk(1, 'Milk', { checked: true }), mk(2, 'Eggs', { checked: true }), mk(3, 'Bread', { checked: true })]
+    rerender(<DoneSummaryModal {...({ ...props, items: later } as never)} />)
+    await act(async () => { answerLists([MASTER]) })
+    await waitFor(() => expect(props.onFinish).toHaveBeenCalledTimes(1))
+    expect(props.handleClearList).toHaveBeenCalledWith(false, [1, 2])
+  })
+})

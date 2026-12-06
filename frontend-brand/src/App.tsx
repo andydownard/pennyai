@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback, useRef } from 'react'
+import { saveFieldError } from './fieldSave'
 
 // =============================================================================
 // DESIGN TOKENS
@@ -149,6 +150,7 @@ export function App() {
   const [editingDiscount, setEditingDiscount] = useState(false)
   const [editDiscountVal, setEditDiscountVal] = useState('')
   const [editSaving, setEditSaving] = useState(false)
+  const [editError, setEditError] = useState<{ field: string; msg: string } | null>(null)
 
   // Deals filter
   const [dealFilter, setDealFilter] = useState<'all' | 'active' | 'pending_review' | 'paused'>('all')
@@ -260,15 +262,19 @@ export function App() {
 
   const saveDealField = useCallback(async (dealId: number, field: string, value: number) => {
     setEditSaving(true)
-    try {
-      await api(`/brand/deals/${dealId}`, { method: 'PUT', body: JSON.stringify({ [field]: value }) })
-      loadDashboard()
-    } finally {
-      setEditSaving(false)
-      setEditingBudget(false)
-      setEditingDiscount(false)
+    setEditError(null)
+    // A refusal (for example the budget floor) is shown beside the field as
+    // the server wrote it, and the editor stays open so the brand can fix it.
+    const msg = await saveFieldError(() => api(`/brand/deals/${dealId}`, { method: 'PUT', body: JSON.stringify({ [field]: value }) }))
+    setEditSaving(false)
+    if (msg) {
+      setEditError({ field, msg })
+      return
     }
-  }, [])
+    loadDashboard()
+    setEditingBudget(false)
+    setEditingDiscount(false)
+  }, [loadDashboard])
 
   // Auth handlers
   const handleLogin = async (e: React.FormEvent) => {
@@ -750,16 +756,19 @@ export function App() {
                     <div style={{ display: 'flex', alignItems: 'center', gap: '4px', marginTop: '4px' }}>
                       <span style={{ fontFamily: FONT, fontSize: '18px', fontWeight: 700, color: TEXT }}>$</span>
                       <input type="number" value={editBudgetVal} onChange={e => setEditBudgetVal(e.target.value)} autoFocus
-                        onKeyDown={e => { if (e.key === 'Enter') saveDealField(deal.id, 'daily_budget_cents', Math.round(parseFloat(editBudgetVal) * 100)); if (e.key === 'Escape') setEditingBudget(false) }}
+                        onKeyDown={e => { if (e.key === 'Enter') saveDealField(deal.id, 'daily_budget_cents', Math.round(parseFloat(editBudgetVal) * 100)); if (e.key === 'Escape') { setEditingBudget(false); setEditError(null) } }}
                         style={{ ...inputStyle, padding: '4px 6px', fontSize: '18px', fontWeight: 700, width: '90px' }} />
                       <button onClick={() => saveDealField(deal.id, 'daily_budget_cents', Math.round(parseFloat(editBudgetVal) * 100))} disabled={editSaving} style={{ ...smallBtn, color: BRAND }}>Save</button>
-                      <button onClick={() => setEditingBudget(false)} style={{ ...smallBtn, color: TEXT_SEC }}>Cancel</button>
+                      <button onClick={() => { setEditingBudget(false); setEditError(null) }} style={{ ...smallBtn, color: TEXT_SEC }}>Cancel</button>
                     </div>
                   ) : (
                     <div style={{ display: 'flex', alignItems: 'center', gap: '6px', marginTop: '4px', cursor: 'pointer' }} onClick={() => { setEditBudgetVal((deal.daily_budget_cents / 100).toFixed(2)); setEditingBudget(true) }}>
                       <span style={{ fontFamily: FONT, fontSize: '24px', fontWeight: 700, color: TEXT }}>{formatCents(deal.daily_budget_cents)}</span>
                       <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke={TEXT_SEC} strokeWidth="2" strokeLinecap="round"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>
                     </div>
+                  )}
+                  {editError?.field === 'daily_budget_cents' && (
+                    <div role="alert" style={{ fontFamily: FONT, fontSize: '13px', color: ERROR, marginTop: '6px' }}>{editError.msg}</div>
                   )}
                 </div>
                 {/* Editable discount */}
@@ -769,16 +778,19 @@ export function App() {
                     <div style={{ display: 'flex', alignItems: 'center', gap: '4px', marginTop: '4px' }}>
                       <span style={{ fontFamily: FONT, fontSize: '18px', fontWeight: 700, color: TEXT }}>$</span>
                       <input type="number" value={editDiscountVal} onChange={e => setEditDiscountVal(e.target.value)} autoFocus
-                        onKeyDown={e => { if (e.key === 'Enter') saveDealField(deal.id, 'discount_cents', Math.round(parseFloat(editDiscountVal) * 100)); if (e.key === 'Escape') setEditingDiscount(false) }}
+                        onKeyDown={e => { if (e.key === 'Enter') saveDealField(deal.id, 'discount_cents', Math.round(parseFloat(editDiscountVal) * 100)); if (e.key === 'Escape') { setEditingDiscount(false); setEditError(null) } }}
                         style={{ ...inputStyle, padding: '4px 6px', fontSize: '18px', fontWeight: 700, width: '90px' }} />
                       <button onClick={() => saveDealField(deal.id, 'discount_cents', Math.round(parseFloat(editDiscountVal) * 100))} disabled={editSaving} style={{ ...smallBtn, color: BRAND }}>Save</button>
-                      <button onClick={() => setEditingDiscount(false)} style={{ ...smallBtn, color: TEXT_SEC }}>Cancel</button>
+                      <button onClick={() => { setEditingDiscount(false); setEditError(null) }} style={{ ...smallBtn, color: TEXT_SEC }}>Cancel</button>
                     </div>
                   ) : (
                     <div style={{ display: 'flex', alignItems: 'center', gap: '6px', marginTop: '4px', cursor: 'pointer' }} onClick={() => { setEditDiscountVal((deal.discount_cents / 100).toFixed(2)); setEditingDiscount(true) }}>
                       <span style={{ fontFamily: FONT, fontSize: '24px', fontWeight: 700, color: TEXT }}>{formatCents(deal.discount_cents)}</span>
                       <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke={TEXT_SEC} strokeWidth="2" strokeLinecap="round"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>
                     </div>
+                  )}
+                  {editError?.field === 'discount_cents' && (
+                    <div role="alert" style={{ fontFamily: FONT, fontSize: '13px', color: ERROR, marginTop: '6px' }}>{editError.msg}</div>
                   )}
                 </div>
                 <MetricCard label="Spent" value={formatCents(deal.budget_spent_cents)} />

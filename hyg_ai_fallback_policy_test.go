@@ -20,9 +20,12 @@ func init() {
 }
 
 // HYG-13: fall back to another provider only when the failure is the
-// provider's (transport error, 408, 429, 5xx, 529). A refusal or a 4xx caused
-// by the request ends the chain: a user must not be able to push a request
-// onto a weaker model by writing content the primary model rejects.
+// provider's (transport error, 408, 429, 5xx, 529) or, by owner decision 5
+// (2026-12-05), its account's (billing, a revoked or invalid key, a retired or
+// unknown model: 401, 402, 403, 404, or a 400 the provider types as one of
+// those). A refusal or a 4xx caused by the request ends the chain: a user must
+// not be able to push a request onto a weaker model by writing content the
+// primary model rejects.
 
 type chainRecorder struct{ calls []string }
 
@@ -48,7 +51,7 @@ func TestProviderChain_RefusalDoesNotFallBack(t *testing.T) {
 }
 
 func TestProviderChain_RequestErrorsDoNotFallBack(t *testing.T) {
-	for _, status := range []int{400, 401, 403, 404, 413, 422} {
+	for _, status := range []int{400, 413, 422} {
 		rec := &chainRecorder{}
 		_, err := runProviderChain([]aiProvider{
 			rec.provider("first", "", &providerError{Status: status, Err: fmt.Errorf("status %d", status)}),
@@ -71,6 +74,13 @@ func TestProviderChain_TransientErrorsFallBack(t *testing.T) {
 		"503":       &providerError{Status: 503, Err: errors.New("down")},
 		"529":       &providerError{Status: 529, Err: errors.New("overloaded")},
 		"transport": errors.New("dial tcp: connection refused"),
+		// Owner decision 5: billing, key and model failures fall back.
+		"401":         &providerError{Status: 401, Err: errors.New("key")},
+		"402":         &providerError{Status: 402, Err: errors.New("billing")},
+		"403":         &providerError{Status: 403, Err: errors.New("permission")},
+		"404":         &providerError{Status: 404, Err: errors.New("model")},
+		"400 billing": &providerError{Status: 400, Class: aiClassBilling, Err: errors.New("credit")},
+		"400 model":   &providerError{Status: 400, Class: aiClassModel, Err: errors.New("model")},
 	}
 	for name, first := range cases {
 		rec := &chainRecorder{}
@@ -111,7 +121,15 @@ func TestRetryable_Table(t *testing.T) {
 		{&providerError{Status: 502}, true},
 		{&providerError{Status: 529}, true},
 		{&providerError{Status: 400}, false},
-		{&providerError{Status: 403}, false},
+		{&providerError{Status: 413}, false},
+		{&providerError{Status: 422}, false},
+		{&providerError{Status: 401}, true},
+		{&providerError{Status: 402}, true},
+		{&providerError{Status: 403}, true},
+		{&providerError{Status: 404}, true},
+		{&providerError{Status: 400, Class: aiClassBilling}, true},
+		{&providerError{Status: 400, Class: aiClassAuth}, true},
+		{&providerError{Status: 400, Class: aiClassModel}, true},
 		{&providerError{Refusal: true}, false},
 		{fmt.Errorf("wrapped: %w", &providerError{Refusal: true}), false},
 		{nil, false},
@@ -173,7 +191,7 @@ func TestPostAnthropic_RefusalIsTypedNonRetryable(t *testing.T) {
 }
 
 func TestPostAnthropic_StatusClassification(t *testing.T) {
-	for status, want := range map[int]bool{400: false, 401: false, 413: false, 429: true, 503: true, 529: true} {
+	for status, want := range map[int]bool{400: false, 401: true, 402: true, 403: true, 404: true, 413: false, 422: false, 429: true, 503: true, 529: true} {
 		srv, _ := statusServer(t, status, `{"error":"stub"}`)
 		useAnthropic(t, srv.URL)
 		_, err := callAnthropic("k", "claude-haiku-4-5", "", "hi", 10)

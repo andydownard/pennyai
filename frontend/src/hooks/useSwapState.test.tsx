@@ -119,6 +119,38 @@ describe('brand swap accept', () => {
     expect(opts.setShowFireworks).not.toHaveBeenCalled()
   })
 
+  // PANEL-C C: the server's penny_line (fully_free accepts only) is typed in
+  // place of "Nice swap!", and is the last line typed, after the first-swap
+  // celebration.
+  const FF_LINE = 'Nice swap! Snap your receipt within 24 hours to get your rebate.'
+
+  it('types the server penny_line instead of Nice swap!', async () => {
+    localStorage.setItem('groflo_first_swap', '1')
+    fetchMock.mockResolvedValue(jsonRes(201, { message: FF_LINE, penny_line: FF_LINE }))
+    const { result, opts } = setup()
+    await act(async () => { await result.current.handleSwapAccept(7, 2) })
+    expect(opts.typePennyHome).toHaveBeenCalledWith(FF_LINE)
+    expect(opts.typePennyHome).not.toHaveBeenCalledWith('Nice swap!')
+    expect(opts.typePennyHome).toHaveBeenLastCalledWith(FF_LINE)
+  })
+
+  it('keeps the penny_line last on a first swap', async () => {
+    fetchMock.mockResolvedValue(jsonRes(201, { message: FF_LINE, penny_line: FF_LINE }))
+    const { result, opts } = setup()
+    await act(async () => { await result.current.handleSwapAccept(7, 2) })
+    expect(opts.setShowFireworks).toHaveBeenCalledWith(true)
+    expect(opts.typePennyHome).toHaveBeenLastCalledWith(FF_LINE)
+  })
+
+  it('still types Nice swap! when the server message is not a penny_line', async () => {
+    localStorage.setItem('groflo_first_swap', '1')
+    fetchMock.mockResolvedValue(jsonRes(201, { message: 'Swapped! You save $1.50. ($1.50 total saved!)' }))
+    const { result, opts } = setup()
+    await act(async () => { await result.current.handleSwapAccept(7, 2) })
+    expect(opts.typePennyHome).toHaveBeenCalledTimes(1)
+    expect(opts.typePennyHome).toHaveBeenCalledWith('Nice swap!')
+  })
+
   it('does not celebrate again when the legacy first-swap key exists', async () => {
     localStorage.setItem('thriftly_first_swap', '1')
     fetchMock.mockResolvedValue(jsonRes(200, {}))

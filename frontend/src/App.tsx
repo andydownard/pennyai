@@ -23,7 +23,8 @@ import { useKeyboardOpen } from './hooks/useKeyboardOpen'
 import { useAuthState, type MeResponse } from './hooks/useAuthState'
 import { useSettingsState } from './hooks/useSettingsState'
 import { useSwapState, type SkippedItem } from './hooks/useSwapState'
-import { useListState } from './hooks/useListState'
+import { useListState, checkedIds } from './hooks/useListState'
+import { pennyAwaitsAnswer } from './pennyBar'
 import { useChatState } from './hooks/useChatState'
 import { useListStream } from './hooks/useListStream'
 
@@ -38,6 +39,7 @@ import { PennyBar } from './components/PennyBar'
 import { NPSSurveyModal } from './components/NPSSurveyModal'
 import { track, identify } from './analytics'
 import { TripPlannerSheet, type ShoppingTrip } from './components/TripPlannerSheet'
+import { DietarySheet } from './components/DietarySheet'
 import { ItemEditSheet } from './components/ItemEditSheet'
 import { SettingsScreen } from './components/SettingsScreen'
 import { PageIcon } from './components/PageIcon'
@@ -604,6 +606,8 @@ function AppInner() {
     onboardingNameAsked, onboardingShareMentioned,
     onboardingSwapsMentioned,
     onboardingLinkEmailMentioned,
+    onboardingDietAsked,
+    dietarySheetOpen, closeDietarySheet, handleDietarySaved, handleDietaryFailed,
     nameInputMode,
     typePennyHome,
     handleSendChat,
@@ -643,6 +647,12 @@ function AppInner() {
 
   // Wire refs for chat state
   typePennyHomeRef.current = typePennyHome
+  // The buttons in Penny's bar now, for showChimeIn: an ambient chime that arrives later (the
+  // quote fetch) must see the bar as it is then.
+  const homePennyBtnsRef = useRef(homePennyBtns)
+  homePennyBtnsRef.current = homePennyBtns
+  // True while the chime in pennyChimeIn is ambient (a check-off or department chime).
+  const chimeAmbientRef = useRef(false)
   // G28: the undo window ended. Take the offer out of Penny's bar if it is still there; after an
   // Undo the words "Removed ..." are no longer true, so they go too.
   hideUndoRef.current = (msg, undone) => {
@@ -670,6 +680,7 @@ function AppInner() {
     if (flags.ob_share) { onboardingShareMentioned.current = true; localStorage.setItem('ob_share', '1') }
     if (flags.ob_swaps) { onboardingSwapsMentioned.current = true; localStorage.setItem('ob_swaps', '1') }
     if (flags.ob_link_email) { onboardingLinkEmailMentioned.current = true; localStorage.setItem('ob_link_email', '1') }
+    if (flags.ob_diet) { onboardingDietAsked.current = true; localStorage.setItem('ob_diet', '1') }
   }
 
   const [showWrapped, setShowWrapped] = useState(false)
@@ -763,12 +774,12 @@ function AppInner() {
           }
         }, 600)
         // Skip dept chime-in when entire list is done — the done celebration handles it
-        if (!allChecked) showChimeIn(pickRandom(DEPT_DONE_MESSAGES).replace('{dept}', newlyDone[0]), 3750)
+        if (!allChecked) showChimeIn(pickRandom(DEPT_DONE_MESSAGES).replace('{dept}', newlyDone[0]), 3750, { ambient: true })
       } else if (!allChecked && Math.random() < 0.3) {
         fetch(`/api/penny/quote?context=chime${settingsFirstName ? '&name=' + encodeURIComponent(settingsFirstName) : ''}`)
           .then(r => r.ok ? r.json() : null)
-          .then(data => showChimeIn(data?.quote || pickRandom(CHIME_IN_MESSAGES), 5000))
-          .catch(() => showChimeIn(pickRandom(CHIME_IN_MESSAGES), 5000))
+          .then(data => showChimeIn(data?.quote || pickRandom(CHIME_IN_MESSAGES), 5000, { ambient: true }))
+          .catch(() => showChimeIn(pickRandom(CHIME_IN_MESSAGES), 5000, { ambient: true }))
       }
     }
     // Auto-expand departments that were done but now have unchecked items (user unchecked something)
@@ -1087,7 +1098,12 @@ function AppInner() {
   // updateItem, reloadList — extracted to useListState hook
 
   // Show a Penny chime-in message with auto-clear
-  const showChimeIn = (msg: string, duration = 4000) => {
+  // An ambient chime (check-off, department done) is dropped while Penny's bar holds a question
+  // (asQuestion): it would wipe the answers. Confirmations and the trip chime always show.
+  const showChimeIn = (msg: string, duration = 4000, opts: { ambient?: boolean } = {}) => {
+    const ambient = !!opts.ambient
+    if (ambient && pennyAwaitsAnswer(homePennyBtnsRef.current)) return
+    chimeAmbientRef.current = ambient
     if (chimeInTimer.current) clearTimeout(chimeInTimer.current)
     setPennyChimeIn(msg)
     chimeInTimer.current = setTimeout(() => setPennyChimeIn(null), duration)
@@ -1441,12 +1457,14 @@ function AppInner() {
     if (allDone && !pennyStatus) {
       // Clear any chime-in so the done message takes priority
       if (pennyChimeIn) { setPennyChimeIn(null); if (chimeInTimer.current) { clearTimeout(chimeInTimer.current); chimeInTimer.current = null } }
+      const shownChecked = checkedIds(items)
       const doneBtns = [
         { label: 'Save List', onClick: () => { setShowDoneToast(false); setShowFireworks(false); setSaveNameInput(''); pushModalState(); setShowSaveSheet(true) } },
         // Checked items only. These buttons stay in Penny's bar after a housemate adds an item,
         // and "clear all" would delete that item too. In the done state every item is checked, so
-        // clearing the checked ones is the same list.
-        { label: 'Clear checked items', onClick: () => { setShowDoneToast(false); setShowFireworks(false); handleClearList() } },
+        // clearing the checked ones is the same list. Only the items checked when Penny said so are
+        // sent: one a housemate checks off later is not deleted unseen.
+        { label: 'Clear checked items', onClick: () => { setShowDoneToast(false); setShowFireworks(false); handleClearList(false, shownChecked) } },
       ]
       fetch(`/api/penny/quote?context=done${settingsFirstName ? '&name=' + encodeURIComponent(settingsFirstName) : ''}`)
         .then(r => r.ok ? r.json() : null)
@@ -1460,8 +1478,8 @@ function AppInner() {
       else if ((lastAdded.length > 0 || lastSkipped.length > 0) && toast.type !== 'error' && !hasReviewedRef.current) btns.push({ label: 'Review', onClick: () => { hasReviewedRef.current = true; pushModalState(); setShowReviewSheet(true); clearToast() } })
       typePennyHome(toast.message, btns)
     } else if (pennyChimeIn) {
-      // Don't let chime-ins interrupt an actively typing message
-      if (!homePennyInterval.current) typePennyHome(pennyChimeIn)
+      // Don't let chime-ins interrupt an actively typing message, nor an ambient one a question
+      if (!homePennyInterval.current && !(chimeAmbientRef.current && pennyAwaitsAnswer(homePennyBtns))) typePennyHome(pennyChimeIn)
     } else if (items.length === 0 && !hasGreetedEmpty.current) {
       hasGreetedEmpty.current = true
       if (loginCount <= 1 && !settingsFirstName) {
@@ -1925,6 +1943,8 @@ function AppInner() {
 
   const handleSaveList = async () => {
     if (!saveNameInput.trim()) return
+    // The checked items as the shopper sees them at the tap: only these are cleared after the save.
+    const shownChecked = checkedIds(items)
     try {
       const payload: { name: string; store_name?: string } = { name: saveNameInput.trim() }
       if (saveStoreInput.trim()) payload.store_name = saveStoreInput.trim()
@@ -1936,7 +1956,7 @@ function AppInner() {
       if (data) {
         setShowSaveSheet(false); setSaveNameInput(''); setSaveStoreInput('')
         loadStoreLists().catch(() => {})
-        handleClearList(); typePennyHome('List saved! You can load it anytime.')
+        handleClearList(false, shownChecked); typePennyHome('List saved! You can load it anytime.')
       }
       else showToast('Couldn\'t save your list — please try again', 'error')
     } catch { showToast('Couldn\'t save your list — please try again', 'error') }
@@ -2212,6 +2232,7 @@ function AppInner() {
           onAutotuneToggle={toggleAutotune}
           onStoreOrderToggle={toggleStoreOrder}
           track={track}
+          showToast={showToast}
         />
       </SettingsScreen>
       {renderNavMenu()}
@@ -3202,6 +3223,14 @@ function AppInner() {
           listStyles={listStyles}
         />
       )}
+
+      {/* Allergies and diets: "Yes" on Penny's allergy question (G30) */}
+      <DietarySheet
+        open={dietarySheetOpen}
+        onClose={closeDietarySheet}
+        onSaved={handleDietarySaved}
+        onFailed={handleDietaryFailed}
+      />
 
       {/* NPS Survey Modal — Penny asks */}
       {showNPS && (

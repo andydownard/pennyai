@@ -59,6 +59,17 @@ func initABTables(db dbExecer) error {
 		return err
 	}
 
+	// HYG-17: one row per user per event per test. Rows written before this
+	// index may repeat; the later copies get ':dup:<id>' on the event so they
+	// no longer collide or count as the key metric. No row is deleted.
+	if _, err := db.Exec(`UPDATE ab_events e SET event = e.event || ':dup:' || e.id
+		WHERE EXISTS (SELECT 1 FROM ab_events e2
+			WHERE e2.test_name = e.test_name AND e2.user_id = e.user_id AND e2.event = e.event AND e2.id < e.id)`); err != nil {
+		log.Printf("[schema] WARNING HYG-17 ab_events dedupe failed: %v", err)
+	}
+	createIndexIfNotExists(db, `CREATE UNIQUE INDEX IF NOT EXISTS idx_ab_events_one_per_user
+		ON ab_events(test_name, user_id, event)`)
+
 	// Seed the onboarding A/B test if it doesn't exist
 	db.Exec(`INSERT INTO ab_tests (name, description, variants, key_metric, min_sample_per_variant, measurement_days, traffic_pct)
 		VALUES ('onboarding_v2', 'New onboarding: brand defaults + item-based household invite',
@@ -149,18 +160,37 @@ func abAssignment(db dbExecer, testName string, userID string) (variant, status 
 	return variants[variantIdx], status, nil
 }
 
+// abEventMaxValue bounds an event's value, so one row cannot decide a test.
+const abEventMaxValue = 1000
+
+// clampABValue keeps a value in [0, abEventMaxValue]; NaN and infinities count as 1.
+func clampABValue(v float64) float64 {
+	if math.IsNaN(v) || math.IsInf(v, 0) {
+		return 1
+	}
+	return math.Min(math.Max(v, 0), abEventMaxValue)
+}
+
 // trackABEvent records a metric event for an A/B test. Only an active test
 // collects events: getVariant answers for a resolved test too (its winner), but
-// a resolved test is finished.
+// a resolved test is finished. Only the test's key metric is recorded, the value
+// is clamped, and a user has at most one row per event: a repeat, even a raced
+// one, keeps the first row (idx_ab_events_one_per_user).
 func trackABEvent(db dbExecer, testName string, userID string, event string, value float64) error {
 	variant, status, err := abAssignment(db, testName, userID)
 	if err != nil || status != "active" || variant == "" {
 		return err // Silently skip if test not active
 	}
 
+	// The key-metric and active checks sit in the INSERT itself, so a test
+	// resolved meanwhile records nothing.
 	_, err = db.Exec(
-		`INSERT INTO ab_events (test_name, user_id, variant, event, value) VALUES (?, ?, ?, ?, ?)`,
-		testName, userID, variant, event, value,
+		`INSERT INTO ab_events (test_name, user_id, variant, event, value)
+		 SELECT t.name, ?, ?, t.key_metric, CAST(? AS DOUBLE PRECISION) FROM ab_tests t
+		 WHERE t.name = ? AND t.status = 'active' AND t.key_metric = ?
+		   AND NOT EXISTS (SELECT 1 FROM ab_events e WHERE e.test_name = t.name AND e.user_id = ? AND e.event = t.key_metric)
+		 ON CONFLICT DO NOTHING`,
+		userID, variant, clampABValue(value), testName, event, userID,
 	)
 	return err
 }
@@ -317,15 +347,33 @@ func handleGetVariant(s *Server) http.HandlerFunc {
 	}
 }
 
+// abEventLimiter caps event POSTs per user. Keyed by server and user so separate
+// Server instances never share a bucket.
+var abEventLimiter sync.Map
+
+type abEventKey struct {
+	srv    *Server
+	userID string
+}
+
+const (
+	abEventWindow  = time.Minute
+	abEventMax     = 60
+	abEventMaxName = 64
+)
+
 // handleTrackABEvent records a metric event
 // POST /api/ab/event  { "test": "name", "event": "metric_name", "value": 1.0 }
+//
+// Fire and forget: an event that is not recorded (unknown test, not the test's
+// key metric, a repeat) still answers 200. Over-long names answer 400; more than
+// abEventMax calls a minute from one user answer 429.
 func handleTrackABEvent(s *Server) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		session, ok := s.requireSession(w, r)
 		if !ok {
 			return
 		}
-		_ = session // used below
 
 		var req struct {
 			Test  string  `json:"test"`
@@ -338,6 +386,14 @@ func handleTrackABEvent(s *Server) http.HandlerFunc {
 		}
 		if req.Test == "" || req.Event == "" {
 			writeBadRequest(w, "test and event required")
+			return
+		}
+		if len(req.Test) > abEventMaxName || len(req.Event) > abEventMaxName {
+			writeBadRequest(w, "test or event name too long")
+			return
+		}
+		if checkRateLimitBucket(&abEventLimiter, abEventKey{s, session.UserID}, abEventWindow, abEventMax) {
+			writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "Too many requests. Try again later."})
 			return
 		}
 		if req.Value == 0 {

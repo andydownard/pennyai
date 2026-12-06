@@ -6,16 +6,24 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"unicode/utf8"
 )
 
 // B-R3: the email webhook and the text parser cap inbound text at 8000
-// characters and never write user text to the log.
+// characters and never write user text to the log. Since the owner decision
+// of 2026-12-05 (Panel B, Item 1) an email still over the cap after cleaning
+// is processed up to the cap rather than dropped.
 
-func TestEmailWebhook_OverCapText_AddsNothingAndLogsNoText(t *testing.T) {
+func TestEmailWebhook_OverCapText_ProcessesFirstPartAndLogsNoText(t *testing.T) {
 	server := newTestServer(t)
 	userID := gateUser(t, server)
 	var calls int32
-	server.parseItems = countingMilkParser(&calls)
+	var got string
+	server.parseItems = func(apiKey, text string, images []string) ([]ParsedItem, error) {
+		atomic.AddInt32(&calls, 1)
+		got = text
+		return []ParsedItem{{Name: "Milk", Department: "Dairy & Eggs", Quantity: 1}}, nil
+	}
 	// 8001 runes, multibyte, so a byte count and a rune count disagree.
 	secret := "SECRETOVERCAP"
 	text := secret + strings.Repeat("é", maxParseTextChars+1-len(secret))
@@ -26,16 +34,19 @@ func TestEmailWebhook_OverCapText_AddsNothingAndLogsNoText(t *testing.T) {
 	if rr.Code != 200 {
 		t.Fatalf("status: got %d want 200", rr.Code)
 	}
-	if c := atomic.LoadInt32(&calls); c != 0 {
-		t.Errorf("parseItems calls: got %d want 0", c)
+	if c := atomic.LoadInt32(&calls); c != 1 {
+		t.Errorf("parseItems calls: got %d want 1", c)
 	}
-	if q := milkQuantity(t, server, userID); q != 0 {
-		t.Errorf("milk quantity: got %d want 0", q)
+	if n := utf8.RuneCountInString(got); n != maxParseTextChars {
+		t.Errorf("parser got %d runes, want %d", n, maxParseTextChars)
+	}
+	if q := milkQuantity(t, server, userID); q != 1 {
+		t.Errorf("milk quantity: got %d want 1", q)
 	}
 	var claims int
 	server.db.QueryRow("SELECT COUNT(*) FROM inbound_emails WHERE user_id = ?", userID).Scan(&claims)
-	if claims != 0 {
-		t.Errorf("inbound_emails claims: got %d want 0", claims)
+	if claims != 1 {
+		t.Errorf("inbound_emails claims: got %d want 1", claims)
 	}
 	if strings.Contains(out, secret) {
 		t.Errorf("log holds the email text: %s", out)

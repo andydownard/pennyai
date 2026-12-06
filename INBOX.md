@@ -8,12 +8,19 @@ Raw ideas, observations, and notes. Not yet triaged.
 
 Shipped behaviour is in BACKLOG.md (Shipped, and the 2026-12-05 follow-ups), DESIGN_SPEC.md, SECURITY.md and TECH_DESIGN_PENNY_SWAPS.md section 12.
 
-- **G28 undo window.** The swipe-delete Undo lasts 10 seconds (the panel's figure; the backlog row said 5). Keep 10 s?
-- **House emoji.** The onboarding "Shop together" step now shows a house (🏠) instead of the family emoji. Keep it?
-- **checked_by column.** The list records who claimed an item but not who checked it off. Add a `checked_by` column?
-- **G32 reservation.** fully_free accepts reserve no budget, so more shoppers can accept than the budget pays; verification never overspends. Reserve the budget at accept, or warn before purchase (REB-10)?
-- **AI fallback on billing or key errors.** Only transport errors, 408, 429, 5xx and unreadable or empty replies fall back now. Should Anthropic's 400, 401 or 404 for a billing problem, a revoked key or a retired model fall back too?
-- **Over-cap email.** An inbound email over 8,000 characters is dropped with no reply. Should Penny tell the sender?
+Andy answered every question below on 2026-12-05; the second batch of lanes (Y1 to Y15) shipped the answers. Those lanes raised two new questions for Andy, listed in BACKLOG.md (Follow-ups from the 2026-12-05 batch): what to do with stranded pending fully_free rebates, and whether a receipt must postdate the swap accept.
+
+### Decided (Andy, 2026-12-05)
+
+- **G28 undo window.** _Decided 2026-12-05:_ 5 seconds (`UNDO_WINDOW_MS`, Y1).
+- **House emoji.** _Decided 2026-12-05:_ keep the house (🏠) on the onboarding "Shop together" step.
+- **checked_by column.** _Decided 2026-12-05:_ add it. `list_items.checked_by` and `checked_at` shipped with Y2; how to show the checker waits on a panel.
+- **G32 reservation.** _Decided 2026-12-05:_ a fully_free accept reserves the budget for 24 hours (Y3; TECH_DESIGN_PENNY_SWAPS.md 12.8).
+- **AI fallback on billing or key errors.** _Decided 2026-12-05:_ billing, key and model errors fall back to the next provider (Y4; SECURITY.md).
+- **Over-cap email.** _Decided 2026-12-05:_ tell the sender. Andy added that a real email should not hit the cap at all, so the text is cleaned of reply history, quoted lines and signatures before the cap applies; text still over it is cut, the first part is processed, and Penny sends one reply (Y5; SECURITY.md).
+- **Late receipt, budget left.** _Decided 2026-12-05:_ a receipt that arrives after the 24-hour hold lapsed is paid from free budget (Y3, Y14).
+- **Late receipt, no budget left.** _Decided 2026-12-05:_ the rebate ends, and Earnings tells the shopper the swap ended and to send the receipt within 24 hours next time (Y14).
+- **Budget cuts.** _Decided 2026-12-05:_ a budget is never cut below spent plus reserved. A raise or an unchanged budget always passes, so the rule forbids only a cut (Y14).
 
 ## 2026-12-03 — Decisions for Andy (review remediation run of 2026-12-02)
 

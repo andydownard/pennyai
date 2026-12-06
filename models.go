@@ -90,6 +90,11 @@ type ListItem struct {
 	ClaimedByName    string `json:"claimed_by_name"`
 	SwapSavingsCents int    `json:"swap_savings_cents"`
 	Emoji            string `json:"emoji"`
+	// CheckedByID/CheckedByName name the household member who checked the
+	// item off; null when unchecked, checked before the column existed, or
+	// when the checker is no longer in the owner's household.
+	CheckedByID   *string `json:"checked_by_id"`
+	CheckedByName *string `json:"checked_by_name"`
 }
 
 // SkippedItem represents a parsed item that was not added. Reason indicates why:
@@ -121,6 +126,7 @@ type ParseResponse struct {
 	Checked              []ListItem            `json:"checked,omitempty"`
 	Action               string                `json:"action,omitempty"`
 	Message              string                `json:"message,omitempty"`
+	PennyLine            string                `json:"penny_line,omitempty"` // a line Penny types instead of her default (fully_free accept)
 	BrandDisambiguations []BrandDisambiguation `json:"brand_disambiguations,omitempty"`
 	SavedLists           []SavedListSummary    `json:"saved_lists,omitempty"`
 	PendingSwap          *PendingSwap          `json:"pending_swap,omitempty"`
@@ -221,6 +227,8 @@ type BrandDeal struct {
 	DiscountCents       int    `json:"discount_cents"`
 	TotalBudgetCents    int    `json:"daily_budget_cents"` // JSON tag kept for backward compat (was daily_budget_cents, renamed B15)
 	BudgetSpentCents    int    `json:"budget_spent_cents"`
+	// Held by fully_free accepts awaiting a receipt (REB-10): unavailable, not spent.
+	BudgetReservedCents int    `json:"budget_reserved_cents"`
 	Status              string `json:"status"`
 	StartsAt            string `json:"starts_at"`
 	EndsAt              string `json:"ends_at"`

@@ -23,6 +23,9 @@ export type ListItem = {
   claimed_by_name: string
   swap_savings_cents: number
   emoji: string
+  // Who checked the item off (null when unchecked or unknown). Not shown yet.
+  checked_by_id?: string | null
+  checked_by_name?: string | null
 }
 
 interface ItemRowProps {

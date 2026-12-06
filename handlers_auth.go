@@ -38,20 +38,33 @@ func (defaultClientTransport) RoundTrip(r *http.Request) (*http.Response, error)
 // sendTransactionalEmail sends an HTML email via SendGrid. subject and htmlBody
 // are caller-provided; the from address is always noreply@groflo.io.
 func (s *Server) sendTransactionalEmail(to, subject, htmlBody string) error {
+	return s.sendTransactionalEmailWithHeaders(to, subject, "", htmlBody, nil)
+}
+
+// sendTransactionalEmailWithHeaders is sendTransactionalEmail with an
+// optional plain-text part (sent first when not empty) and optional extra
+// headers (personalizations[0].headers). With "" and nil the payload is the
+// one sendTransactionalEmail has always sent.
+func (s *Server) sendTransactionalEmailWithHeaders(to, subject, textBody, htmlBody string, headers map[string]string) error {
+	personalization := map[string]interface{}{
+		"to":      []map[string]string{{"email": to}},
+		"subject": subject,
+	}
+	if len(headers) > 0 {
+		personalization["headers"] = headers
+	}
+	content := []map[string]string{}
+	if textBody != "" {
+		content = append(content, map[string]string{"type": "text/plain", "value": textBody})
+	}
+	content = append(content, map[string]string{"type": "text/html", "value": htmlBody})
 	payload := map[string]interface{}{
-		"personalizations": []map[string]interface{}{
-			{
-				"to":      []map[string]string{{"email": to}},
-				"subject": subject,
-			},
-		},
+		"personalizations": []map[string]interface{}{personalization},
 		"from": map[string]string{
 			"email": "noreply@groflo.io",
 			"name":  "Groflo",
 		},
-		"content": []map[string]string{
-			{"type": "text/html", "value": htmlBody},
-		},
+		"content": content,
 	}
 	body, _ := json.Marshal(payload)
 	req, err := http.NewRequest("POST", sendGridURL, strings.NewReader(string(body)))
@@ -242,7 +255,10 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 }
 
 // listItemColumns is the shared SELECT column list for list_items queries.
-const listItemColumns = "li.id, li.name, li.brand, li.department, li.quantity, li.size, li.notes, li.source, li.checked, li.urgent, li.created_at, COALESCE(u.name,''), li.claimed_by, COALESCE(cu.name,''), li.swap_savings_cents, li.emoji"
+const listItemColumns = "li.id, li.name, li.brand, li.department, li.quantity, li.size, li.notes, li.source, li.checked, li.urgent, li.created_at, COALESCE(u.name,''), li.claimed_by, COALESCE(cu.name,''), li.swap_savings_cents, li.emoji, ckb.id, ckb.name"
 
 // listItemJoins is the shared FROM/JOIN clause for list_items queries.
-const listItemJoins = "list_items li JOIN users u ON u.id = li.user_id LEFT JOIN users cu ON cu.id = li.claimed_by"
+const listItemJoins = "list_items li JOIN users u ON u.id = li.user_id LEFT JOIN users cu ON cu.id = li.claimed_by" +
+	// The checker is shown only while they are the owner or in the owner's
+	// household, so a name never follows an item into another household.
+	" LEFT JOIN users ckb ON ckb.id = li.checked_by AND (ckb.id = li.user_id OR ckb.household_id = u.household_id)"

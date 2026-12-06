@@ -2,7 +2,7 @@
 // words the brand forbids (CLAUDE.md vocabulary table). Run: npm run lint:vocab
 //
 // "User-facing" means string literals and JSX text. Comments and test files are
-// not checked. "family" is deliberately absent until bug B-R1 is fixed.
+// not checked.
 import { readdirSync, readFileSync, statSync } from 'node:fs'
 import { join, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -13,6 +13,8 @@ export const FORBIDDEN = [
   { re: /\bbot\b/i, label: 'bot' },
   { re: /\bThriftly\b/i, label: 'Thriftly' },
   { re: /\bthrift\.ly\b/i, label: 'thrift.ly' },
+  { re: /\bfamily\b/i, label: 'family' },
+  { re: /\bfamilies\b/i, label: 'families' },
 ]
 
 // Splits source into string-literal bodies and the remaining code, dropping

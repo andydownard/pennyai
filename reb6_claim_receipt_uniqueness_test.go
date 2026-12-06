@@ -3,7 +3,6 @@ package main
 import (
 	"fmt"
 	"net/http"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -500,12 +499,12 @@ func TestREB6_MigrationDedupesExistingRows(t *testing.T) {
 	}
 }
 
-// G32: fully_free accepts debit nothing, so concurrent accepts from two
-// households both pass the accept-time budget read by design. The brand's money
-// is protected where it moves: verification claims the rebate and debits the
-// budget with one conditional UPDATE in one transaction. With budget for one
-// verification, two concurrent verifies from two users settle exactly one.
-func TestG32_FullyFreeConcurrentAcceptsAndVerifiesNeverOverspend(t *testing.T) {
+// G32 / REB-10 (owner decision 2026-12-05): a fully_free accept reserves the
+// rebate plus the platform fee for 24 hours. With budget for one rebate, two
+// concurrent accepts from two users leave exactly one accepted and the other
+// refused; the winner's verification consumes the reservation, so the budget
+// is spent once and never past its total.
+func TestG32_FullyFreeConcurrentAcceptsReserveBudgetAndVerifyPays(t *testing.T) {
 	server := newTestServer(t)
 	users := []string{"user-1", "user-2"}
 	var cookies [][]*http.Cookie
@@ -514,7 +513,7 @@ func TestG32_FullyFreeConcurrentAcceptsAndVerifiesNeverOverspend(t *testing.T) {
 		tok, _ := server.sessions.CreateSession(u, fmt.Sprintf("555000000%d", i), "phone")
 		cookies = append(cookies, []*http.Cookie{{Name: "session", Value: tok}})
 	}
-	// Budget covers exactly one verification: 500 rebate + 100 fee.
+	// Budget covers exactly one rebate: 500 rebate + 100 fee.
 	dealID := createFullyFreeDeal(t, server, "Acme", "Acme Organic Milk", "milk", 500, 600)
 	for i, u := range users {
 		server.db.Exec("INSERT INTO list_items (id, user_id, name, department) VALUES (?, ?, 'Milk', 'Dairy')", i+1, u)
@@ -527,46 +526,39 @@ func TestG32_FullyFreeConcurrentAcceptsAndVerifiesNeverOverspend(t *testing.T) {
 			map[string]interface{}{"text": "accept_swap", "swap_deal_id": dealID, "swap_item_id": i + 1}, cookies[i])
 		acceptCodes[i] = rr.Code
 	})
+	winner := -1
 	for i, c := range acceptCodes {
-		if c != http.StatusCreated {
-			t.Fatalf("accept %d: got %d, want 201", i, c)
+		switch c {
+		case http.StatusCreated:
+			if winner >= 0 {
+				t.Fatalf("two accepts reserved a budget for one: %v", acceptCodes)
+			}
+			winner = i
+		case http.StatusBadRequest:
+		default:
+			t.Fatalf("accept %d: got %d, want 201 or 400", i, c)
 		}
 	}
-	var spent int
-	server.db.QueryRow("SELECT budget_spent_cents FROM brand_deals WHERE id = ?", dealID).Scan(&spent)
-	if spent != 0 {
-		t.Fatalf("fully_free accept debited the budget: %d", spent)
+	if winner < 0 {
+		t.Fatalf("no accept succeeded: %v", acceptCodes)
+	}
+	var spent, reserved, rebates int
+	server.db.QueryRow("SELECT budget_spent_cents, budget_reserved_cents FROM brand_deals WHERE id = ?", dealID).Scan(&spent, &reserved)
+	server.db.QueryRow("SELECT COUNT(*) FROM swap_rebates WHERE deal_id = ?", dealID).Scan(&rebates)
+	if spent != 0 || reserved != 600 || rebates != 1 {
+		t.Fatalf("after accepts: spent %d reserved %d rebates %d, want 0, 600, 1", spent, reserved, rebates)
 	}
 
-	rebateIDs := make([]int, len(users))
-	for i, u := range users {
-		server.db.QueryRow("SELECT id FROM swap_rebates WHERE deal_id = ? AND user_id = ?", dealID, u).Scan(&rebateIDs[i])
-		if rebateIDs[i] == 0 {
-			t.Fatalf("no rebate for %s", u)
-		}
-		seedVerifiedReceiptClaim(t, server, u, rebateIDs[i], 500)
+	var rebateID int
+	server.db.QueryRow("SELECT id FROM swap_rebates WHERE deal_id = ? AND user_id = ?", dealID, users[winner]).Scan(&rebateID)
+	seedVerifiedReceiptClaim(t, server, users[winner], rebateID, 500)
+	rr := doRequest(server.handleFullyFreeReceiptVerify, "POST", "/api/receipt/verify",
+		map[string]interface{}{"rebate_id": rebateID}, cookies[winner])
+	if rr.Code != http.StatusOK {
+		t.Fatalf("winner's verify: got %d %s, want 200", rr.Code, rr.Body.String())
 	}
-
-	var mu sync.Mutex
-	codes := map[int]int{}
-	hammer(t, len(users), func(i int) {
-		rr := doRequest(server.handleFullyFreeReceiptVerify, "POST", "/api/receipt/verify",
-			map[string]interface{}{"rebate_id": rebateIDs[i]}, cookies[i])
-		mu.Lock()
-		codes[rr.Code]++
-		mu.Unlock()
-	})
-	if codes[http.StatusOK] != 1 || codes[http.StatusBadRequest] != 1 {
-		t.Errorf("verify outcomes: got %v, want one 200 and one 400 (budget exhausted)", codes)
-	}
-	server.db.QueryRow("SELECT budget_spent_cents FROM brand_deals WHERE id = ?", dealID).Scan(&spent)
-	if spent != 600 {
-		t.Errorf("budget_spent_cents: got %d, want 600 (never past the budget)", spent)
-	}
-	var verified, waiting int
-	server.db.QueryRow("SELECT COUNT(*) FROM swap_rebates WHERE deal_id = ? AND status = 'verified'", dealID).Scan(&verified)
-	server.db.QueryRow("SELECT COUNT(*) FROM swap_rebates WHERE deal_id = ? AND status = 'pending_purchase'", dealID).Scan(&waiting)
-	if verified != 1 || waiting != 1 {
-		t.Errorf("rebates: %d verified, %d pending_purchase; want 1 and 1 (loser rolled back)", verified, waiting)
+	server.db.QueryRow("SELECT budget_spent_cents, budget_reserved_cents FROM brand_deals WHERE id = ?", dealID).Scan(&spent, &reserved)
+	if spent != 600 || reserved != 0 {
+		t.Errorf("after verify: spent %d reserved %d, want 600 and 0 (never past the budget)", spent, reserved)
 	}
 }

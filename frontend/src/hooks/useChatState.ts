@@ -7,6 +7,7 @@ import type { ListItem } from '../components/ItemRow'
 import type { SwapOffer } from '../components/SwapCard'
 import type { DisambigItem, SkippedItem } from './useSwapState'
 import { DEPARTMENTS } from '../styles'
+import { asQuestion } from '../pennyBar'
 
 // Commodity items that should skip brand disambiguation when auto-assigned
 const COMMODITY_KEYWORDS = new Set([
@@ -118,7 +119,10 @@ export function useChatState(options: UseChatStateOptions) {
   const onboardingShareMentioned = useRef(localStorage.getItem('ob_share') === '1')
   const onboardingSwapsMentioned = useRef(localStorage.getItem('ob_swaps') === '1')
   const onboardingLinkEmailMentioned = useRef(localStorage.getItem('ob_link_email') === '1')
+  const onboardingDietAsked = useRef(localStorage.getItem('ob_diet') === '1')
   const nameInputMode = useRef(false)
+  // The "Allergies and diets" sheet, opened by "Yes" on the allergy question.
+  const [dietarySheetOpen, setDietarySheetOpen] = useState(false)
 
   const syncOnboardingFlags = () => {
     const flags: Record<string, string> = {}
@@ -126,6 +130,7 @@ export function useChatState(options: UseChatStateOptions) {
     if (onboardingShareMentioned.current) flags.ob_share = '1'
     if (onboardingSwapsMentioned.current) flags.ob_swaps = '1'
     if (onboardingLinkEmailMentioned.current) flags.ob_link_email = '1'
+    if (onboardingDietAsked.current) flags.ob_diet = '1'
     fetchAPI('/api/settings', {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
@@ -205,7 +210,7 @@ export function useChatState(options: UseChatStateOptions) {
             optRef.current.handleLoadSavedList(sl.id, 'merge')
           },
         }))
-        typePennyHome(pennyMsg, btns)
+        typePennyHome(pennyMsg, asQuestion(btns))
         return
       }
     } else if (action === 'delete_saved_list') {
@@ -226,12 +231,12 @@ export function useChatState(options: UseChatStateOptions) {
           btns.push({ label: `Clear entire list (${totalCount} items)`, onClick: () => { optRef.current.handleClearList(true, allIds); typePennyHome('List cleared!') } })
         }
         btns.push({ label: 'Cancel', onClick: () => typePennyHome('No problem, your list is safe!') })
-        typePennyHome(pennyMsg || `You have ${checkedCount} checked and ${totalCount - checkedCount} unchecked item${totalCount - checkedCount !== 1 ? 's' : ''}. What would you like to clear?`, btns)
+        typePennyHome(pennyMsg || `You have ${checkedCount} checked and ${totalCount - checkedCount} unchecked item${totalCount - checkedCount !== 1 ? 's' : ''}. What would you like to clear?`, asQuestion(btns))
       } else {
-        typePennyHome(pennyMsg || `Clear all ${totalCount} item${totalCount !== 1 ? 's' : ''} from your list?`, [
+        typePennyHome(pennyMsg || `Clear all ${totalCount} item${totalCount !== 1 ? 's' : ''} from your list?`, asQuestion([
           { label: `Yes, clear all ${totalCount} items`, onClick: () => { optRef.current.handleClearList(true, allIds); typePennyHome('List cleared!') } },
           { label: 'Cancel', onClick: () => typePennyHome('No problem, your list is safe!') },
-        ])
+        ]))
       }
       return
     } else if (action === 'search') {
@@ -241,7 +246,7 @@ export function useChatState(options: UseChatStateOptions) {
       }
       return
     } else if (action === 'done_shopping') {
-      typePennyHome(pennyMsg || 'Nice trip! Snap your receipt and I\'ll check off what you got.', [
+      typePennyHome(pennyMsg || 'Nice trip! Snap your receipt and I\'ll check off what you got.', asQuestion([
         {
           label: 'Snap receipt',
           // Only the receipt input sends a receipt, so there is no mode to arm here.
@@ -250,7 +255,7 @@ export function useChatState(options: UseChatStateOptions) {
           },
         },
         { label: 'Skip', onClick: () => typePennyHome('All good! Happy shopping!') },
-      ])
+      ]))
       return
     } else if (action === 'receipt_processed') {
       if (checkedItems.length > 0) {
@@ -418,11 +423,23 @@ export function useChatState(options: UseChatStateOptions) {
         localStorage.setItem('ob_name', '1')
         syncOnboardingFlags()
         setTimeout(() => {
-          typePennyHome("By the way, what should I call you?", [
+          typePennyHome("By the way, what should I call you?", asQuestion([
             { label: 'Skip', onClick: () => { nameInputMode.current = false; typePennyHome("No worries! Just keep adding items.") } },
-          ])
+          ]))
           nameInputMode.current = true
         }, 2500)
+      }
+      // After 2nd item on list: ask about allergies and diets (G30)
+      else if (!onboardingDietAsked.current && items.length + addedItems.length >= 2) {
+        onboardingDietAsked.current = true
+        localStorage.setItem('ob_diet', '1')
+        syncOnboardingFlags()
+        setTimeout(() => {
+          typePennyHome('Does anyone in your household have a food allergy or special diet?', asQuestion([
+            { label: 'Yes', onClick: () => setDietarySheetOpen(true) },
+            { label: 'No', onClick: () => typePennyHome('Got it. You can add them later in Penny settings.') },
+          ]))
+        }, 3000)
       }
       // After 3rd item on list: mention sharing
       else if (!onboardingShareMentioned.current && items.length + addedItems.length >= 3) {
@@ -430,10 +447,10 @@ export function useChatState(options: UseChatStateOptions) {
         localStorage.setItem('ob_share', '1')
         syncOnboardingFlags()
         setTimeout(() => {
-          typePennyHome("Want your household on this list too?", [
+          typePennyHome("Want your household on this list too?", asQuestion([
             { label: 'Yes, invite them', onClick: () => optRef.current.handleOpenInviteSheet() },
             { label: 'Just me for now', onClick: () => typePennyHome("Got it — solo mission!") },
-          ])
+          ]))
         }, 3000)
       }
       // After 5+ items on list and haven't mentioned swaps yet
@@ -451,10 +468,10 @@ export function useChatState(options: UseChatStateOptions) {
         localStorage.setItem('ob_link_email', '1')
         syncOnboardingFlags()
         setTimeout(() => {
-          typePennyHome("Add your email and you can forward me any recipe or list. I'll add it for you.", [
+          typePennyHome("Add your email and you can forward me any recipe or list. I'll add it for you.", asQuestion([
             { label: 'Add email', onClick: () => optRef.current.setScreen('profile') },
             { label: 'Maybe later', onClick: () => typePennyHome("Just let me know when you're ready!") },
-          ])
+          ]))
         }, 3500)
       }
     }
@@ -464,6 +481,15 @@ export function useChatState(options: UseChatStateOptions) {
     sendInFlightRef.current = false
     setChatLoading(false)
   }
+
+  // --- Allergies and diets sheet (opened from the allergy question) ---
+  const closeDietarySheet = () => setDietarySheetOpen(false)
+  const handleDietarySaved = () => {
+    setDietarySheetOpen(false)
+    typePennyHome("Got it. I'll remember that.")
+  }
+  // The sheet stays open with the choices kept.
+  const handleDietaryFailed = () => typePennyHome('Something went wrong. Try again.')
 
   // --- Main chat send handler ---
   const handleSendChat = async () => {
@@ -678,7 +704,9 @@ export function useChatState(options: UseChatStateOptions) {
     onboardingNameAsked, onboardingShareMentioned,
     onboardingSwapsMentioned,
     onboardingLinkEmailMentioned,
+    onboardingDietAsked,
     nameInputMode, syncOnboardingFlags,
+    dietarySheetOpen, closeDietarySheet, handleDietarySaved, handleDietaryFailed,
     // Functions
     typePennyHome,
     handleSendChat,

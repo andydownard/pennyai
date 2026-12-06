@@ -301,23 +301,23 @@ func (s *Server) runDailyMetricsLoop() {
 	time.Sleep(10 * time.Minute)
 
 	yesterday := time.Now().AddDate(0, 0, -1).Format("2006-01-02")
-	s.processDailyMetrics(yesterday)
-	s.processChurnSignals()
-	s.processUserCohorts()
-	s.processMarketplaceHealth()
-	s.processSegmentAnalysis()
-	s.processCategoryAlerts()
+	safely("processDailyMetrics", func() { s.processDailyMetrics(yesterday) })
+	safely("processChurnSignals", s.processChurnSignals)
+	safely("processUserCohorts", s.processUserCohorts)
+	safely("processMarketplaceHealth", s.processMarketplaceHealth)
+	safely("processSegmentAnalysis", s.processSegmentAnalysis)
+	safely("processCategoryAlerts", s.processCategoryAlerts)
 
 	ticker := time.NewTicker(24 * time.Hour)
 	defer ticker.Stop()
 	for range ticker.C {
 		yesterday = time.Now().AddDate(0, 0, -1).Format("2006-01-02")
-		s.processDailyMetrics(yesterday)
-		s.processChurnSignals()
-		s.processUserCohorts()
-		s.processMarketplaceHealth()
-		s.processSegmentAnalysis()
-		s.processCategoryAlerts()
+		safely("processDailyMetrics", func() { s.processDailyMetrics(yesterday) })
+		safely("processChurnSignals", s.processChurnSignals)
+		safely("processUserCohorts", s.processUserCohorts)
+		safely("processMarketplaceHealth", s.processMarketplaceHealth)
+		safely("processSegmentAnalysis", s.processSegmentAnalysis)
+		safely("processCategoryAlerts", s.processCategoryAlerts)
 	}
 }
 
@@ -592,6 +592,7 @@ func (s *Server) processUserCohorts() {
 	rows, err = s.db.Query(`
 		SELECT user_id, COALESCE(SUM(amount_cents), 0) as total_savings
 		FROM swap_rebates
+		WHERE `+rebateCountsTowardSavingsSQL+`
 		GROUP BY user_id
 	`)
 	if err != nil {

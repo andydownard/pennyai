@@ -42,6 +42,13 @@ func (s *Server) handleSwapAction(w http.ResponseWriter, req ParseAndAddRequest,
 		// holds a pooled connection while it waits for a second one (REB-2).
 		householdAllergens := s.getHouseholdAllergens(session.UserID)
 
+		// Release this deal's lapsed fully_free reservations first (REB-10), in
+		// their own transactions, so budget freed at 24 hours is usable now
+		// rather than at the next background sweep.
+		if req.SwapDealID > 0 { // 0 would sweep every deal
+			s.releaseExpiredFullyFreeReservations(req.SwapDealID)
+		}
+
 		// Wrap entire accept in a transaction — budget check + mutations are atomic (B11 fix)
 		tx, err := s.db.Begin()
 		if err != nil {
@@ -53,18 +60,18 @@ func (s *Server) handleSwapAction(w http.ResponseWriter, req ParseAndAddRequest,
 
 		// Verify deal is active and read deal data — inside tx for atomicity
 		var offerBrand, offerProduct, status, dealType, trialProductName, trialSize, allergenNotes string
-		var discountCents, budgetTotal, budgetSpent, quantityOffered, maxRebateCents, requireVerifiedIdentity int
+		var discountCents, budgetTotal, budgetSpent, quantityOffered, maxRebateCents, requireVerifiedIdentity, platformFeeCents int
 		err = tx.QueryRow(
 			`SELECT offer_brand, offer_product, discount_cents, total_budget_cents, budget_spent_cents, status,
 			        deal_type, quantity_offered, trial_product_name, trial_size, max_rebate_cents,
-			        COALESCE(allergen_notes, ''), require_verified_identity
+			        COALESCE(allergen_notes, ''), require_verified_identity, platform_fee_cents
 			 FROM brand_deals WHERE id = ?
 			   AND (starts_at <= datetime('now') OR starts_at IS NULL)
 			   AND (ends_at IS NULL OR ends_at >= datetime('now'))`,
 			req.SwapDealID,
 		).Scan(&offerBrand, &offerProduct, &discountCents, &budgetTotal, &budgetSpent, &status,
 			&dealType, &quantityOffered, &trialProductName, &trialSize, &maxRebateCents,
-			&allergenNotes, &requireVerifiedIdentity)
+			&allergenNotes, &requireVerifiedIdentity, &platformFeeCents)
 		if err != nil || status != "active" {
 			writeBadRequest(w, "Deal no longer available")
 			return
@@ -157,9 +164,30 @@ func (s *Server) handleSwapAction(w http.ResponseWriter, req ParseAndAddRequest,
 		}
 		swapEventID, _ := result.LastInsertId()
 
-		// For fully_free deals: NO budget deduction on accept — debit happens on receipt verification
+		// fully_free deals debit nothing on accept: they reserve the most the
+		// rebate can cost (max rebate + platform fee) for 24 hours (REB-10), and
+		// verification moves the reservation to spent. The conditional UPDATE
+		// counts every live reservation, so a budget for one rebate takes one
+		// accept however many arrive at once.
 		isFullyFree := dealType == "fully_free"
-		if !isFullyFree {
+		reserveCents := 0
+		if isFullyFree {
+			reserveCents = maxRebateCents + platformFeeCents
+			result, err := tx.Exec(
+				`UPDATE brand_deals SET budget_reserved_cents = budget_reserved_cents + ?
+				 WHERE id = ? AND (total_budget_cents = 0 OR budget_spent_cents + budget_reserved_cents + ? <= total_budget_cents)`,
+				reserveCents, req.SwapDealID, reserveCents,
+			)
+			if err != nil {
+				log.Printf("[swaps] failed to reserve deal %d budget: %v", req.SwapDealID, err)
+				writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to process swap"})
+				return
+			}
+			if rows, _ := result.RowsAffected(); rows == 0 {
+				writeBadRequest(w, "Deal budget exhausted")
+				return // deferred tx.Rollback() discards the accepted event
+			}
+		} else {
 			// Atomic budget increment — conditional UPDATE prevents overspend under concurrency
 			if budgetTotal > 0 {
 				result, err := tx.Exec(
@@ -257,16 +285,21 @@ func (s *Server) handleSwapAction(w http.ResponseWriter, req ParseAndAddRequest,
 		// The accepted swap_events row was already claimed at the top of this
 		// transaction; swapEventID comes from there.
 
-		// Insert rebate ledger entry — fully_free uses 'pending_purchase' status (budget debit deferred to verification)
+		// Insert rebate ledger entry — fully_free uses 'pending_purchase' status
+		// and records the reservation it holds (budget debit deferred to verification)
 		rebateStatus := "pending"
 		rebateAmount := discountCents
 		if isFullyFree {
 			rebateStatus = "pending_purchase"
 			rebateAmount = maxRebateCents // will be adjusted on receipt verification
 		}
+		// reserved_until is on the database clock, the clock the sweep compares
+		// against; NULL when the rebate holds nothing.
 		if _, err := tx.Exec(
-			"INSERT INTO swap_rebates (user_id, swap_event_id, deal_id, amount_cents, status) VALUES (?, ?, ?, ?, ?)",
-			session.UserID, swapEventID, req.SwapDealID, rebateAmount, rebateStatus,
+			`INSERT INTO swap_rebates (user_id, swap_event_id, deal_id, amount_cents, status, reserved_cents, reserved_until)
+			 VALUES (?, ?, ?, ?, ?, ?, CASE WHEN ? > 0 THEN NOW() + make_interval(secs => ?) END)`,
+			session.UserID, swapEventID, req.SwapDealID, rebateAmount, rebateStatus, reserveCents,
+			reserveCents, fullyFreeReservationTTL.Seconds(),
 		); err != nil {
 			log.Printf("[swaps] failed to insert rebate: %v", err)
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to process swap"})
@@ -315,8 +348,10 @@ func (s *Server) handleSwapAction(w http.ResponseWriter, req ParseAndAddRequest,
 		s.db.QueryRow("SELECT swap_credits_cents FROM users WHERE id = ?", session.UserID).Scan(&newBalance)
 
 		// Record learning signal
-		go s.recordSignal(session.UserID, "swap_accepted", offerBrand, fmt.Sprintf("%d", discountCents), map[string]interface{}{
-			"deal_id": req.SwapDealID, "deal_type": dealType, "discount_cents": discountCents,
+		safeGo("recordSignal", func() {
+			s.recordSignal(session.UserID, "swap_accepted", offerBrand, fmt.Sprintf("%d", discountCents), map[string]interface{}{
+				"deal_id": req.SwapDealID, "deal_type": dealType, "discount_cents": discountCents,
+			})
 		})
 
 		resp.Action = "swap_accepted"
@@ -327,7 +362,11 @@ func (s *Server) handleSwapAction(w http.ResponseWriter, req ParseAndAddRequest,
 		case "trial":
 			resp.Message = fmt.Sprintf("Free trial added! %s (%s). You save $%.2f. ($%.2f total saved!)", trialProductName, trialSize, float64(discountCents)/100, float64(newBalance)/100)
 		case "fully_free":
-			resp.Message = fmt.Sprintf("It's FREE! Add %s %s to your cart — scan your receipt after purchase to get $%.2f back.", offerBrand, offerProduct, float64(maxRebateCents)/100)
+			// Penny types this line (PANEL-C C): the shopper hears the window
+			// the moment they accept. penny_line is set for fully_free only,
+			// so every other accept still types "Nice swap!".
+			resp.Message = fullyFreeAcceptMessage(fullyFreeReservationTTL)
+			resp.PennyLine = resp.Message
 		default:
 			resp.Message = fmt.Sprintf("Swapped! You save $%.2f. ($%.2f total saved!)", float64(discountCents)/100, float64(newBalance)/100)
 		}
@@ -348,8 +387,10 @@ func (s *Server) handleSwapAction(w http.ResponseWriter, req ParseAndAddRequest,
 			ON CONFLICT(user_id, deal_id) DO UPDATE SET decline_count = swap_suppressions.decline_count + 1`,
 			session.UserID, req.SwapDealID)
 
-		go s.recordSignal(session.UserID, "swap_declined", "", req.DeclineReason, map[string]interface{}{
-			"deal_id": req.SwapDealID, "reason": req.DeclineReason,
+		safeGo("recordSignal", func() {
+			s.recordSignal(session.UserID, "swap_declined", "", req.DeclineReason, map[string]interface{}{
+				"deal_id": req.SwapDealID, "reason": req.DeclineReason,
+			})
 		})
 
 		resp.Action = "swap_declined"
@@ -357,7 +398,7 @@ func (s *Server) handleSwapAction(w http.ResponseWriter, req ParseAndAddRequest,
 	}
 
 	writeJSON(w, http.StatusCreated, resp)
-	go s.broadcastListUpdate(getUserHouseholdID(s.db, session.UserID), session.UserID)
+	s.goBroadcastListUpdate(getUserHouseholdID(s.db, session.UserID), session.UserID)
 }
 
 // handleReceiptScan processes receipt photo scanning and cross-references against the list.
@@ -367,8 +408,11 @@ func (s *Server) handleReceiptScan(w http.ResponseWriter, session Session, image
 		return
 	}
 
-	// Rate limit: 3/day, 10/week
-	if checkReceiptRateLimit(session.UserID) {
+	// Rate limit: receipt slots (3/day, 10/week) and verdict attempts
+	// (10/day, 20/week). A provider-side receipt_unverified gives its slot
+	// back below.
+	slot, blocked := reserveReceiptSlot(session.UserID)
+	if blocked {
 		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "You've reached the receipt scanning limit. Try again tomorrow."})
 		return
 	}
@@ -439,8 +483,20 @@ func (s *Server) handleReceiptScan(w http.ResponseWriter, session Session, image
 		// receipt_unverified (no usable verdict from the model that saw the
 		// photo) takes the generic failure reply: nothing is checked off and
 		// no receipt is recorded, so no swap is verified from it.
+		// A failure of the provider or its account, not the image, does not
+		// use one of the day's slots; the attempt still counts. A refusal, a
+		// content 4xx or an unusable reply keeps the slot (the image can
+		// cause each).
 		if errors.Is(err, errReceiptUnverified) {
-			log.Printf("[receipt] no verdict for user %s: %v", session.UserID, err)
+			if receiptFailureIsProviderSide(err) {
+				releaseReceiptSlot(session.UserID, slot)
+			}
+			class := "none" // no provider error: a transport failure or an unusable reply
+			var pe *providerError
+			if errors.As(err, &pe) {
+				class = aiFailureClass(err)
+			}
+			log.Printf("[receipt] no verdict for user %s (class=%s): %v", session.UserID, class, err)
 		} else {
 			log.Printf("[receipt] parse error for user %s: %v", session.UserID, err)
 		}
@@ -478,7 +534,7 @@ func (s *Server) handleReceiptScan(w http.ResponseWriter, session Session, image
 	for _, matchName := range matchedNames {
 		for _, item := range currentItems {
 			if strings.EqualFold(item.Name, matchName) && !item.Checked {
-				s.db.Exec("UPDATE list_items SET checked = 1 WHERE id = ?", item.ID)
+				s.db.Exec("UPDATE list_items SET checked = 1, checked_by = ?, checked_at = CURRENT_TIMESTAMP WHERE id = ? AND checked = 0", session.UserID, item.ID)
 				recordModification(s.db, item.ID, session.UserID, "checked", "receipt scan", "app")
 				item.Checked = true
 				checkedItems = append(checkedItems, item)
@@ -494,7 +550,7 @@ func (s *Server) handleReceiptScan(w http.ResponseWriter, session Session, image
 		if enhance == nil {
 			enhance = s.processReceiptEnhanced
 		}
-		go enhance(session.UserID, receiptID, matchedNames, images)
+		safeGo("receiptEnhancer", func() { enhance(session.UserID, receiptID, matchedNames, images) })
 	}
 
 	resp := ParseResponse{
@@ -509,5 +565,5 @@ func (s *Server) handleReceiptScan(w http.ResponseWriter, session Session, image
 		resp.Message = "I couldn't match any receipt items to your list. You might have already checked them off!"
 	}
 	writeJSON(w, http.StatusCreated, resp)
-	go s.broadcastListUpdate(getUserHouseholdID(s.db, session.UserID), session.UserID)
+	s.goBroadcastListUpdate(getUserHouseholdID(s.db, session.UserID), session.UserID)
 }

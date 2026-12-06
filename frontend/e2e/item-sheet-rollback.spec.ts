@@ -1,5 +1,5 @@
 import { test, expect, type Page } from '@playwright/test'
-import { login, addItemViaAPI } from './helpers'
+import { login, addItemViaAPI, getSessionCookie } from './helpers'
 
 // The item sheet shows the list's copy of the item. When a claim or urgent change
 // fails, the list rolls the item back and the sheet rolls back with it; a failed
@@ -41,5 +41,20 @@ test.describe('item sheet follows the list', () => {
     await sheet.getByRole('combobox', { name: 'Priority' }).selectOption('urgent')
     await expect(page.getByText("Couldn't update that item — please try again").first()).toBeVisible()
     await expect(sheet.getByRole('combobox', { name: 'Priority' })).toHaveValue('normal')
+  })
+
+  test('the sheet closes when a housemate deletes its item', async ({ page }) => {
+    const sheet = await openSheet(page, 'Whole milk')
+    await addItemViaAPI(page, { name: 'Eggs', department: 'Dairy & Eggs' })
+    await expect(page.getByText('Eggs', { exact: true })).toBeVisible({ timeout: 15_000 })
+    await expect(sheet).toBeVisible()
+    // A housemate deletes the milk; the server pushes list-update and the app reloads the list.
+    const cookie = `session=${await getSessionCookie(page)}`
+    const list = (await (await page.request.get('/api/list', { headers: { Cookie: cookie } })).json()) as Array<{ id: number; name: string }>
+    const milk = list.find(i => i.name === 'Whole milk')!
+    expect((await page.request.delete(`/api/list/${milk.id}`, { headers: { Cookie: cookie } })).ok()).toBe(true)
+    await expect(sheet).toHaveCount(0, { timeout: 15_000 })
+    await expect(page.getByText('Whole milk', { exact: true })).toHaveCount(0)
+    await expect(page.getByText('Eggs', { exact: true })).toBeVisible()
   })
 })

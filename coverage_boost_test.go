@@ -642,7 +642,7 @@ func TestNewTests_TrackABEvent_MultipleEvents(t *testing.T) {
 	server.db.Exec(`INSERT INTO ab_tests (name, description, variants, key_metric, min_sample_per_variant, measurement_days, traffic_pct, status)
 		VALUES ('multi_track', 'desc', '["control","variant"]', 'click', 100, 7, 100, 'active')`)
 
-	// Track multiple events for same user — should all be inserted
+	// Track the same event five times for one user: HYG-17 keeps one row
 	for i := 0; i < 5; i++ {
 		err := trackABEvent(server.db, "multi_track", "user-10", "click", 1.0)
 		if err != nil {
@@ -652,8 +652,8 @@ func TestNewTests_TrackABEvent_MultipleEvents(t *testing.T) {
 
 	var count int
 	server.db.QueryRow("SELECT COUNT(*) FROM ab_events WHERE test_name = 'multi_track' AND user_id = 'user-10'").Scan(&count)
-	if count != 5 {
-		t.Errorf("Expected 5 events, got %d", count)
+	if count != 1 {
+		t.Errorf("Expected 1 event (one row per user per event), got %d", count)
 	}
 }
 

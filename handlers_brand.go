@@ -72,6 +72,59 @@ func msgBudgetRebateFee(maxRebateCents, platformFeeCents int) string {
 		(float64(maxRebateCents)+float64(platformFeeCents))/100, float64(maxRebateCents)/100, float64(platformFeeCents)/100)
 }
 
+// msgBudgetBelowCommitted refuses a budget below the money the deal has
+// already committed: spent, plus what fully_free accepts hold for swaps
+// awaiting a receipt (owner decision 9, PANEL-C B). The brand portal and admin
+// deal PUTs both use it. Sums are taken in float64 so they cannot overflow.
+func msgBudgetBelowCommitted(spentCents, reservedCents int) string {
+	return fmt.Sprintf("Budget must be at least $%.2f: $%.2f already spent plus $%.2f held for swaps awaiting a receipt.",
+		(float64(spentCents)+float64(reservedCents))/100, float64(spentCents)/100, float64(reservedCents)/100)
+}
+
+// budgetBelowCommitted reports whether budgetCents (0 = unlimited) cuts the
+// deal's budget (currentCents, 0 = unlimited) below spent + reserved.
+// Decision 9 forbids only a cut: a budget left as it is or raised cuts
+// nothing and is never refused, so edits and raises on a legacy row already
+// below the floor still work. Going from unlimited to a finite budget is a
+// cut. budgetFloorSQL is the same test for an UPDATE's WHERE; it takes the new
+// budget three times.
+func budgetBelowCommitted(budgetCents, currentCents, spentCents, reservedCents int) bool {
+	if budgetCents == 0 || (currentCents != 0 && budgetCents >= currentCents) {
+		return false
+	}
+	return float64(budgetCents) < float64(spentCents)+float64(reservedCents)
+}
+
+const budgetFloorSQL = "(? = 0 OR ? >= budget_spent_cents + budget_reserved_cents OR (total_budget_cents <> 0 AND ? >= total_budget_cents))"
+
+// brandBudgetRereadHook, when set (tests only), runs just before updateBrandDeal
+// re-reads a deal whose UPDATE was refused.
+var brandBudgetRereadHook func()
+
+// msgBrandBudgetDiscount is the brand portal's discount floor.
+const msgBrandBudgetDiscount = "Budget must be at least the discount."
+
+// brandBudgetFloorRefusal names the highest floor a brand's new budget fails,
+// so the brand learns the one number that passes (PANEL-C B4): the discount,
+// one fully_free rebate plus the fee, and spent + reserved. "" when it passes
+// them all.
+func brandBudgetFloorRefusal(budgetCents, currentCents, discountCents int, fullyFree bool, maxRebateCents, platformFeeCents, spentCents, reservedCents int) string {
+	best, msg := -1.0, ""
+	consider := func(floor float64, m string) {
+		if float64(budgetCents) < floor && floor > best {
+			best, msg = floor, m
+		}
+	}
+	consider(float64(discountCents), msgBrandBudgetDiscount)
+	if fullyFree {
+		consider(float64(maxRebateCents)+float64(platformFeeCents), msgBudgetRebateFee(maxRebateCents, platformFeeCents))
+	}
+	if budgetBelowCommitted(budgetCents, currentCents, spentCents, reservedCents) {
+		consider(float64(spentCents)+float64(reservedCents), msgBudgetBelowCommitted(spentCents, reservedCents))
+	}
+	return msg
+}
+
 // fullyFreeBudgetCovers reports whether a fully_free deal's budget pays at
 // least one maximum rebate plus the platform fee. Written as a subtraction so
 // a huge fee cannot overflow the sum into a pass.
@@ -122,7 +175,7 @@ func (s *Server) handleBrandDeals(w http.ResponseWriter, r *http.Request) {
 func (s *Server) getBrandDeals(w http.ResponseWriter, r *http.Request, bs BrandSession) {
 	rows, err := s.db.Query(`
 		SELECT id, competitor_product, offer_brand, offer_product, discount_cents,
-			   total_budget_cents, budget_spent_cents, status, COALESCE(starts_at,''), COALESCE(ends_at,''),
+			   total_budget_cents, budget_spent_cents, budget_reserved_cents, status, COALESCE(starts_at,''), COALESCE(ends_at,''),
 			   offer_price_cents, offer_size, offer_unit_price,
 			   competitor_price_cents, competitor_size, competitor_unit_price,
 			   unit_label, why_bullets, allergen_notes,
@@ -149,7 +202,7 @@ func (s *Server) getBrandDeals(w http.ResponseWriter, r *http.Request, bs BrandS
 		var d BrandDeal
 		if err := rows.Scan(
 			&d.ID, &d.CompetitorProduct, &d.OfferBrand, &d.OfferProduct, &d.DiscountCents,
-			&d.TotalBudgetCents, &d.BudgetSpentCents, &d.Status, &d.StartsAt, &d.EndsAt,
+			&d.TotalBudgetCents, &d.BudgetSpentCents, &d.BudgetReservedCents, &d.Status, &d.StartsAt, &d.EndsAt,
 			&d.OfferPriceCents, &d.OfferSize, &d.OfferUnitPrice,
 			&d.CompetitorPriceCents, &d.CompetitorSize, &d.CompetitorUnitPrice,
 			&d.UnitLabel, &d.WhyBullets, &d.AllergenNotes,
@@ -351,15 +404,16 @@ func (s *Server) createBrandDeal(w http.ResponseWriter, r *http.Request, bs Bran
 func (s *Server) updateBrandDeal(w http.ResponseWriter, r *http.Request, bs BrandSession, dealID int) {
 	// Load the deal, scoped to its owner. Another brand's deal is not found.
 	var status, reviewStatus, allergenNotes, whyBullets, dealType string
-	var categoryID, discountCents, budgetCents, maxRebateCents, platformFeeCents int
+	var categoryID, discountCents, budgetCents, maxRebateCents, platformFeeCents, spentCents, reservedCents int
 	err := s.db.QueryRow(
 		`SELECT status, COALESCE(review_status,''), COALESCE(category_id,0), discount_cents, total_budget_cents,
 		        COALESCE(allergen_notes,''), COALESCE(why_bullets::text,'[]'),
-		        COALESCE(deal_type,''), COALESCE(max_rebate_cents,0), COALESCE(platform_fee_cents,0)
+		        COALESCE(deal_type,''), COALESCE(max_rebate_cents,0), COALESCE(platform_fee_cents,0),
+		        budget_spent_cents, budget_reserved_cents
 		 FROM brand_deals WHERE id = ? AND brand_user_id = ?`,
 		dealID, bs.BrandUserID,
 	).Scan(&status, &reviewStatus, &categoryID, &discountCents, &budgetCents, &allergenNotes, &whyBullets,
-		&dealType, &maxRebateCents, &platformFeeCents)
+		&dealType, &maxRebateCents, &platformFeeCents, &spentCents, &reservedCents)
 	if err == sql.ErrNoRows {
 		writeNotFound(w, "Deal not found")
 		return
@@ -407,15 +461,23 @@ func (s *Server) updateBrandDeal(w http.ResponseWriter, r *http.Request, bs Bran
 		if req.TotalBudgetCents != nil {
 			newBudget = *req.TotalBudgetCents
 		}
-		if refusal := validateDealMoney(s.db, categoryID, newDiscount, newBudget); refusal != nil {
+		refusal := validateDealMoney(s.db, categoryID, newDiscount, newBudget)
+		if refusal != nil && refusal["error"] != msgBrandBudgetDiscount {
 			writeJSON(w, http.StatusBadRequest, refusal)
 			return
 		}
-		// PUT cannot change max_rebate_cents or platform_fee_cents, so a new
-		// budget is checked against the stored ones.
-		if req.TotalBudgetCents != nil && dealType == "fully_free" &&
-			!fullyFreeBudgetCovers(newBudget, maxRebateCents, platformFeeCents) {
-			writeBadRequest(w, msgBudgetRebateFee(maxRebateCents, platformFeeCents))
+		// A new budget meets every floor, and a refusal names the highest:
+		// the discount, one fully_free rebate plus the fee (PUT cannot change
+		// max_rebate_cents or platform_fee_cents, so the stored ones), and
+		// spent + reserved (decision 9). Fast path: the UPDATE's WHERE decides.
+		if req.TotalBudgetCents != nil {
+			if msg := brandBudgetFloorRefusal(newBudget, budgetCents, newDiscount, dealType == "fully_free",
+				maxRebateCents, platformFeeCents, spentCents, reservedCents); msg != "" {
+				writeBadRequest(w, msg)
+				return
+			}
+		} else if refusal != nil {
+			writeJSON(w, http.StatusBadRequest, refusal)
 			return
 		}
 	}
@@ -491,32 +553,59 @@ func (s *Server) updateBrandDeal(w http.ResponseWriter, r *http.Request, bs Bran
 	if req.TotalBudgetCents != nil {
 		where += " AND (COALESCE(deal_type,'') <> 'fully_free' OR ? - COALESCE(platform_fee_cents,0) >= COALESCE(max_rebate_cents,0))"
 		args = append(args, *req.TotalBudgetCents)
+		// Never below what is already spent or held (decision 9), decided
+		// from the row the UPDATE writes, so an accept that reserves between
+		// the read above and this write cannot be undercut.
+		where += " AND " + budgetFloorSQL
+		args = append(args, *req.TotalBudgetCents, *req.TotalBudgetCents, *req.TotalBudgetCents)
 	}
 
 	var newStatus, newReviewStatus string
-	err = s.db.QueryRow(
-		fmt.Sprintf("UPDATE brand_deals SET %s WHERE %s RETURNING status, COALESCE(review_status,'')", strings.Join(sets, ", "), where),
-		args...,
-	).Scan(&newStatus, &newReviewStatus)
-	if err == sql.ErrNoRows {
+	// A refused UPDATE re-reads the row and names the highest floor it fails.
+	// If every floor passes on the re-read (held money was released in
+	// between), it tries once more.
+	for attempt := 0; ; attempt++ {
+		err = s.db.QueryRow(
+			fmt.Sprintf("UPDATE brand_deals SET %s WHERE %s RETURNING status, COALESCE(review_status,'')", strings.Join(sets, ", "), where),
+			args...,
+		).Scan(&newStatus, &newReviewStatus)
+		if err != sql.ErrNoRows {
+			break
+		}
+		if brandBudgetRereadHook != nil {
+			brandBudgetRereadHook()
+		}
 		var now, nowType string
-		var nowRebate, nowFee int
+		var nowRebate, nowFee, nowDiscount, nowBudget, nowSpent, nowReserved int
 		if s.db.QueryRow(
-			`SELECT status, COALESCE(deal_type,''), COALESCE(max_rebate_cents,0), COALESCE(platform_fee_cents,0)
+			`SELECT status, COALESCE(deal_type,''), COALESCE(max_rebate_cents,0), COALESCE(platform_fee_cents,0),
+			        discount_cents, total_budget_cents, budget_spent_cents, budget_reserved_cents
 			 FROM brand_deals WHERE id = ? AND brand_user_id = ?`, dealID, bs.BrandUserID,
-		).Scan(&now, &nowType, &nowRebate, &nowFee) != nil ||
+		).Scan(&now, &nowType, &nowRebate, &nowFee, &nowDiscount, &nowBudget, &nowSpent, &nowReserved) != nil ||
 			now == "deleted" || now == "rejected" {
 			writeConflict(w, "Deal can no longer be edited.")
 			return
 		}
-		// The fully_free clause refused the row: name the stored amounts.
-		if req.TotalBudgetCents != nil && nowType == "fully_free" &&
-			!fullyFreeBudgetCovers(*req.TotalBudgetCents, nowRebate, nowFee) {
-			writeBadRequest(w, msgBudgetRebateFee(nowRebate, nowFee))
+		// A floor refused the row: name the highest, from the amounts stored now.
+		msg := ""
+		if req.TotalBudgetCents != nil {
+			d := nowDiscount
+			if req.DiscountCents != nil {
+				d = *req.DiscountCents
+			}
+			msg = brandBudgetFloorRefusal(*req.TotalBudgetCents, nowBudget, d, nowType == "fully_free",
+				nowRebate, nowFee, nowSpent, nowReserved)
+		} else if req.DiscountCents != nil && *req.DiscountCents > nowBudget {
+			msg = msgBrandBudgetDiscount
+		}
+		if msg != "" {
+			writeBadRequest(w, msg)
 			return
 		}
-		writeBadRequest(w, "Budget must be at least the discount.")
-		return
+		if attempt >= 1 {
+			writeConflict(w, "Failed to update deal")
+			return
+		}
 	}
 	if err != nil {
 		dbError(w, err, "Failed to update deal")
@@ -620,6 +709,9 @@ func (s *Server) handleBrandDashboard(w http.ResponseWriter, r *http.Request) {
 
 	var totalSpentCents int
 	s.db.QueryRow("SELECT COALESCE(SUM(budget_spent_cents), 0) FROM brand_deals WHERE brand_user_id = ?", bs.BrandUserID).Scan(&totalSpentCents)
+	// Held for fully_free accepts awaiting a receipt (REB-10): not spent, not available.
+	var totalReservedCents int
+	s.db.QueryRow("SELECT COALESCE(SUM(budget_reserved_cents), 0) FROM brand_deals WHERE brand_user_id = ?", bs.BrandUserID).Scan(&totalReservedCents)
 
 	var totalSwaps, totalAccepted, totalDeclined int
 	s.db.QueryRow(`SELECT COUNT(*) FROM swap_events se
@@ -710,6 +802,7 @@ func (s *Server) handleBrandDashboard(w http.ResponseWriter, r *http.Request) {
 		"total_declined":      totalDeclined,
 		"accept_rate":         acceptRate,
 		"total_spent_cents":   totalSpentCents,
+		"total_reserved_cents": totalReservedCents,
 		"balance_cents":       balanceCents,
 		"daily":               daily,
 		"verified_purchases":  verifiedPurchases,
@@ -1736,6 +1829,7 @@ func (s *Server) handleBrandFeedbackSubmit(w http.ResponseWriter, r *http.Reques
 
 	// Create GitHub issue asynchronously (tagged as brand portal)
 	go func() {
+		defer recoverBackground("brandFeedbackGitHubIssue")
 		if s.config.GitHubPAT == "" || s.config.GitHubRepo == "" {
 			return
 		}
