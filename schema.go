@@ -117,6 +117,30 @@ func initDB(db *sql.DB) error {
 	db.Exec("CREATE INDEX IF NOT EXISTS idx_sessions_user_id ON sessions(user_id)")
 	db.Exec("CREATE INDEX IF NOT EXISTS idx_sessions_expires_at ON sessions(expires_at)")
 
+	// user_activity_days: one row per user per UTC day the user signed in or
+	// used a session. DAU, WAU and MAU count these days (HYG-16).
+	if _, err := db.Exec(`
+		CREATE TABLE IF NOT EXISTS user_activity_days (
+			user_id TEXT NOT NULL,
+			day     DATE NOT NULL,
+			PRIMARY KEY (user_id, day)
+		)
+	`); err != nil {
+		return fmt.Errorf("creating user_activity_days table: %w", err)
+	}
+	db.Exec("CREATE INDEX IF NOT EXISTS idx_user_activity_days_day ON user_activity_days(day)")
+	// Backfill from sign-in days, the only activity history that predates the
+	// table. Idempotent: rows that exist are left alone. A failure only costs
+	// history, so it is logged rather than blocking boot.
+	if _, err := db.Exec(`
+		INSERT INTO user_activity_days (user_id, day)
+		SELECT DISTINCT user_id, (created_at AT TIME ZONE 'UTC')::date
+		FROM sessions WHERE user_id IS NOT NULL
+		ON CONFLICT DO NOTHING
+	`); err != nil {
+		log.Printf("[warn] backfilling user_activity_days: %v", err)
+	}
+
 	// =========================================================================
 	// LIST ITEMS
 	// =========================================================================
@@ -876,6 +900,46 @@ func initDB(db *sql.DB) error {
 	db.Exec("CREATE INDEX IF NOT EXISTS idx_receipt_line_items_receipt ON receipt_line_items(receipt_id)")
 	db.Exec("CREATE INDEX IF NOT EXISTS idx_swap_claims_receipt ON swap_claims(receipt_id)")
 	db.Exec("CREATE INDEX IF NOT EXISTS idx_swap_claims_user ON swap_claims(user_id)")
+
+	// REB-6: storage-level uniqueness for the receipt and swap-proof pipeline,
+	// so a raced or replayed verify cannot pay twice. Each index is preceded by
+	// an idempotent UPDATE that neutralises rows already violating it (no row
+	// is deleted), so boot never fails on existing data.
+	addColumnIfNotExists(db, "swap_claims", "line_item_id", "INTEGER DEFAULT NULL")
+	// One verified claim per swap event: later verified duplicates become
+	// 'duplicate'.
+	if _, err := db.Exec(`UPDATE swap_claims c SET status = 'duplicate'
+		WHERE c.status = 'verified' AND EXISTS (SELECT 1 FROM swap_claims c2
+			WHERE c2.swap_event_id = c.swap_event_id AND c2.status = 'verified' AND c2.id < c.id)`); err != nil {
+		log.Printf("[schema] WARNING REB-6 dedupe failed: %v", err)
+	}
+	createIndexIfNotExists(db, `CREATE UNIQUE INDEX IF NOT EXISTS idx_swap_claims_one_verified
+		ON swap_claims(swap_event_id) WHERE status = 'verified'`)
+	// One receipt line proves one swap. Legacy claims carry no line.
+	createIndexIfNotExists(db, `CREATE UNIQUE INDEX IF NOT EXISTS idx_swap_claims_one_per_line
+		ON swap_claims(line_item_id) WHERE status = 'verified' AND line_item_id IS NOT NULL`)
+	// One receipt per user and image: later duplicates get ':dup:<id>' on the
+	// hash so they no longer collide.
+	if _, err := db.Exec(`UPDATE receipts r SET image_hash = r.image_hash || ':dup:' || r.id
+		WHERE EXISTS (SELECT 1 FROM receipts r2
+			WHERE r2.user_id = r.user_id AND r2.image_hash = r.image_hash AND r2.id < r.id)`); err != nil {
+		log.Printf("[schema] WARNING REB-6 dedupe failed: %v", err)
+	}
+	createIndexIfNotExists(db, `CREATE UNIQUE INDEX IF NOT EXISTS idx_receipts_user_hash_uniq
+		ON receipts(user_id, image_hash)`)
+	// One live rebate per swap event, so one verified claim cannot unlock
+	// several. Only unsettled rows ('pending', 'pending_purchase') are marked
+	// 'duplicate': a row whose money already moved ('verified' debited the
+	// brand; 'issued'/'paid' paid the user) is kept, and among unsettled rows
+	// the earliest is kept when no settled row exists.
+	if _, err := db.Exec(`UPDATE swap_rebates r SET status = 'duplicate'
+		WHERE r.status IN ('pending', 'pending_purchase') AND EXISTS (SELECT 1 FROM swap_rebates r2
+			WHERE r2.swap_event_id = r.swap_event_id AND r2.id <> r.id AND r2.status <> 'duplicate'
+			  AND (r2.status NOT IN ('pending', 'pending_purchase') OR r2.id < r.id))`); err != nil {
+		log.Printf("[schema] WARNING REB-6 dedupe failed: %v", err)
+	}
+	createIndexIfNotExists(db, `CREATE UNIQUE INDEX IF NOT EXISTS idx_swap_rebates_one_per_event
+		ON swap_rebates(swap_event_id) WHERE status <> 'duplicate'`)
 	db.Exec("CREATE INDEX IF NOT EXISTS idx_retailer_abbreviations_abbr ON retailer_abbreviations(abbreviation)")
 
 	// Earnings: attachment support on swap_rebates

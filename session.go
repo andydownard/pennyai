@@ -48,8 +48,24 @@ func (s *SessionStore) CreateSession(userID string, phone string, authMethod str
 	if err != nil {
 		return "", err
 	}
+	s.recordActivityDay(userID, now)
 
 	return token, nil
+}
+
+// recordActivityDay notes that userID was active on t's UTC day. One row per
+// user per day: repeats are no-ops. Errors are logged, never returned, so a
+// metrics write can never break sign-in or a request.
+func (s *SessionStore) recordActivityDay(userID string, t time.Time) {
+	if userID == "" {
+		return
+	}
+	if _, err := s.db.Exec(
+		"INSERT INTO user_activity_days (user_id, day) VALUES (?, CAST(? AS DATE)) ON CONFLICT DO NOTHING",
+		userID, t.UTC().Format("2006-01-02"),
+	); err != nil {
+		log.Printf("[warn] failed to record activity day: %v", err)
+	}
 }
 
 func (s *SessionStore) GetSession(token string) (Session, bool) {
@@ -85,9 +101,13 @@ func (s *SessionStore) GetSession(token string) (Session, bool) {
 		session.AuthMethod = "phone"
 	}
 
-	// Update last_used timestamp (fire-and-forget)
+	// Update last_used and record today's activity day (fire-and-forget).
+	// This runs on a cache miss, so at least once per sessionCacheTTL of use.
+	activeUserID := session.UserID
 	go func() {
-		_, _ = s.db.Exec("UPDATE sessions SET last_used = ? WHERE token = ?", time.Now().UTC(), token)
+		now := time.Now().UTC()
+		_, _ = s.db.Exec("UPDATE sessions SET last_used = ? WHERE token = ?", now, token)
+		s.recordActivityDay(activeUserID, now)
 	}()
 
 	// Cache the result

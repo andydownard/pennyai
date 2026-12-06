@@ -1,11 +1,12 @@
 package main
 
 import (
-	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"sync"
 	"testing"
 )
 
@@ -94,29 +95,20 @@ func TestConvertToGeminiParts_MixedContent(t *testing.T) {
 }
 
 func TestConvertToGeminiParts_UnknownContentType(t *testing.T) {
-	// Non-string, non-slice type should fallback to fmt.Sprintf
-	content := 42
-	parts := convertToGeminiParts(content)
-	if len(parts) != 1 {
-		t.Fatalf("expected 1 part, got %d", len(parts))
-	}
-	if parts[0]["text"] != "42" {
-		t.Errorf("expected '42', got %v", parts[0]["text"])
+	// Content that is neither a string nor a block list has nothing to send;
+	// it is never dumped as text (HYG-12).
+	if parts := convertToGeminiParts(42); len(parts) != 0 {
+		t.Fatalf("expected no parts, got %v", parts)
 	}
 }
 
 func TestConvertToGeminiParts_EmptySliceFallback(t *testing.T) {
-	// A slice with no recognized blocks should fallback to string representation
+	// A slice with no recognized blocks yields no parts, never a text dump.
 	content := []interface{}{
 		map[string]interface{}{"type": "unknown", "data": "foo"},
 	}
-	parts := convertToGeminiParts(content)
-	if len(parts) != 1 {
-		t.Fatalf("expected 1 fallback part, got %d", len(parts))
-	}
-	// Should be a stringified version of the content
-	if _, ok := parts[0]["text"]; !ok {
-		t.Error("expected text key in fallback part")
+	if parts := convertToGeminiParts(content); len(parts) != 0 {
+		t.Fatalf("expected no parts, got %v", parts)
 	}
 }
 
@@ -217,14 +209,9 @@ func TestConvertToOpenAIContent_MixedContent(t *testing.T) {
 }
 
 func TestConvertToOpenAIContent_UnknownType(t *testing.T) {
-	// Non-string, non-slice falls back to fmt.Sprintf
-	result := convertToOpenAIContent(12345)
-	s, ok := result.(string)
-	if !ok {
-		t.Fatalf("expected string fallback, got %T", result)
-	}
-	if s != "12345" {
-		t.Errorf("expected '12345', got %q", s)
+	// Non-string, non-slice content has nothing to send (HYG-12).
+	if result := convertToOpenAIContent(12345); result != nil {
+		t.Fatalf("expected nil, got %#v", result)
 	}
 }
 
@@ -232,13 +219,8 @@ func TestConvertToOpenAIContent_EmptySliceFallback(t *testing.T) {
 	content := []interface{}{
 		map[string]interface{}{"type": "weird"},
 	}
-	result := convertToOpenAIContent(content)
-	s, ok := result.(string)
-	if !ok {
-		t.Fatalf("expected string fallback for unrecognized blocks, got %T", result)
-	}
-	if s == "" {
-		t.Error("expected non-empty fallback string")
+	if result := convertToOpenAIContent(content); result != nil {
+		t.Fatalf("expected nil for unrecognized blocks, got %#v", result)
 	}
 }
 
@@ -247,49 +229,50 @@ func TestConvertToOpenAIContent_EmptySliceFallback(t *testing.T) {
 // =============================================================================
 
 func TestCallWithFallback_AnthropicFailsGeminiSucceeds(t *testing.T) {
-	// Mock Anthropic: always 500
-	anthropicMock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusInternalServerError)
-		fmt.Fprint(w, `{"error":"overloaded"}`)
-	}))
-	defer anthropicMock.Close()
+	// Anthropic answers 500, a transient failure, so Gemini is tried and its
+	// answer returned. Both are local servers; nothing leaves the machine.
+	order := &providerOrder{}
+	useAnthropic(t, order.server(t, "anthropic", http.StatusInternalServerError, `{"error":"overloaded"}`).URL)
+	useGemini(t, order.server(t, "gemini", http.StatusOK, `{"candidates":[{"content":{"parts":[{"text":"fallback gemini result"}]}}]}`).URL)
+	useOpenAI(t, order.server(t, "openai", http.StatusOK, `{"choices":[{"message":{"content":"openai must not run"}}]}`).URL)
+	t.Setenv("GEMINI_API_KEY", "gemini-test-key")
+	t.Setenv("OPENAI_API_KEY", "openai-test-key")
 
-	// Mock Gemini: returns valid response
-	geminiMock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(map[string]interface{}{
-			"candidates": []map[string]interface{}{
-				{"content": map[string]interface{}{
-					"parts": []map[string]interface{}{
-						{"text": "fallback gemini result"},
-					},
-				}},
-			},
-		})
-	}))
-	defer geminiMock.Close()
-
-	// We can't easily redirect the real callAnthropic/callGemini to our mock servers
-	// because the URLs are hardcoded. Instead, test callWithFallback with env vars
-	// cleared so only the anthropicKey param matters, and the function constructs
-	// its own provider list.
-
-	// Clear env vars to isolate
-	origGemini := os.Getenv("GEMINI_API_KEY")
-	origOpenAI := os.Getenv("OPENAI_API_KEY")
-	os.Setenv("GEMINI_API_KEY", "")
-	os.Setenv("OPENAI_API_KEY", "")
-	defer func() {
-		os.Setenv("GEMINI_API_KEY", origGemini)
-		os.Setenv("OPENAI_API_KEY", origOpenAI)
-	}()
-
-	// With only Anthropic key but no real server, callWithFallback should fail
-	// because the hardcoded URL won't match our mock. This tests the error path.
-	_, err := callWithFallback(Simple, "fake-key", "system", "hello", 100)
-	if err == nil {
-		t.Fatal("expected error when calling with fake key against real API URL")
+	got, err := callWithFallback(Simple, "fake-key", "system", "hello", 100)
+	if err != nil || got != "fallback gemini result" {
+		t.Fatalf("got %q, %v; want the Gemini result", got, err)
 	}
+	if want := []string{"anthropic", "gemini"}; fmt.Sprint(order.get()) != fmt.Sprint(want) {
+		t.Fatalf("providers called %v, want %v", order.get(), want)
+	}
+}
+
+// providerOrder records, in order, which local provider server each request
+// reached.
+type providerOrder struct {
+	mu    sync.Mutex
+	calls []string
+}
+
+func (o *providerOrder) server(t *testing.T, name string, status int, body string) *httptest.Server {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.Copy(io.Discard, r.Body)
+		o.mu.Lock()
+		o.calls = append(o.calls, name)
+		o.mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(status)
+		io.WriteString(w, body)
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+func (o *providerOrder) get() []string {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return append([]string(nil), o.calls...)
 }
 
 func TestCallWithFallback_NoProviders(t *testing.T) {
@@ -312,26 +295,43 @@ func TestCallWithFallback_NoProviders(t *testing.T) {
 }
 
 func TestCallWithFallback_ProviderChainOrder(t *testing.T) {
-	// Verify that callWithFallback builds providers in the correct order:
-	// Anthropic, Gemini, OpenAI — by checking the env-based construction.
-	origGemini := os.Getenv("GEMINI_API_KEY")
-	origOpenAI := os.Getenv("OPENAI_API_KEY")
-	os.Setenv("GEMINI_API_KEY", "gemini-test-key")
-	os.Setenv("OPENAI_API_KEY", "openai-test-key")
-	defer func() {
-		os.Setenv("GEMINI_API_KEY", origGemini)
-		os.Setenv("OPENAI_API_KEY", origOpenAI)
-	}()
+	// All three providers fail with a transient 503 on local servers, so each
+	// is tried once, in the order Anthropic, Gemini, OpenAI, and the error
+	// reports that all failed.
+	order := &providerOrder{}
+	useAnthropic(t, order.server(t, "anthropic", http.StatusServiceUnavailable, `{"error":"down"}`).URL)
+	useGemini(t, order.server(t, "gemini", http.StatusServiceUnavailable, `{"error":"down"}`).URL)
+	useOpenAI(t, order.server(t, "openai", http.StatusServiceUnavailable, `{"error":"down"}`).URL)
+	t.Setenv("GEMINI_API_KEY", "gemini-test-key")
+	t.Setenv("OPENAI_API_KEY", "openai-test-key")
 
-	// All three providers will be added but all will fail (fake keys, real URLs).
-	// We just verify the error mentions failure, confirming all were tried.
 	_, err := callWithFallback(Simple, "anthropic-test-key", "system", "test", 100)
 	if err == nil {
-		t.Fatal("expected error with fake keys")
+		t.Fatal("expected error when every provider fails")
 	}
-	// The error should mention "all AI providers failed"
 	if !contains(err.Error(), "all AI providers failed") {
 		t.Errorf("expected 'all AI providers failed' in error, got: %v", err)
+	}
+	if want := []string{"anthropic", "gemini", "openai"}; fmt.Sprint(order.get()) != fmt.Sprint(want) {
+		t.Fatalf("providers called in order %v, want %v", order.get(), want)
+	}
+}
+
+func TestCallWithFallback_ClientErrorStopsChain(t *testing.T) {
+	// A 400 is the request's fault, not the provider's: the chain stops at
+	// Anthropic and the weaker providers are never asked.
+	order := &providerOrder{}
+	useAnthropic(t, order.server(t, "anthropic", http.StatusBadRequest, `{"error":"bad request"}`).URL)
+	useGemini(t, order.server(t, "gemini", http.StatusOK, `{"candidates":[{"content":{"parts":[{"text":"gemini must not run"}]}}]}`).URL)
+	useOpenAI(t, order.server(t, "openai", http.StatusOK, `{"choices":[{"message":{"content":"openai must not run"}}]}`).URL)
+	t.Setenv("GEMINI_API_KEY", "gemini-test-key")
+	t.Setenv("OPENAI_API_KEY", "openai-test-key")
+
+	if _, err := callWithFallback(Simple, "anthropic-test-key", "system", "test", 100); err == nil {
+		t.Fatal("expected the 400 to be returned as an error")
+	}
+	if want := []string{"anthropic"}; fmt.Sprint(order.get()) != fmt.Sprint(want) {
+		t.Fatalf("providers called %v, want %v", order.get(), want)
 	}
 }
 

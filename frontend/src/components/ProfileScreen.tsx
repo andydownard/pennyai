@@ -19,7 +19,7 @@ interface ProfileScreenProps {
   onAddressChange: (v: string) => void
   onAutoSave: () => void
   // Auth state
-  currentUserId: number | null
+  currentUserId: string | null
   isAdmin: boolean
   // Shared callbacks
   onNavigate: (screen: string) => void

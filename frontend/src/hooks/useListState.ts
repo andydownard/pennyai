@@ -1,6 +1,7 @@
 import { useState, useRef, useCallback, useEffect } from 'react'
 import { fetchAPI, fetchAction } from '../api'
 import { haptic } from '../haptics'
+import { track } from '../analytics'
 import type { ListItem } from '../components/ItemRow'
 import type { SwapOffer } from '../components/SwapCard'
 import type { ItemModification } from '../types'
@@ -24,12 +25,30 @@ function patchItemState(id: number, endpoint: 'toggle' | 'urgent', state: { chec
   })
 }
 
+// G28: a swiped-away item is hidden at once, but its DELETE waits this long so the shopper can undo.
+export const UNDO_WINDOW_MS = 10_000
+
+// The item's name as its row shows it: the brand first, unless the name already holds it.
+export function swipeItemLabel(item: Pick<ListItem, 'name' | 'brand'>): string {
+  const brand = item.brand || ''
+  return brand && !item.name.toLowerCase().includes(brand.toLowerCase()) ? `${brand} ${item.name}` : item.name
+}
+
+interface PendingSwipeDelete {
+  item: ListItem
+  message: string
+  timer: ReturnType<typeof setTimeout>
+}
+
 interface UseListStateOptions {
-  currentUserId: number | null
+  currentUserId: string | null
   // Callbacks
   showToast: (msg: string, type?: 'success' | 'error') => void
   showChimeIn: (msg: string, duration?: number) => void
   typePennyHome: (msg: string, btns?: { label: string; onClick: () => void }[]) => void
+  // Penny offers Undo for a swiped-away item (G28), and takes the offer back when the window ends.
+  showUndo?: (message: string, onUndo: () => void) => void
+  hideUndo?: (message: string, undone: boolean) => void
   // Swap state (from useSwapState)
   setSwapsByItemId: React.Dispatch<React.SetStateAction<Record<number, SwapOffer>>>
   // Review state (from useSwapState)
@@ -137,7 +156,10 @@ export function useListState(options: UseListStateOptions) {
     // they are, so a failed refresh keeps the last good list.
     setListLoadFailed(!data && sessionExpiredCountRef.current === expiredBefore)
     if (data) {
-      const loaded = sortItems(Array.isArray(data) ? data as ListItem[] : [])
+      // A row the shopper swiped away stays hidden while its delete is pending or in flight, even
+      // when a reload (an SSE list-update from a housemate) brings it back from the server.
+      const hidden = hiddenIds()
+      const loaded = sortItems((Array.isArray(data) ? data as ListItem[] : []).filter(i => !hidden.has(i.id)))
       setItems(loaded)
       setExpandedDepts(prev => {
         if (prev.size > 0) return prev // preserve user's expand/collapse choices
@@ -367,7 +389,7 @@ export function useListState(options: UseListStateOptions) {
   const handleClaim = async (id: number) => {
     const oldItem = items.find(i => i.id === id)
     const wasClaimed = oldItem?.claimed_by_id === optRef.current.currentUserId
-    updateItem(id, { claimed_by_id: wasClaimed ? null : optRef.current.currentUserId, claimed_by_name: wasClaimed ? '' : 'Me' })
+    updateItem(id, { claimed_by_id: wasClaimed ? null : optRef.current.currentUserId, claimed_by_name: '' })
     try {
       const data = await fetchAPI(`/api/list/${id}/claim`, { method: 'PATCH' })
       if (data) {
@@ -384,35 +406,117 @@ export function useListState(options: UseListStateOptions) {
     }
   }
 
-  // --- Swipe delete ---
-  const handleSwipeDelete = useCallback(async (id: number) => {
-    haptic.heavy()
-    const oldItems = items
-    setItems(prev => prev.filter(item => item.id !== id))
+  // --- Swipe delete (deferred, G28) ---
+  // The row is hidden and Penny offers Undo. Nothing is sent until the window ends, a second
+  // swipe, another Penny message, leaving the home screen, or the page being hidden. Undo just
+  // shows the row again: the server never deleted it, so nothing is re-inserted or restored.
+  const itemsRef = useRef(items)
+  itemsRef.current = items
+  const pendingDeleteRef = useRef<PendingSwipeDelete | null>(null)
+  // Ids whose DELETE has been sent and not yet answered.
+  const deletingIdsRef = useRef<Set<number>>(new Set())
+  const hiddenIds = () => {
+    const hidden = new Set(deletingIdsRef.current)
+    if (pendingDeleteRef.current) hidden.add(pendingDeleteRef.current.item.id)
+    return hidden
+  }
+
+  const sendSwipeDelete = async (item: ListItem, keepalive: boolean) => {
+    deletingIdsRef.current.add(item.id)
+    track('item_swipe_delete_committed')
+    let rollback = false
     try {
-      const result = await fetchAction(`/api/list/${id}`, { method: 'DELETE' })
-      if (!result.ok && result.status !== 401) {
-        setItems(oldItems)
-        optRef.current.showToast('Couldn\'t delete that item — please try again', 'error')
-      }
+      // When the page is going away the request must leave now and outlive it: keepalive, sent in
+      // this tick with the pennyai session cookie (the server checks the cookie first), never
+      // after waiting for a Clerk token. If it is lost, the item was never deleted and comes back
+      // on the next load (fail-safe).
+      const url = `/api/list/${item.id}`
+      const result = keepalive
+        ? await fetch(url, { method: 'DELETE', keepalive: true, credentials: 'include' }).then(r => ({ ok: r.ok, status: r.status }))
+        : await fetchAction(url, { method: 'DELETE' })
+      // 404: already gone (a housemate removed it). 401: the session handler takes over.
+      rollback = !result.ok && result.status !== 401 && result.status !== 404
     } catch {
-      setItems(oldItems)
-      optRef.current.showToast('Couldn\'t delete that item — please try again', 'error')
+      rollback = true
     }
-  }, [items]) // eslint-disable-line react-hooks/exhaustive-deps
+    deletingIdsRef.current.delete(item.id)
+    if (rollback) {
+      setItems(prev => prev.some(i => i.id === item.id) ? prev : sortItems([...prev, item]))
+      optRef.current.showToast('Couldn\'t delete that item — please try again', 'error')
+      reloadList().catch(() => {}) // server truth: a housemate may have changed it meanwhile
+    }
+  }
+
+  // Send the pending delete now. Safe to call at any time; a second call does nothing.
+  // keepalive: the page is being hidden or left, so the request must outlive it.
+  const commitPendingDelete = useCallback((keepalive = false) => {
+    const pending = pendingDeleteRef.current
+    if (!pending) return
+    pendingDeleteRef.current = null
+    clearTimeout(pending.timer)
+    optRef.current.hideUndo?.(pending.message, false)
+    void sendSwipeDelete(pending.item, keepalive)
+  }, []) // eslint-disable-line react-hooks/exhaustive-deps
+
+  // The message Penny shows for the pending delete, or null when none is pending.
+  const pendingUndoMessage = useCallback(() => pendingDeleteRef.current?.message ?? null, [])
+
+  const undoSwipeDelete = (id: number) => {
+    const pending = pendingDeleteRef.current
+    if (!pending || pending.item.id !== id) return // stale or repeated Undo: nothing to do
+    pendingDeleteRef.current = null
+    clearTimeout(pending.timer)
+    setItems(prev => prev.some(i => i.id === id) ? prev : sortItems([...prev, pending.item]))
+    optRef.current.hideUndo?.(pending.message, true)
+    track('item_swipe_undo')
+    reloadList().catch(() => {}) // server truth
+  }
+
+  const handleSwipeDelete = useCallback((id: number) => {
+    haptic.heavy()
+    if (pendingDeleteRef.current?.item.id === id) return
+    const item = itemsRef.current.find(i => i.id === id)
+    if (!item) return
+    commitPendingDelete() // a second swipe ends the first one's window
+    setItems(prev => prev.filter(i => i.id !== id))
+    const message = `Removed ${swipeItemLabel(item)}.`
+    const timer = setTimeout(() => commitPendingDelete(), UNDO_WINDOW_MS)
+    pendingDeleteRef.current = { item, message, timer }
+    optRef.current.showUndo?.(message, () => undoSwipeDelete(id))
+  }, []) // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Hiding or leaving the page ends the window at once.
+  useEffect(() => {
+    const onVisibility = () => { if (document.visibilityState === 'hidden') commitPendingDelete(true) }
+    const onPageHide = () => commitPendingDelete(true)
+    window.addEventListener('pagehide', onPageHide)
+    document.addEventListener('visibilitychange', onVisibility)
+    return () => {
+      window.removeEventListener('pagehide', onPageHide)
+      document.removeEventListener('visibilitychange', onVisibility)
+      commitPendingDelete(true)
+    }
+  }, [commitPendingDelete])
 
   // --- Clear list ---
-  const handleClearList = async (all?: boolean) => {
+  // ids, when given, are the items the user saw when they chose to clear: the
+  // server deletes only those, so an item a housemate added since then stays.
+  const handleClearList = async (all?: boolean, ids?: number[]) => {
     haptic.heavy()
     const oldItems = items
-    if (all) {
+    if (ids) {
+      const shown = new Set(ids)
+      setItems(prev => prev.filter(i => !shown.has(i.id) || (!all && !i.checked))); setExpandedDepts(new Set()); optRef.current.setShowDoneToast(false); optRef.current.setShowFireworks(false); optRef.current.setPennyChimeIn(null)
+    } else if (all) {
       setItems([]); setExpandedDepts(new Set()); optRef.current.setShowDoneToast(false); optRef.current.setShowFireworks(false); optRef.current.setPennyChimeIn(null)
     } else {
       setItems(prev => prev.filter(i => !i.checked)); setExpandedDepts(new Set()); optRef.current.setShowDoneToast(false); optRef.current.setShowFireworks(false); optRef.current.setPennyChimeIn(null)
     }
     optRef.current.typePennyHome('List cleared — ready for a fresh start!')
     const url = all ? '/api/list/clear?all=true' : '/api/list/clear'
-    const result = await fetchAction(url, { method: 'POST' })
+    const result = await fetchAction(url, ids
+      ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ids }) }
+      : { method: 'POST' })
     if (!result.ok && result.status !== 401) {
       setItems(oldItems) // Rollback
       optRef.current.showToast('Couldn\'t clear your list — please try again', 'error')
@@ -468,6 +572,8 @@ export function useListState(options: UseListStateOptions) {
     handleUrgentToggle,
     handleClaim,
     handleSwipeDelete,
+    commitPendingDelete,
+    pendingUndoMessage,
     handleClearList,
     handleDeptClick,
   }

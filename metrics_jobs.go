@@ -213,25 +213,25 @@ func (s *Server) processDailyMetrics(dateStr string) {
 	// 3. Business metrics daily — aggregate DAU/WAU/MAU, new users, swap counts
 	// =========================================================================
 
-	// DAU: distinct sessions active on dateStr
+	// DAU, WAU and MAU count users with an activity day (a sign-in or a
+	// session used that UTC day) on dateStr, or in the 7 or 30 days ending on
+	// it. A live session alone is not activity.
 	var dau int
 	s.db.QueryRow(`
-		SELECT COUNT(DISTINCT user_id) FROM sessions
-		WHERE DATE(created_at) <= ? AND DATE(expires_at) >= ?
-	`, dateStr, dateStr).Scan(&dau)
+		SELECT COUNT(DISTINCT user_id) FROM user_activity_days
+		WHERE day = CAST(? AS DATE)
+	`, dateStr).Scan(&dau)
 
-	// WAU: distinct sessions active in the 7 days ending on dateStr
 	var wau int
 	s.db.QueryRow(`
-		SELECT COUNT(DISTINCT user_id) FROM sessions
-		WHERE created_at >= DATE(?, '-6 days') AND DATE(created_at) <= ?
+		SELECT COUNT(DISTINCT user_id) FROM user_activity_days
+		WHERE day BETWEEN CAST(? AS DATE) - 6 AND CAST(? AS DATE)
 	`, dateStr, dateStr).Scan(&wau)
 
-	// MAU: distinct sessions active in the 30 days ending on dateStr
 	var mau int
 	s.db.QueryRow(`
-		SELECT COUNT(DISTINCT user_id) FROM sessions
-		WHERE created_at >= DATE(?, '-29 days') AND DATE(created_at) <= ?
+		SELECT COUNT(DISTINCT user_id) FROM user_activity_days
+		WHERE day BETWEEN CAST(? AS DATE) - 29 AND CAST(? AS DATE)
 	`, dateStr, dateStr).Scan(&mau)
 
 	// New users created on dateStr

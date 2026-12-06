@@ -698,6 +698,10 @@ func pruneLimiters(server *Server) {
 	pruneTimeLimiter(&receiptDayLimiter, 24*time.Hour)
 	pruneTimeLimiter(&receiptWeekLimiter, 7*24*time.Hour)
 	pruneTimeLimiter(&server.logoFetchLimiter, time.Minute)
+	pruneBucketLimiter(&brandDealWriteLimiter, brandDealWriteWindow)
+	pruneBucketLimiter(&bugReportLimiter, time.Hour)
+	pruneBucketLimiter(&abResolveLimiter, abResolveWindow)
+	pruneBucketLimiter(&brandDepositLimiter, brandDepositWindow)
 	server.pruneLogoMisses()
 }
 

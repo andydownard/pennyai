@@ -882,46 +882,197 @@ func (s *Server) handleListClear(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	whereClause, whereArgs := householdItemsWhereClause(s.db, session.UserID)
-
-	// Stash checked items before deleting so Penny can restore them
-	rows, err := s.db.Query("SELECT name, brand, department, quantity, size, notes FROM list_items WHERE checked = 1 AND "+whereClause, whereArgs...)
-	if err == nil {
-		type stashedItem struct {
-			Name       string `json:"name"`
-			Brand      string `json:"brand"`
-			Department string `json:"department"`
-			Quantity   int    `json:"quantity"`
-			Size       string `json:"size"`
-			Notes      string `json:"notes"`
-		}
-		var stashed []stashedItem
-		for rows.Next() {
-			var si stashedItem
-			if rows.Scan(&si.Name, &si.Brand, &si.Department, &si.Quantity, &si.Size, &si.Notes) == nil {
-				stashed = append(stashed, si)
-			}
-		}
-		rows.Close()
-		if stashJSON, e := json.Marshal(stashed); e == nil {
-			s.db.Exec("UPDATE users SET last_cleared_items = ? WHERE id = ?", string(stashJSON), session.UserID)
-		}
+	if checkRateLimitBucket(&s.parseLimiter, "list-clear:"+session.UserID, time.Hour, clearsPerHour) {
+		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "Too many requests — please wait a few minutes"})
+		return
 	}
 
 	// If ?all=true, clear entire list (used by Penny chat "clear list" command)
 	clearAll := r.URL.Query().Get("all") == "true"
-	if clearAll {
-		_, err = s.db.Exec("DELETE FROM list_items WHERE "+whereClause, whereArgs...)
-	} else {
-		_, err = s.db.Exec("DELETE FROM list_items WHERE checked = 1 AND "+whereClause, whereArgs...)
+
+	// An optional body {"ids": [...]} names the items the user saw when they
+	// chose to clear. Only those are deleted, so an item a housemate added (or
+	// unchecked) since then stays. No body, or no "ids", keeps the old
+	// behaviour of clearing everything that matches.
+	ids, hasIDs, ok := readClearIDs(w, r)
+	if !ok {
+		return
 	}
+
+	whereClause, whereArgs := householdItemsWhereClause(s.db, session.UserID)
+	query := "DELETE FROM list_items WHERE " + whereClause
+	args := append([]interface{}{}, whereArgs...)
+	if !clearAll {
+		query += " AND checked = 1"
+	}
+	if hasIDs {
+		if len(ids) == 0 {
+			writeJSON(w, http.StatusOK, map[string]bool{"success": true})
+			return
+		}
+		query += " AND id IN (" + strings.TrimSuffix(strings.Repeat("?,", len(ids)), ",") + ")"
+		for _, id := range ids {
+			args = append(args, id)
+		}
+	}
+	query += " RETURNING name, COALESCE(brand,''), COALESCE(department,''), COALESCE(quantity,1), COALESCE(size,''), COALESCE(notes,'')"
+
+	// Delete and stash in one transaction: the stash holds exactly the rows
+	// this request deleted. A concurrent clear by a housemate cannot delete
+	// the same row (the second DELETE skips rows the first removed), so no
+	// item lands in two stashes. A clear that deletes nothing leaves the
+	// previous stash in place, so a repeat clear cannot destroy Penny's undo.
+	tx, err := s.db.Begin()
 	if err != nil {
+		dbError(w, err, "We couldn't clear your list. Please try again.")
+		return
+	}
+	defer tx.Rollback()
+
+	rows, err := tx.Query(query, args...)
+	if err != nil {
+		dbError(w, err, "We couldn't clear your list. Please try again.")
+		return
+	}
+	var stashed []stashedItem
+	for rows.Next() {
+		var si stashedItem
+		if err := rows.Scan(&si.Name, &si.Brand, &si.Department, &si.Quantity, &si.Size, &si.Notes); err != nil {
+			rows.Close()
+			dbError(w, err, "We couldn't clear your list. Please try again.")
+			return
+		}
+		stashed = append(stashed, si)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		dbError(w, err, "We couldn't clear your list. Please try again.")
+		return
+	}
+
+	if len(stashed) > 0 {
+		stashJSON, err := json.Marshal(stashed)
+		if err == nil {
+			_, err = tx.Exec("UPDATE users SET last_cleared_items = ? WHERE id = ?", string(stashJSON), session.UserID)
+		}
+		if err != nil {
+			dbError(w, err, "We couldn't clear your list. Please try again.")
+			return
+		}
+	}
+	if err := tx.Commit(); err != nil {
 		dbError(w, err, "We couldn't clear your list. Please try again.")
 		return
 	}
 
 	writeJSON(w, http.StatusOK, map[string]bool{"success": true})
 	go s.broadcastListUpdate(getUserHouseholdID(s.db, session.UserID), session.UserID)
+}
+
+// stashedItem is one entry of users.last_cleared_items: an item a clear
+// deleted, kept so Penny can restore it on "undo".
+type stashedItem struct {
+	Name       string `json:"name"`
+	Brand      string `json:"brand"`
+	Department string `json:"department"`
+	Quantity   int    `json:"quantity"`
+	Size       string `json:"size"`
+	Notes      string `json:"notes"`
+}
+
+// maxClearIDs caps the ids one clear request may name.
+const maxClearIDs = 2000
+
+// clearsPerHour is the per-user limit on POST /api/list/clear.
+const clearsPerHour = 60
+
+// readClearIDs reads the optional {"ids": [...]} body of POST /api/list/clear.
+// hasIDs is false when there is no body or the body has no "ids" key. On a
+// malformed body it writes 400 and returns ok=false.
+func readClearIDs(w http.ResponseWriter, r *http.Request) (ids []int64, hasIDs bool, ok bool) {
+	if r.Body == nil {
+		return nil, false, true
+	}
+	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 64*1024))
+	if err != nil {
+		writeBadRequest(w, "Request too large")
+		return nil, false, false
+	}
+	if len(bytes.TrimSpace(raw)) == 0 {
+		return nil, false, true
+	}
+	var body struct {
+		IDs *[]int64 `json:"ids"`
+	}
+	if err := json.Unmarshal(raw, &body); err != nil {
+		writeBadRequest(w, "Invalid request body")
+		return nil, false, false
+	}
+	if body.IDs == nil {
+		return nil, false, true
+	}
+	if len(*body.IDs) > maxClearIDs {
+		writeBadRequest(w, "Request too large")
+		return nil, false, false
+	}
+	return *body.IDs, true, true
+}
+
+// takeClearedStash reads the user's undo stash and empties it in one
+// transaction. The row lock makes the take atomic: of two undos at once, one
+// gets the items and the other finds the stash empty, so nothing is restored
+// twice. A stash of '[]' or JSON null is nothing to restore.
+func takeClearedStash(db *PGDB, userID string) ([]ParsedItem, error) {
+	tx, err := db.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	var raw string
+	if err := tx.QueryRow("SELECT COALESCE(last_cleared_items,'[]') FROM users WHERE id = ? FOR UPDATE", userID).Scan(&raw); err != nil {
+		return nil, err
+	}
+	var stashed []ParsedItem
+	if err := json.Unmarshal([]byte(raw), &stashed); err != nil || len(stashed) == 0 {
+		return nil, err
+	}
+	if _, err := tx.Exec("UPDATE users SET last_cleared_items = '[]' WHERE id = ?", userID); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return stashed, nil
+}
+
+// restoreClearedItems puts a taken stash back on the list. Items whose insert
+// fails go back into the stash, so a failed undo can be tried again; the
+// write only lands while the stash is still empty, so it never overwrites a
+// newer clear. It returns the items added and how many failed.
+func restoreClearedItems(db *PGDB, userID string, stashed []ParsedItem) ([]ListItem, int) {
+	var added []ListItem
+	var failed []ParsedItem
+	for _, p := range stashed {
+		if strings.TrimSpace(p.Name) == "" {
+			continue
+		}
+		a, sk := addParsedItems(db, userID, []ParsedItem{p}, "app")
+		if len(a) == 0 && len(sk) == 0 {
+			failed = append(failed, p)
+			continue
+		}
+		added = append(added, a...)
+	}
+	if len(failed) > 0 {
+		putBack, err := json.Marshal(failed)
+		if err == nil {
+			_, err = db.Exec("UPDATE users SET last_cleared_items = ? WHERE id = ? AND last_cleared_items = '[]'", string(putBack), userID)
+		}
+		if err != nil {
+			log.Printf("[restore] could not return %d items to the stash for user %s: %v", len(failed), userID, err)
+		}
+	}
+	return added, len(failed)
 }
 
 // handleListRestore handles POST /api/list/restore — bulk re-insert items (used by undo)

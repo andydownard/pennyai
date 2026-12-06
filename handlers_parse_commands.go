@@ -1,13 +1,13 @@
 package main
 
 import (
-	"encoding/json"
 	"fmt"
 	"log"
 	"net/http"
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 )
 
 // containsPhrase reports whether phrase occurs in lower as a run of whole words.
@@ -181,13 +181,13 @@ func (s *Server) handleTextCommand(w http.ResponseWriter, r *http.Request, sessi
 			if resp.Skipped == nil {
 				resp.Skipped = []SkippedItem{}
 			}
-			log.Printf("[parse] fast-path add for user %s: %q → %d items in %v", session.UserID, text, len(added), time.Since(start))
+			log.Printf("[parse] fast-path add for user %s: %d characters → %d items in %v", session.UserID, utf8.RuneCountInString(text), len(added), time.Since(start))
 			writeJSON(w, http.StatusCreated, resp)
 			go s.broadcastListUpdate(getUserHouseholdID(s.db, session.UserID), session.UserID)
 			return
 		}
 		// Fast path failed — fall through to full parser
-		log.Printf("[parse] fast-path failed for %q, falling back to full parser: %v", text, err)
+		log.Printf("[parse] fast-path failed for user %s (%d characters), falling back to full parser: %v", session.UserID, utf8.RuneCountInString(text), err)
 	}
 
 	// --- FULL PATH: commands, searches, updates, etc. ---
@@ -413,19 +413,18 @@ func (s *Server) buildSlowPathResponse(session Session, text string, hhIDs []str
 	case "clear":
 		resp.Action = "clear"
 	case "restore":
-		var stashJSON string
-		if err := s.db.QueryRow("SELECT COALESCE(last_cleared_items,'[]') FROM users WHERE id = ?", session.UserID).Scan(&stashJSON); err == nil && stashJSON != "[]" {
-			var stashed []ParsedItem
-			if json.Unmarshal([]byte(stashJSON), &stashed) == nil && len(stashed) > 0 {
-				added, _ := addParsedItems(s.db, session.UserID, stashed, "app")
-				resp.Items = added
-				resp.Added = len(added)
-				s.db.Exec("UPDATE users SET last_cleared_items = '[]' WHERE id = ?", session.UserID)
-				resp.Message = cmd.Message
-			} else {
-				resp.Message = "I don't have anything to restore right now."
+		if stashed, err := takeClearedStash(s.db, session.UserID); err == nil && len(stashed) > 0 {
+			added, failed := restoreClearedItems(s.db, session.UserID, stashed)
+			resp.Items = added
+			resp.Added = len(added)
+			resp.Message = cmd.Message
+			if failed > 0 && len(added) == 0 {
+				resp.Message = parseFailedMessage
 			}
 		} else {
+			if err != nil {
+				log.Printf("[parse] restore stash error for user %s: %v", session.UserID, err)
+			}
 			resp.Message = "I don't have anything to restore right now."
 		}
 	case "share":
@@ -521,7 +520,7 @@ func (s *Server) buildSlowPathResponse(session Session, text string, hhIDs []str
 	if resp.Skipped == nil {
 		resp.Skipped = []SkippedItem{}
 	}
-	log.Printf("[parse] full-path for user %s: %q → action=%s in %v", session.UserID, text, resp.Action, time.Since(start))
+	log.Printf("[parse] full-path for user %s: %d characters → action=%s in %v", session.UserID, utf8.RuneCountInString(text), resp.Action, time.Since(start))
 	return resp
 }
 
