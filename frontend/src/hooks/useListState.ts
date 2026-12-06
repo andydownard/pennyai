@@ -26,7 +26,13 @@ function patchItemState(id: number, endpoint: 'toggle' | 'urgent', state: { chec
 }
 
 // G28: a swiped-away item is hidden at once, but its DELETE waits this long so the shopper can undo.
-export const UNDO_WINDOW_MS = 10_000
+// Owner decision 2026-12-05: 5 seconds.
+export const UNDO_WINDOW_MS = 5_000
+
+// The ids of the checked items, for a clear that must delete only the items the shopper saw checked.
+export function checkedIds(items: Pick<ListItem, 'id' | 'checked'>[]): number[] {
+  return items.filter(i => i.checked).map(i => i.id)
+}
 
 // The item's name as its row shows it: the brand first, unless the name already holds it.
 export function swipeItemLabel(item: Pick<ListItem, 'name' | 'brand'>): string {
@@ -215,6 +221,14 @@ export function useListState(options: UseListStateOptions) {
       }
     }
   }
+
+  // The sheet shows the list's copy of its item. When the item leaves the list (a housemate
+  // deleted it, a clear took it), close the sheet rather than keep editing a stale copy. Before
+  // the first load there is no list to leave.
+  useEffect(() => {
+    if (listLoading || !selectedItem) return
+    if (!items.some(i => i.id === selectedItem.id)) closeEditSheet(selectedItem.id)
+  }, [items, selectedItem, listLoading]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // --- Save edited item ---
   const handleEditSave = async () => {

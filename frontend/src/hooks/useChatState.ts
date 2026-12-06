@@ -7,6 +7,7 @@ import type { ListItem } from '../components/ItemRow'
 import type { SwapOffer } from '../components/SwapCard'
 import type { DisambigItem, SkippedItem } from './useSwapState'
 import { DEPARTMENTS } from '../styles'
+import { asQuestion } from '../pennyBar'
 
 // Commodity items that should skip brand disambiguation when auto-assigned
 const COMMODITY_KEYWORDS = new Set([
@@ -226,12 +227,12 @@ export function useChatState(options: UseChatStateOptions) {
           btns.push({ label: `Clear entire list (${totalCount} items)`, onClick: () => { optRef.current.handleClearList(true, allIds); typePennyHome('List cleared!') } })
         }
         btns.push({ label: 'Cancel', onClick: () => typePennyHome('No problem, your list is safe!') })
-        typePennyHome(pennyMsg || `You have ${checkedCount} checked and ${totalCount - checkedCount} unchecked item${totalCount - checkedCount !== 1 ? 's' : ''}. What would you like to clear?`, btns)
+        typePennyHome(pennyMsg || `You have ${checkedCount} checked and ${totalCount - checkedCount} unchecked item${totalCount - checkedCount !== 1 ? 's' : ''}. What would you like to clear?`, asQuestion(btns))
       } else {
-        typePennyHome(pennyMsg || `Clear all ${totalCount} item${totalCount !== 1 ? 's' : ''} from your list?`, [
+        typePennyHome(pennyMsg || `Clear all ${totalCount} item${totalCount !== 1 ? 's' : ''} from your list?`, asQuestion([
           { label: `Yes, clear all ${totalCount} items`, onClick: () => { optRef.current.handleClearList(true, allIds); typePennyHome('List cleared!') } },
           { label: 'Cancel', onClick: () => typePennyHome('No problem, your list is safe!') },
-        ])
+        ]))
       }
       return
     } else if (action === 'search') {

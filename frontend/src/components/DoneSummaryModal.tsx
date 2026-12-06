@@ -39,7 +39,7 @@ interface DoneSummaryModalProps {
   typePennyHome: (msg: string) => void
   showToast: (message: string, type?: 'success' | 'error') => void
   handleCancelTrip: () => Promise<void>
-  handleClearList: () => Promise<void>
+  handleClearList: (all?: boolean, ids?: number[]) => Promise<void>
   onClose: () => void
   onFinish: (isFirstTrip: boolean) => void
   onSnapReceipt: () => void
@@ -79,10 +79,13 @@ export function DoneSummaryModal({
     busyRef.current = true
     setBusy(true)
     setSaveFailed(false)
+    // The checked items as the shopper sees them now. These are saved, and only these are cleared:
+    // an item a housemate checks off while the save runs stays on the list.
+    const shownChecked = items.filter(i => i.checked)
     try {
       // Auto-merge checked items into the "My Groceries" master list
       if (data.checkedCount > 0) {
-        const checkedItems = items.filter(i => i.checked).map(i => ({
+        const checkedItems = shownChecked.map(i => ({
           name: i.name, brand: i.brand, department: i.department,
           quantity: i.quantity, size: i.size, notes: i.notes,
         }))
@@ -98,7 +101,7 @@ export function DoneSummaryModal({
       }
       await handleCancelTrip()
       if (data.checkedCount > 0) {
-        await handleClearList()
+        await handleClearList(false, shownChecked.map(i => i.id))
       }
       onFinish(isFirstTrip)
     } finally {

@@ -1,4 +1,4 @@
-// G28: swipe-delete is deferred. The row is hidden, Penny offers "Undo" for 10 seconds, and the
+// G28: swipe-delete is deferred. The row is hidden, Penny offers "Undo" for 5 seconds, and the
 // DELETE is sent only when that window ends (or something ends it early). Undo never re-inserts
 // on the server and never calls /api/list/restore: the item was never deleted.
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
@@ -74,6 +74,10 @@ beforeEach(() => {
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals() })
 
 describe('swipe delete is deferred (G28)', () => {
+  it('the Undo window is 5 seconds (owner decision 2026-12-05)', () => {
+    expect(UNDO_WINDOW_MS).toBe(5000)
+  })
+
   it('hides the row and offers Undo with the name as the row shows it; no DELETE yet', async () => {
     const r = setup()
     await load(r, [mk(1, 'Milk', { brand: 'Horizon' }), mk(2, 'Eggs')])
@@ -97,7 +101,7 @@ describe('swipe delete is deferred (G28)', () => {
     await load(r, [mk(1, 'Milk'), mk(2, 'Eggs')])
     const listReadsBefore = api.mock.calls.filter(c => c[0] === '/api/list').length
     act(() => { r.result.current.handleSwipeDelete(1) })
-    act(() => { vi.advanceTimersByTime(5000) })
+    act(() => { vi.advanceTimersByTime(UNDO_WINDOW_MS - 1) })
     await act(async () => { undoFor(r)() })
     expect(ids(r).sort()).toEqual([1, 2])
     expect(r.result.current.items.find(i => i.id === 1)?.name).toBe('Milk')

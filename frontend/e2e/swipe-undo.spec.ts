@@ -1,9 +1,10 @@
 // G28: swipe-delete is deferred. Swiping a row past 80px hides it and Penny says "Removed {item}."
-// with an Undo button. The DELETE waits 10 seconds; Undo cancels it. Never POST /api/list/restore.
+// with an Undo button. The DELETE waits 5 seconds; Undo cancels it. Never POST /api/list/restore.
 import { test, expect, type Page, type Request } from '@playwright/test'
 import { login, addItemViaAPI, getSessionCookie, navigateTo } from './helpers'
 
-const UNDO_WINDOW_MS = 10_000
+// Owner decision 2026-12-05: 5 seconds. Keep in step with UNDO_WINDOW_MS in useListState.ts.
+const UNDO_WINDOW_MS = 5_000
 
 function penny(page: Page) {
   return page.getByRole('region', { name: 'Penny' })
@@ -103,7 +104,8 @@ test.describe('Swipe delete with Undo (G28)', () => {
     await expect(undo).toBeVisible()
     await page.waitForTimeout(UNDO_WINDOW_MS - 2000)
     expect(reqs.deletes).toEqual([])
-    await expect(undo).toHaveCount(0, { timeout: 5000 })
+    // The window ends at 5 s: well inside the next 4 s, never at the old 10 s.
+    await expect(undo).toHaveCount(0, { timeout: 4000 })
     await page.waitForTimeout(1000)
     expect(reqs.deletes).toHaveLength(1)
     expect((await itemIds(page)).map(i => i.name)).toEqual(['Eggs'])
@@ -236,13 +238,14 @@ test.describe('Swipe delete with Undo (G28)', () => {
     await page.getByRole('button', { name: 'Check off Filters', exact: true }).click()
     // Penny's done message, with its buttons, is in the bar.
     await expect(penny(page).getByRole('button', { name: /^Clear (all \d+ items|checked items)$/ })).toBeVisible({ timeout: 15_000 })
-    // A finished department folds up; open it to reach the rows.
+    // A finished department folds up (600 ms after the last check); wait for that, then open it.
+    await expect(page.getByRole('button', { name: 'Edit Coffee', exact: true })).toHaveCount(0)
     await page.getByRole('button', { name: /^Other, 2 of 2 items checked$/ }).click()
     await swipeLeft(page, 'Coffee')
     await expect(penny(page).getByText('Removed Coffee.', { exact: true }).first()).toBeVisible()
     const undo = penny(page).getByRole('button', { name: 'Undo', exact: true })
     await expect(undo).toBeVisible()
-    await page.waitForTimeout(3000)
+    await page.waitForTimeout(1500)
     expect(reqs.deletes).toEqual([])
     await undo.click()
     await expect(page.getByRole('button', { name: 'Edit Coffee', exact: true })).toBeVisible()

@@ -5,7 +5,7 @@ vi.mock('../api', () => ({ fetchAPI: vi.fn(), fetchAction: vi.fn() }))
 vi.mock('../haptics', () => ({ haptic: { tap: vi.fn(), double: vi.fn(), heavy: vi.fn() } }))
 
 import { fetchAPI, fetchAction } from '../api'
-import { useListState } from './useListState'
+import { useListState, checkedIds } from './useListState'
 import type { ListItem } from '../components/ItemRow'
 
 const api = vi.mocked(fetchAPI)
@@ -598,5 +598,73 @@ describe('useListState departments and utilities', () => {
     expect(remove).toHaveBeenCalledWith('online', expect.any(Function))
     expect(remove).toHaveBeenCalledWith('offline', expect.any(Function))
     remove.mockRestore()
+  })
+})
+
+// The sheet shows the list's copy of its item. When that item leaves the list (a housemate
+// deleted it, or a clear took it), the sheet closes: it never keeps editing a stale copy.
+describe('useListState detail sheet follows its item off the list', () => {
+  it('a reload without the open item closes the sheet and pops its modal state', async () => {
+    const r = setup()
+    await load(r, [mk(1, 'Milk'), mk(2, 'Eggs')])
+    api.mockResolvedValue([] as never)
+    await act(async () => { r.result.current.openDetail(r.result.current.items.find(i => i.id === 1)!) })
+    expect(r.result.current.selectedItem?.id).toBe(1)
+    await load(r, [mk(2, 'Eggs')])
+    expect(r.result.current.selectedItem).toBeNull()
+    expect(r.opts.popModalState).toHaveBeenCalledTimes(1)
+  })
+
+  it('a reload that keeps the open item leaves the sheet open', async () => {
+    const r = setup()
+    await load(r, [mk(1, 'Milk'), mk(2, 'Eggs')])
+    api.mockResolvedValue([] as never)
+    await act(async () => { r.result.current.openDetail(r.result.current.items.find(i => i.id === 1)!) })
+    await load(r, [mk(1, 'Milk', { checked: true })])
+    expect(r.result.current.selectedItem?.id).toBe(1)
+    expect(r.opts.popModalState).not.toHaveBeenCalled()
+  })
+
+  it('a failed reload (list kept) leaves the sheet open', async () => {
+    const r = setup()
+    await load(r, [mk(1, 'Milk')])
+    api.mockResolvedValue([] as never)
+    await act(async () => { r.result.current.openDetail(r.result.current.items[0]) })
+    await load(r, null)
+    expect(r.result.current.selectedItem?.id).toBe(1)
+    expect(r.opts.popModalState).not.toHaveBeenCalled()
+  })
+
+  it('opened from review: the vanished item leaves the review lists too', async () => {
+    vi.useFakeTimers()
+    const added = [mk(1, 'Milk'), mk(2, 'Eggs')]
+    const r = setup({ lastAdded: added })
+    await load(r, added)
+    api.mockResolvedValue([] as never)
+    await act(async () => { r.result.current.openDetailFromReview(added[0]) })
+    await load(r, [mk(2, 'Eggs')])
+    expect(r.result.current.selectedItem).toBeNull()
+    const a = r.opts.setLastAdded.mock.calls[0][0] as unknown as (p: ListItem[]) => ListItem[]
+    expect(a(added)).toEqual([added[1]])
+    act(() => { vi.advanceTimersByTime(100) })
+    expect(r.opts.setShowReviewSheet).toHaveBeenLastCalledWith(true)
+  })
+
+  it('deleting from the sheet closes it once (one modal pop)', async () => {
+    const r = setup()
+    await load(r, [mk(1, 'Milk'), mk(2, 'Eggs')])
+    api.mockResolvedValue([] as never)
+    action.mockResolvedValue({ ok: true, status: 200 } as never)
+    await act(async () => { r.result.current.openDetail(r.result.current.items[0]) })
+    await act(async () => { await r.result.current.handleEditDelete() })
+    expect(r.result.current.selectedItem).toBeNull()
+    expect(r.opts.popModalState).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('checkedIds', () => {
+  it('lists the ids of the checked items only, in list order', () => {
+    expect(checkedIds([mk(3, 'A', { checked: true }), mk(1, 'B'), mk(2, 'C', { checked: true })])).toEqual([3, 2])
+    expect(checkedIds([])).toEqual([])
   })
 })
