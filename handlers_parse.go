@@ -367,8 +367,10 @@ func (s *Server) handleReceiptScan(w http.ResponseWriter, session Session, image
 		return
 	}
 
-	// Rate limit: 3/day, 10/week
-	if checkReceiptRateLimit(session.UserID) {
+	// Rate limit: receipt slots (3/day, 10/week) and verdict attempts
+	// (10/day). A receipt_unverified scan gives its slot back below.
+	slot, blocked := reserveReceiptSlot(session.UserID)
+	if blocked {
 		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "You've reached the receipt scanning limit. Try again tomorrow."})
 		return
 	}
@@ -439,8 +441,16 @@ func (s *Server) handleReceiptScan(w http.ResponseWriter, session Session, image
 		// receipt_unverified (no usable verdict from the model that saw the
 		// photo) takes the generic failure reply: nothing is checked off and
 		// no receipt is recorded, so no swap is verified from it.
+		// The failure is the provider's, not the user's, so the scan does
+		// not use one of the day's slots; the attempt still counts.
 		if errors.Is(err, errReceiptUnverified) {
-			log.Printf("[receipt] no verdict for user %s: %v", session.UserID, err)
+			releaseReceiptSlot(session.UserID, slot)
+			class := "none" // no provider error: a transport failure or an unusable reply
+			var pe *providerError
+			if errors.As(err, &pe) {
+				class = aiFailureClass(err)
+			}
+			log.Printf("[receipt] no verdict for user %s (class=%s): %v", session.UserID, class, err)
 		} else {
 			log.Printf("[receipt] parse error for user %s: %v", session.UserID, err)
 		}

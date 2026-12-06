@@ -467,7 +467,7 @@ func callClaudeWithSearch(apiKey, system string, content interface{}, maxTokens 
 		if !retryable(err) {
 			return "", fmt.Errorf("AI provider declined: %w", err)
 		}
-		log.Printf("[penny] web search failed, falling back: %v", err)
+		log.Printf("[penny] web search failed (class=%s), falling back: %v", aiFailureClass(err), err)
 		return callWithFallback(Medium, apiKey, system, content, maxTokens)
 	}
 	return result, nil
@@ -511,8 +511,9 @@ func callWithFallback(complexity Complexity, anthropicKey, system string, conten
 }
 
 // runProviderChain calls each provider in turn until one answers. It moves on
-// only after a transient failure of the provider itself; a refusal or an error
-// caused by the request ends the chain (see retryable).
+// after a transient failure of the provider or a billing, key or model failure
+// of its account; a refusal or an error caused by the request ends the chain
+// (see retryable).
 func runProviderChain(providers []aiProvider) (string, error) {
 	var lastErr error
 	for i, p := range providers {
@@ -524,7 +525,7 @@ func runProviderChain(providers []aiProvider) (string, error) {
 			return result, nil
 		}
 		lastErr = err
-		log.Printf("[ai] %s failed: %v", p.name, err)
+		log.Printf("[ai] %s failed (class=%s): %v", p.name, aiFailureClass(err), err)
 		if !retryable(err) {
 			return "", fmt.Errorf("AI provider declined: %w", err)
 		}
@@ -898,7 +899,7 @@ Return ONLY the JSON object, no explanation.`+injectionBoundaryNotice, listBlock
 	}
 	text, err := callAnthropic(apiKey, anthropicModels[Hard], systemPrompt, contentBlocks, 4096)
 	if err != nil {
-		return nil, fmt.Errorf("%w: %v", errReceiptUnverified, err)
+		return nil, fmt.Errorf("%w: %w", errReceiptUnverified, err)
 	}
 	return receiptVerdict(text)
 }

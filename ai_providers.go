@@ -57,10 +57,19 @@ var aiHTTPClient = &http.Client{Timeout: 90 * time.Second}
 // than 200, or a refusal to answer. Errors of any other type (transport
 // failures, undecodable bodies, empty answers) are not providerErrors.
 type providerError struct {
-	Status  int  // HTTP status, 0 when the provider answered 200
-	Refusal bool // the model declined the request
+	Status  int    // HTTP status, 0 when the provider answered 200
+	Refusal bool   // the model declined the request
+	Class   string // aiClassBilling, aiClassAuth, aiClassModel, or "" (see classify*Error)
 	Err     error
 }
+
+// Failure classes of the provider's account rather than the request (owner
+// decision 5, 2026-12-05). Each falls back to the next provider.
+const (
+	aiClassBilling = "billing" // out of credit, billing disabled or not active
+	aiClassAuth    = "auth"    // revoked, invalid or unpermitted key
+	aiClassModel   = "model"   // unknown or retired model
+)
 
 func (e *providerError) Error() string {
 	if e.Err != nil {
@@ -74,11 +83,137 @@ func (e *providerError) Error() string {
 
 func (e *providerError) Unwrap() error { return e.Err }
 
-// retryable reports whether another provider may be tried after err. Only a
+// statusClass is the class a status implies when the body names none:
+// 401 and 403 are the key, 402 is billing, 404 is the model.
+func statusClass(status int) string {
+	switch status {
+	case http.StatusUnauthorized, http.StatusForbidden:
+		return aiClassAuth
+	case http.StatusPaymentRequired:
+		return aiClassBilling
+	case http.StatusNotFound:
+		return aiClassModel
+	}
+	return ""
+}
+
+// classifyAnthropicError reads the error type field of an Anthropic error
+// body. Anthropic sends a too-low credit balance as a 400 invalid_request_error,
+// the one billing failure without a type of its own, so only that case reads
+// the message, and only its fixed opening words.
+func classifyAnthropicError(status int, body []byte) string {
+	var e struct {
+		Error struct {
+			Type    string `json:"type"`
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	if json.Unmarshal(body, &e) == nil {
+		switch e.Error.Type {
+		case "billing_error":
+			return aiClassBilling
+		case "authentication_error", "permission_error":
+			return aiClassAuth
+		case "not_found_error":
+			return aiClassModel
+		case "invalid_request_error":
+			if status == http.StatusBadRequest && strings.HasPrefix(e.Error.Message, "Your credit balance is too low") {
+				return aiClassBilling
+			}
+		}
+	}
+	return statusClass(status)
+}
+
+// classifyGeminiError reads a Google API error's ErrorInfo reason and status.
+func classifyGeminiError(status int, body []byte) string {
+	var e struct {
+		Error struct {
+			Status  string `json:"status"`
+			Details []struct {
+				Reason string `json:"reason"`
+			} `json:"details"`
+		} `json:"error"`
+	}
+	if json.Unmarshal(body, &e) == nil {
+		for _, d := range e.Error.Details {
+			switch d.Reason {
+			case "API_KEY_INVALID", "API_KEY_EXPIRED", "API_KEY_SERVICE_BLOCKED":
+				return aiClassAuth
+			case "BILLING_DISABLED":
+				return aiClassBilling
+			}
+		}
+		switch e.Error.Status {
+		case "UNAUTHENTICATED", "PERMISSION_DENIED":
+			return aiClassAuth
+		case "NOT_FOUND":
+			return aiClassModel
+		}
+	}
+	return statusClass(status)
+}
+
+// classifyOpenAIError reads an OpenAI error's code and type.
+func classifyOpenAIError(status int, body []byte) string {
+	var e struct {
+		Error struct {
+			Type string `json:"type"`
+			Code string `json:"code"`
+		} `json:"error"`
+	}
+	if json.Unmarshal(body, &e) == nil {
+		switch e.Error.Code {
+		case "invalid_api_key", "invalid_organization":
+			return aiClassAuth
+		case "insufficient_quota", "billing_not_active", "billing_hard_limit_reached":
+			return aiClassBilling
+		case "model_not_found":
+			return aiClassModel
+		}
+		if e.Error.Type == "insufficient_quota" {
+			return aiClassBilling
+		}
+	}
+	return statusClass(status)
+}
+
+// newStatusError builds the providerError for a non-200 answer. A classified
+// failure keeps only provider, model, status and class: key errors can echo
+// the key back in the body, and that text must not reach a log.
+func newStatusError(provider, model string, status int, body []byte, class string) *providerError {
+	if class != "" {
+		return &providerError{Status: status, Class: class, Err: fmt.Errorf("%s %s returned %d (class=%s)", provider, model, status, class)}
+	}
+	return &providerError{Status: status, Err: fmt.Errorf("%s %s returned %d: %s", provider, model, status, string(body))}
+}
+
+// aiFailureClass names err's class for a log line: a provider class, or
+// "refusal", "transient" or "request".
+func aiFailureClass(err error) string {
+	var pe *providerError
+	switch {
+	case err == nil:
+		return ""
+	case !errors.As(err, &pe):
+		return "transient"
+	case pe.Refusal:
+		return "refusal"
+	case pe.Class != "":
+		return pe.Class
+	case retryable(err):
+		return "transient"
+	}
+	return "request"
+}
+
+// retryable reports whether another provider may be tried after err. A
 // failure of the provider itself qualifies: a transport error, or status 408,
-// 429, 5xx or 529. A refusal, or a 4xx caused by the request, is not: another
-// model would only be asked the same thing, and a user must not be able to
-// push a request onto a weaker model by writing content the first one rejects.
+// 429, 5xx or 529. So does a failure of the account (owner decision 5): a
+// billing, key or model class, or a bare 401, 402, 403 or 404. A refusal, or
+// a 4xx caused by the request (400, 413, 422), is not: another model would
+// only be asked the same thing, and a user must not be able to push a request
+// onto a weaker model by writing content the first one rejects.
 func retryable(err error) bool {
 	if err == nil {
 		return false
@@ -89,6 +224,9 @@ func retryable(err error) bool {
 	}
 	if pe.Refusal {
 		return false
+	}
+	if pe.Class != "" || statusClass(pe.Status) != "" {
+		return true
 	}
 	switch {
 	case pe.Status == http.StatusRequestTimeout, pe.Status == http.StatusTooManyRequests:
@@ -193,7 +331,7 @@ func postAnthropic(apiKey, model string, body map[string]interface{}) (string, e
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		b, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		return "", &providerError{Status: resp.StatusCode, Err: fmt.Errorf("anthropic %s returned %d: %s", model, resp.StatusCode, string(b))}
+		return "", newStatusError("anthropic", model, resp.StatusCode, b, classifyAnthropicError(resp.StatusCode, b))
 	}
 	var apiResp anthropicResponse
 	if err := json.NewDecoder(resp.Body).Decode(&apiResp); err != nil {
@@ -264,7 +402,7 @@ func callGemini(apiKey, model, system string, content interface{}, maxTokens int
 
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		return "", &providerError{Status: resp.StatusCode, Err: fmt.Errorf("gemini %s returned %d: %s", model, resp.StatusCode, string(body))}
+		return "", newStatusError("gemini", model, resp.StatusCode, body, classifyGeminiError(resp.StatusCode, body))
 	}
 
 	var apiResp struct {
@@ -420,7 +558,7 @@ func callOpenAI(apiKey, model, system string, content interface{}, maxTokens int
 
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		return "", &providerError{Status: resp.StatusCode, Err: fmt.Errorf("openai %s returned %d: %s", model, resp.StatusCode, string(body))}
+		return "", newStatusError("openai", model, resp.StatusCode, body, classifyOpenAIError(resp.StatusCode, body))
 	}
 
 	var apiResp struct {
