@@ -867,3 +867,101 @@ func TestY14_C_OtherDealTypesUnchanged(t *testing.T) {
 }
 
 var _ = sync.Mutex{}
+
+// ---------------------------------------------------------------------------
+// Review round
+// ---------------------------------------------------------------------------
+
+// GET /api/rebates leaves 'ended' out of total_cents (it still lists the row).
+func TestY14_RebatesHistoryLeavesEndedOutOfTotal(t *testing.T) {
+	server := newTestServer(t)
+	_, s, rebateID := y14LateRefused(t, server)
+	seedVerifiedReceiptClaim(t, server, s.id, rebateID, 500)
+	reb10Verify(server, rebateID, s)
+	if r := y14LoadRebate(t, server, rebateID); r.status != "ended" {
+		t.Fatalf("rebate %q, want ended", r.status)
+	}
+	rr := doRequest(server.handleRebates, "GET", "/api/rebates", nil, s.cookies)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("GET /api/rebates: %d %s", rr.Code, rr.Body.String())
+	}
+	body := parseJSON(rr)
+	if body["total_cents"] != float64(0) || body["pending_cents"] != float64(0) || body["paid_cents"] != float64(0) {
+		t.Errorf("totals %v/%v/%v, want 0/0/0", body["total_cents"], body["pending_cents"], body["paid_cents"])
+	}
+	if list, _ := body["rebates"].([]interface{}); len(list) != 1 {
+		t.Errorf("rebates listed: %v, want the ended row", body["rebates"])
+	}
+}
+
+// Decision 9 is about cutting a budget: a PUT that leaves the budget as it is
+// works on a legacy row already below spent + reserved (admin Pause, other
+// field edits), on both PUTs. A real cut is still refused.
+func TestY14_B_UnchangedBudgetSkipsFloor(t *testing.T) {
+	server := newTestServer(t)
+	admin := loginAdmin(t, server)
+	dealID := createFullyFreeDeal(t, server, "Acme", "Acme Organic Milk", "milk", 500, 1000)
+	server.db.Exec("UPDATE brand_deals SET budget_spent_cents = 3400, budget_reserved_cents = 600 WHERE id = ?", dealID)
+
+	rr := doRequest(server.handleAdminDeals, "PUT", "/api/admin/deals", map[string]interface{}{
+		"id": dealID, "competitor_product": "milk", "offer_brand": "Acme", "offer_product": "Acme Organic Milk",
+		"discount_cents": 500, "daily_budget_cents": 1000, "status": "paused", "deal_type": "fully_free",
+	}, []*http.Cookie{admin})
+	if rr.Code != http.StatusOK {
+		t.Fatalf("admin Pause with the budget unchanged: %d %s, want 200", rr.Code, rr.Body.String())
+	}
+	var status string
+	server.db.QueryRow("SELECT status FROM brand_deals WHERE id = ?", dealID).Scan(&status)
+	if status != "paused" {
+		t.Errorf("status %q, want paused", status)
+	}
+	if code, body := y14AdminPut(server, admin, dealID, 900); code != http.StatusBadRequest ||
+		body["error"] != "Budget must be at least $40.00: $34.00 already spent plus $6.00 held for swaps awaiting a receipt." {
+		t.Errorf("admin cut to 900: %d %v, want 400", code, body)
+	}
+
+	cookie := brn9Brand(t, server, "LegacyFloorCo")
+	brandDeal := y14BrandFullyFree(t, server, cookie, 10000, 0, 0)
+	server.db.Exec("UPDATE brand_deals SET total_budget_cents = 1000, budget_spent_cents = 3400, budget_reserved_cents = 600 WHERE id = ?", brandDeal)
+	if code, body := brn9Put(server, cookie, brandDeal, map[string]interface{}{"daily_budget_cents": 1000}); code != http.StatusOK {
+		t.Errorf("brand PUT unchanged budget on a legacy row: %d %v, want 200", code, body)
+	}
+	if code, body := brn9Put(server, cookie, brandDeal, map[string]interface{}{"allergen_notes": "Contains milk"}); code != http.StatusOK {
+		t.Errorf("brand PUT allergen notes on a legacy row: %d %v, want 200", code, body)
+	}
+	if code, body := brn9Put(server, cookie, brandDeal, map[string]interface{}{"daily_budget_cents": 999}); code != http.StatusBadRequest {
+		t.Errorf("brand cut to 999: %d %v, want 400", code, body)
+	}
+}
+
+// When the UPDATE's WHERE refuses but the re-read shows every floor met (the
+// held money was released in between), the brand PUT tries again instead of
+// naming a floor that is not failing.
+func TestY14_B_BrandPutRetriesWhenFloorsPassOnReread(t *testing.T) {
+	server := newTestServer(t)
+	cookie := brn9Brand(t, server, "RetryCo")
+	// 600 held when the PUT reads, so 1000 passes the read-then-check. A
+	// second 600 commits while the UPDATE waits, so its WHERE refuses. Then,
+	// before the re-read, that second hold is released: every floor passes.
+	dealID := y14BrandFullyFree(t, server, cookie, 10000, 0, 600)
+	rereads := 0
+	brandBudgetRereadHook = func() {
+		rereads++
+		if rereads == 1 {
+			server.db.Exec("UPDATE brand_deals SET budget_reserved_cents = budget_reserved_cents - 600 WHERE id = ?", dealID)
+		}
+	}
+	t.Cleanup(func() { brandBudgetRereadHook = nil })
+	code, body := y14PutAcrossAccept(t, server, dealID, func() (int, map[string]interface{}) {
+		return brn9Put(server, cookie, dealID, map[string]interface{}{"daily_budget_cents": 1000})
+	})
+	if code != http.StatusOK {
+		t.Fatalf("PUT 1000 once the extra hold is gone: %d %v, want 200 (retried)", code, body)
+	}
+	if rereads != 1 {
+		t.Errorf("re-reads %d, want 1", rereads)
+	}
+	if r := brn9Load(t, server, dealID); r.budget != 1000 {
+		t.Errorf("budget %d, want 1000", r.budget)
+	}
+}

@@ -464,9 +464,10 @@ func (s *Server) handleAdminDeals(w http.ResponseWriter, r *http.Request) {
 			writeBadRequest(w, "id is required")
 			return
 		}
-		// The budget never goes below what the deal has spent plus what it
+		// The budget is never cut below what the deal has spent plus what it
 		// holds for swaps awaiting a receipt (decision 9), decided in the
-		// UPDATE's WHERE. 0 (unlimited) is always allowed. A refusal re-reads
+		// UPDATE's WHERE. 0 (unlimited) and an unchanged budget are always
+		// allowed, so Pause and other edits work on a legacy row. A refusal re-reads
 		// the amounts; if they moved so the budget now fits, it tries again.
 		for attempt := 0; ; attempt++ {
 			res, err := s.db.Exec(`
@@ -485,7 +486,7 @@ func (s *Server) handleAdminDeals(w http.ResponseWriter, r *http.Request) {
 				deal.OfferUnitPrice, deal.CompetitorUnitPrice,
 				deal.UnitLabel, jsonArrayText(deal.WhyBullets), deal.AllergenNotes,
 				deal.DealType, deal.QuantityOffered, deal.TrialProductName, deal.TrialSize, deal.CampaignTag,
-				deal.ID, deal.TotalBudgetCents, deal.TotalBudgetCents,
+				deal.ID, deal.TotalBudgetCents, deal.TotalBudgetCents, deal.TotalBudgetCents,
 			)
 			if err != nil {
 				writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to update deal"})
@@ -494,12 +495,12 @@ func (s *Server) handleAdminDeals(w http.ResponseWriter, r *http.Request) {
 			if n, _ := res.RowsAffected(); n > 0 {
 				break
 			}
-			var spent, reserved int
-			if err := s.db.QueryRow("SELECT budget_spent_cents, budget_reserved_cents FROM brand_deals WHERE id = ?", deal.ID).
-				Scan(&spent, &reserved); err != nil {
+			var current, spent, reserved int
+			if err := s.db.QueryRow("SELECT total_budget_cents, budget_spent_cents, budget_reserved_cents FROM brand_deals WHERE id = ?", deal.ID).
+				Scan(&current, &spent, &reserved); err != nil {
 				break // no such deal: answered as before
 			}
-			if budgetBelowCommitted(deal.TotalBudgetCents, spent, reserved) || attempt >= 2 {
+			if budgetBelowCommitted(deal.TotalBudgetCents, current, spent, reserved) || attempt >= 2 {
 				writeBadRequest(w, msgBudgetBelowCommitted(spent, reserved))
 				return
 			}

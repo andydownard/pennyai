@@ -82,13 +82,19 @@ func msgBudgetBelowCommitted(spentCents, reservedCents int) string {
 }
 
 // budgetBelowCommitted reports whether budgetCents (0 = unlimited) is below
-// spent + reserved. budgetFloorSQL is the same test for an UPDATE's WHERE;
-// it takes the new budget twice.
-func budgetBelowCommitted(budgetCents, spentCents, reservedCents int) bool {
-	return budgetCents != 0 && float64(budgetCents) < float64(spentCents)+float64(reservedCents)
+// spent + reserved. A budget left as it is (equal to currentCents) cuts
+// nothing and is never refused, so other edits on a legacy row already below
+// the floor still work. budgetFloorSQL is the same test for an UPDATE's WHERE;
+// it takes the new budget three times.
+func budgetBelowCommitted(budgetCents, currentCents, spentCents, reservedCents int) bool {
+	return budgetCents != 0 && budgetCents != currentCents && float64(budgetCents) < float64(spentCents)+float64(reservedCents)
 }
 
-const budgetFloorSQL = "(? = 0 OR ? >= budget_spent_cents + budget_reserved_cents)"
+const budgetFloorSQL = "(? = 0 OR ? >= budget_spent_cents + budget_reserved_cents OR total_budget_cents = ?)"
+
+// brandBudgetRereadHook, when set (tests only), runs just before updateBrandDeal
+// re-reads a deal whose UPDATE was refused.
+var brandBudgetRereadHook func()
 
 // msgBrandBudgetDiscount is the brand portal's discount floor.
 const msgBrandBudgetDiscount = "Budget must be at least the discount."
@@ -97,7 +103,7 @@ const msgBrandBudgetDiscount = "Budget must be at least the discount."
 // so the brand learns the one number that passes (PANEL-C B4): the discount,
 // one fully_free rebate plus the fee, and spent + reserved. "" when it passes
 // them all.
-func brandBudgetFloorRefusal(budgetCents, discountCents int, fullyFree bool, maxRebateCents, platformFeeCents, spentCents, reservedCents int) string {
+func brandBudgetFloorRefusal(budgetCents, currentCents, discountCents int, fullyFree bool, maxRebateCents, platformFeeCents, spentCents, reservedCents int) string {
 	best, msg := -1.0, ""
 	consider := func(floor float64, m string) {
 		if float64(budgetCents) < floor && floor > best {
@@ -108,7 +114,7 @@ func brandBudgetFloorRefusal(budgetCents, discountCents int, fullyFree bool, max
 	if fullyFree {
 		consider(float64(maxRebateCents)+float64(platformFeeCents), msgBudgetRebateFee(maxRebateCents, platformFeeCents))
 	}
-	if budgetBelowCommitted(budgetCents, spentCents, reservedCents) {
+	if budgetBelowCommitted(budgetCents, currentCents, spentCents, reservedCents) {
 		consider(float64(spentCents)+float64(reservedCents), msgBudgetBelowCommitted(spentCents, reservedCents))
 	}
 	return msg
@@ -460,7 +466,7 @@ func (s *Server) updateBrandDeal(w http.ResponseWriter, r *http.Request, bs Bran
 		// max_rebate_cents or platform_fee_cents, so the stored ones), and
 		// spent + reserved (decision 9). Fast path: the UPDATE's WHERE decides.
 		if req.TotalBudgetCents != nil {
-			if msg := brandBudgetFloorRefusal(newBudget, newDiscount, dealType == "fully_free",
+			if msg := brandBudgetFloorRefusal(newBudget, budgetCents, newDiscount, dealType == "fully_free",
 				maxRebateCents, platformFeeCents, spentCents, reservedCents); msg != "" {
 				writeBadRequest(w, msg)
 				return
@@ -546,41 +552,55 @@ func (s *Server) updateBrandDeal(w http.ResponseWriter, r *http.Request, bs Bran
 		// from the row the UPDATE writes, so an accept that reserves between
 		// the read above and this write cannot be undercut.
 		where += " AND " + budgetFloorSQL
-		args = append(args, *req.TotalBudgetCents, *req.TotalBudgetCents)
+		args = append(args, *req.TotalBudgetCents, *req.TotalBudgetCents, *req.TotalBudgetCents)
 	}
 
 	var newStatus, newReviewStatus string
-	err = s.db.QueryRow(
-		fmt.Sprintf("UPDATE brand_deals SET %s WHERE %s RETURNING status, COALESCE(review_status,'')", strings.Join(sets, ", "), where),
-		args...,
-	).Scan(&newStatus, &newReviewStatus)
-	if err == sql.ErrNoRows {
+	// A refused UPDATE re-reads the row and names the highest floor it fails.
+	// If every floor passes on the re-read (held money was released in
+	// between), it tries once more.
+	for attempt := 0; ; attempt++ {
+		err = s.db.QueryRow(
+			fmt.Sprintf("UPDATE brand_deals SET %s WHERE %s RETURNING status, COALESCE(review_status,'')", strings.Join(sets, ", "), where),
+			args...,
+		).Scan(&newStatus, &newReviewStatus)
+		if err != sql.ErrNoRows {
+			break
+		}
+		if brandBudgetRereadHook != nil {
+			brandBudgetRereadHook()
+		}
 		var now, nowType string
-		var nowRebate, nowFee, nowDiscount, nowSpent, nowReserved int
+		var nowRebate, nowFee, nowDiscount, nowBudget, nowSpent, nowReserved int
 		if s.db.QueryRow(
 			`SELECT status, COALESCE(deal_type,''), COALESCE(max_rebate_cents,0), COALESCE(platform_fee_cents,0),
-			        discount_cents, budget_spent_cents, budget_reserved_cents
+			        discount_cents, total_budget_cents, budget_spent_cents, budget_reserved_cents
 			 FROM brand_deals WHERE id = ? AND brand_user_id = ?`, dealID, bs.BrandUserID,
-		).Scan(&now, &nowType, &nowRebate, &nowFee, &nowDiscount, &nowSpent, &nowReserved) != nil ||
+		).Scan(&now, &nowType, &nowRebate, &nowFee, &nowDiscount, &nowBudget, &nowSpent, &nowReserved) != nil ||
 			now == "deleted" || now == "rejected" {
 			writeConflict(w, "Deal can no longer be edited.")
 			return
 		}
-		// A budget floor refused the row: name the highest, from the amounts
-		// stored now.
+		// A floor refused the row: name the highest, from the amounts stored now.
+		msg := ""
 		if req.TotalBudgetCents != nil {
 			d := nowDiscount
 			if req.DiscountCents != nil {
 				d = *req.DiscountCents
 			}
-			if msg := brandBudgetFloorRefusal(*req.TotalBudgetCents, d, nowType == "fully_free",
-				nowRebate, nowFee, nowSpent, nowReserved); msg != "" {
-				writeBadRequest(w, msg)
-				return
-			}
+			msg = brandBudgetFloorRefusal(*req.TotalBudgetCents, nowBudget, d, nowType == "fully_free",
+				nowRebate, nowFee, nowSpent, nowReserved)
+		} else if req.DiscountCents != nil && *req.DiscountCents > nowBudget {
+			msg = msgBrandBudgetDiscount
 		}
-		writeBadRequest(w, msgBrandBudgetDiscount)
-		return
+		if msg != "" {
+			writeBadRequest(w, msg)
+			return
+		}
+		if attempt >= 1 {
+			writeConflict(w, "Failed to update deal")
+			return
+		}
 	}
 	if err != nil {
 		dbError(w, err, "Failed to update deal")
