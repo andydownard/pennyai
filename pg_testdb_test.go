@@ -98,6 +98,12 @@ func pgBuildTemplate(adminURL string) (string, error) {
 		tmpl.Close()
 		return "", fmt.Errorf("initDB on template: %w", err)
 	}
+	// initDB no longer seeds demo deals unless SEED_DEMO_DEALS=1; the suite
+	// relies on them (the seeded skippy->Jif deal above all), so seed here.
+	if err := seedDeals(tmpl); err != nil {
+		tmpl.Close()
+		return "", fmt.Errorf("seeding demo deals on template: %w", err)
+	}
 	// Fixtures insert rows with explicit small ids, which
 	// does not advance a PostgreSQL sequence. Start every sequence well above
 	// them so generated ids never collide with fixture ids.
@@ -170,6 +176,9 @@ func openPostgresTestDB(t *testing.T, adminURL string) (*sql.DB, *PGDB) {
 
 // TestMain drops the template database after the run.
 func TestMain(m *testing.M) {
+	// Older redeem tests exercise the enabled path; the paused default is
+	// covered in pts_redeem_test.go.
+	os.Setenv("REFERRAL_REDEEM_ENABLED", "1")
 	code := m.Run()
 	if pgTemplateName != "" {
 		if admin, err := sql.Open("pgx", postgresTestURL()); err == nil {

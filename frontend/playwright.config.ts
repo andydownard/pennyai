@@ -19,10 +19,11 @@ export default defineConfig({
     // A throwaway local PostgreSQL database per run (production is Postgres,
     // so the end-to-end suite must be too). TEST_MODE enables /auth/test-login
     // and nothing in this command reads the repo's .env secrets for sending:
-    // Clerk is left unconfigured.
+    // Clerk is left unconfigured. SEED_DEMO_DEALS=1 seeds the demo swap deals
+    // (e2e/swap.spec.ts relies on them); the server never seeds them otherwise.
     command:
       'cd .. && dropdb --if-exists pennyai_playwright && createdb pennyai_playwright && npm run --prefix frontend build && ' +
-      'TEST_MODE=true PORT=8080 ' +
+      'TEST_MODE=true SEED_DEMO_DEALS=1 PORT=8080 ' +
       'DATABASE_URL="postgres://localhost:5432/pennyai_playwright?sslmode=disable" go run .',
     url: 'http://localhost:8080/health',
     reuseExistingServer: !process.env.CI,

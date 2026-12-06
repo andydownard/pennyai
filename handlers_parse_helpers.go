@@ -103,6 +103,11 @@ func (s *Server) executeLoadSavedList(cmd *ParsedCommand, session Session, hhIDs
 }
 
 // executeDeleteSavedList handles the "delete_saved_list" command action.
+//
+// It deletes a saved list only when exactly one list in the household has the
+// spoken name, letter case aside. Half a name, an unknown name, or a name two
+// lists share deletes nothing: a wrong guess destroys a list, and loading (which
+// does match loosely) is the place for guessing.
 func (s *Server) executeDeleteSavedList(cmd *ParsedCommand, session Session, hhIDs []string, resp *ParseResponse) {
 	resp.Action = "delete_saved_list"
 	if cmd.SavedListName == "" {
@@ -111,33 +116,60 @@ func (s *Server) executeDeleteSavedList(cmd *ParsedCommand, session Session, hhI
 	}
 	targetName := strings.ToLower(strings.TrimSpace(cmd.SavedListName))
 	slWhereClause, slWhereArgs := householdItemsWhereClause(s.db, session.UserID, hhIDs)
-	var matchedID int
-	var matchedName string
 	rows, err := s.db.Query(
 		"SELECT id, name FROM saved_lists WHERE "+slWhereClause,
 		slWhereArgs...,
 	)
-	if err == nil {
-		defer rows.Close()
-		for rows.Next() {
-			var id int
-			var name string
-			if err := rows.Scan(&id, &name); err == nil {
-				if strings.ToLower(name) == targetName || strings.Contains(strings.ToLower(name), targetName) {
-					matchedID = id
-					matchedName = name
-					break
-				}
-			}
+	if err != nil {
+		log.Printf("[parse] delete saved list: lookup error for user %s: %v", session.UserID, err)
+		resp.Message = savedListDeleteFailedMessage
+		return
+	}
+	var matchedIDs []int
+	var matchedName string
+	for rows.Next() {
+		var id int
+		var name string
+		if err := rows.Scan(&id, &name); err != nil {
+			continue
+		}
+		if strings.ToLower(strings.TrimSpace(name)) == targetName {
+			matchedIDs = append(matchedIDs, id)
+			matchedName = name
 		}
 	}
-	if matchedID > 0 {
-		s.db.Exec("DELETE FROM saved_lists WHERE id = ?", matchedID)
-		resp.Message = fmt.Sprintf("Deleted your %q list!", matchedName)
-	} else {
-		resp.Message = fmt.Sprintf("I couldn't find a saved list called %q.", cmd.SavedListName)
+	err = rows.Err()
+	rows.Close() // before the DELETE: a held cursor would need a second pooled connection
+	if err != nil {
+		log.Printf("[parse] delete saved list: lookup error for user %s: %v", session.UserID, err)
+		resp.Message = savedListDeleteFailedMessage
+		return
 	}
+	notFound := fmt.Sprintf("I couldn't find a saved list called %q.", cmd.SavedListName)
+	if len(matchedIDs) != 1 {
+		resp.Message = notFound
+		return
+	}
+	// Scoped to the household as well as the id, as DELETE /api/saved-lists/{id} is.
+	// The row count settles a repeat or a race: only the call that removed the
+	// list says it did.
+	delArgs := append([]interface{}{matchedIDs[0]}, slWhereArgs...)
+	result, err := s.db.Exec("DELETE FROM saved_lists WHERE id = ? AND "+slWhereClause, delArgs...)
+	if err != nil {
+		log.Printf("[parse] delete saved list: delete error for user %s: %v", session.UserID, err)
+		resp.Message = savedListDeleteFailedMessage
+		return
+	}
+	if n, _ := result.RowsAffected(); n == 0 {
+		resp.Message = notFound
+		return
+	}
+	resp.Message = fmt.Sprintf("Deleted your %q list!", matchedName)
 }
+
+// savedListDeleteFailedMessage is the reply when the database fails during a
+// saved-list delete. It is the sentence DELETE /api/saved-lists/{id} already uses.
+const savedListDeleteFailedMessage = "We couldn't delete that list. Please try again."
 
 // loadSavedListIntoActive loads items from a saved list into the active list.
 // Returns the number of items added.
@@ -160,7 +192,9 @@ func (s *Server) loadSavedListIntoActive(savedListID int, userID string) int {
 	added := 0
 	for _, si := range savedItems {
 		siEmoji := inferItemEmoji(si.Name, si.Department)
-		_, _, err := upsertListItem(s.db, userID, si.Name, si.Brand, si.Department, si.Size, si.Quantity, "app", "", siEmoji)
+		// ensureListItem: loading never raises the quantity of an item
+		// already on the list, so loading twice changes nothing.
+		_, _, err := ensureListItem(s.db, userID, si.Name, si.Brand, si.Department, si.Size, si.Quantity, "app", "", siEmoji)
 		if err == nil {
 			added++
 		}
@@ -309,7 +343,7 @@ func isMealPhrase(text string) bool {
 	lower := strings.ToLower(strings.TrimSpace(text))
 	mealWords := []string{"dinner", "lunch", "breakfast", "meal", "recipe", "cook", "make", "what should", "supper", "brunch"}
 	for _, word := range mealWords {
-		if strings.Contains(lower, word) {
+		if containsPhrase(lower, word) {
 			return true
 		}
 	}

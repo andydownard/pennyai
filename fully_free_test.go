@@ -36,7 +36,7 @@ func TestFullyFree_AcceptNoBudgetDebit(t *testing.T) {
 	server := newTestServer(t)
 
 	// Create user with phone (verified identity) and old enough account (>72h)
-	server.db.Exec("INSERT INTO users (id, phone, created_at) VALUES ('user-1', '5551234567', datetime('now', '-4 days'))")
+	server.db.Exec("INSERT INTO users (id, phone, clerk_user_id, created_at) VALUES ('user-1', '5551234567', 'clerk-user-1', datetime('now', '-4 days'))")
 	token, _ := server.sessions.CreateSession("user-1", "5551234567", "phone")
 	cookies := []*http.Cookie{{Name: "session", Value: token}}
 
@@ -47,6 +47,7 @@ func TestFullyFree_AcceptNoBudgetDebit(t *testing.T) {
 	server.db.Exec("INSERT INTO list_items (id, user_id, name, department) VALUES (1, 'user-1', 'Milk', 'Dairy')")
 
 	// Accept the deal
+	seedSwapOffer(t, server, "user-1", dealID, 1)
 	rr := doRequest(server.handleParseAndAdd, "POST", "/api/list/parse",
 		map[string]interface{}{"text": "accept_swap", "swap_deal_id": dealID, "swap_item_id": 1}, cookies)
 
@@ -87,7 +88,7 @@ func TestFullyFree_AcceptNoBudgetDebit(t *testing.T) {
 func TestFullyFree_ReceiptVerify_BudgetDebit(t *testing.T) {
 	server := newTestServer(t)
 
-	server.db.Exec("INSERT INTO users (id, phone, created_at) VALUES ('user-1', '5551234567', datetime('now', '-4 days'))")
+	server.db.Exec("INSERT INTO users (id, phone, clerk_user_id, created_at) VALUES ('user-1', '5551234567', 'clerk-user-1', datetime('now', '-4 days'))")
 	token, _ := server.sessions.CreateSession("user-1", "5551234567", "phone")
 	cookies := []*http.Cookie{{Name: "session", Value: token}}
 
@@ -95,6 +96,7 @@ func TestFullyFree_ReceiptVerify_BudgetDebit(t *testing.T) {
 	server.db.Exec("INSERT INTO list_items (id, user_id, name, department) VALUES (1, 'user-1', 'Milk', 'Dairy')")
 
 	// Accept the deal first
+	seedSwapOffer(t, server, "user-1", dealID, 1)
 	rr := doRequest(server.handleParseAndAdd, "POST", "/api/list/parse",
 		map[string]interface{}{"text": "accept_swap", "swap_deal_id": dealID, "swap_item_id": 1}, cookies)
 	if rr.Code != 201 {
@@ -105,7 +107,10 @@ func TestFullyFree_ReceiptVerify_BudgetDebit(t *testing.T) {
 	var rebateID int
 	server.db.QueryRow("SELECT id FROM swap_rebates WHERE deal_id = ?", dealID).Scan(&rebateID)
 
-	// Verify the receipt — submit with receipt price matching max rebate
+	// The shopper's scanned receipt produced a verified claim at $4.99 (REB-5).
+	seedVerifiedReceiptClaim(t, server, "user-1", rebateID, 499)
+
+	// Verify the receipt
 	rr = doRequest(server.handleFullyFreeReceiptVerify, "POST", "/api/receipt/verify",
 		map[string]interface{}{"rebate_id": rebateID, "receipt_price_cents": 499}, cookies)
 
@@ -143,13 +148,14 @@ func TestFullyFree_ReceiptVerify_BudgetDebit(t *testing.T) {
 // returns the deal id, the pending_purchase rebate id, and the user's cookies.
 func acceptedFullyFreeRebate(t *testing.T, server *Server, maxRebateCents, budgetCents int) (int, int, []*http.Cookie) {
 	t.Helper()
-	server.db.Exec("INSERT INTO users (id, phone, created_at) VALUES ('user-1', '5551234567', datetime('now', '-4 days'))")
+	server.db.Exec("INSERT INTO users (id, phone, clerk_user_id, created_at) VALUES ('user-1', '5551234567', 'clerk-user-1', datetime('now', '-4 days'))")
 	token, _ := server.sessions.CreateSession("user-1", "5551234567", "phone")
 	cookies := []*http.Cookie{{Name: "session", Value: token}}
 
 	dealID := createFullyFreeDeal(t, server, "Acme", "Acme Organic Milk", "milk", maxRebateCents, budgetCents)
 	server.db.Exec("INSERT INTO list_items (id, user_id, name, department) VALUES (1, 'user-1', 'Milk', 'Dairy')")
 
+	seedSwapOffer(t, server, "user-1", dealID, 1)
 	rr := doRequest(server.handleParseAndAdd, "POST", "/api/list/parse",
 		map[string]interface{}{"text": "accept_swap", "swap_deal_id": dealID, "swap_item_id": 1}, cookies)
 	if rr.Code != 201 {
@@ -169,6 +175,7 @@ func acceptedFullyFreeRebate(t *testing.T, server *Server, maxRebateCents, budge
 func TestFullyFree_ConcurrentReceiptVerifyDebitsOnce(t *testing.T) {
 	server := newTestServer(t)
 	dealID, rebateID, cookies := acceptedFullyFreeRebate(t, server, 500, 50000)
+	seedVerifiedReceiptClaim(t, server, "user-1", rebateID, 499)
 
 	const n = 4 // the handler allows 5 verifications per user per day
 	codes := make([]int, n)
@@ -206,6 +213,7 @@ func TestFullyFree_ConcurrentReceiptVerifyDebitsOnce(t *testing.T) {
 func TestFullyFree_ReceiptVerifyAlreadyVerified(t *testing.T) {
 	server := newTestServer(t)
 	dealID, rebateID, cookies := acceptedFullyFreeRebate(t, server, 500, 50000)
+	seedVerifiedReceiptClaim(t, server, "user-1", rebateID, 499)
 
 	// A prior verification already settled this rebate and debited the brand.
 	server.db.Exec("UPDATE swap_rebates SET status = 'verified', verified_amount_cents = 499 WHERE id = ?", rebateID)
@@ -252,6 +260,7 @@ func TestFullyFree_ReceiptVerifyRejectionDoesNotBurnRateLimit(t *testing.T) {
 
 	// The user's own genuine verification must still go through.
 	server.db.Exec("UPDATE swap_rebates SET user_id = 'user-1' WHERE id = ?", rebateID)
+	seedVerifiedReceiptClaim(t, server, "user-1", rebateID, 499)
 	rr := doRequest(server.handleFullyFreeReceiptVerify, "POST", "/api/receipt/verify",
 		map[string]interface{}{"rebate_id": rebateID, "receipt_price_cents": 499}, cookies)
 	if rr.Code != http.StatusOK {
@@ -267,7 +276,7 @@ func TestFullyFree_ReceiptVerifyRejectionDoesNotBurnRateLimit(t *testing.T) {
 func TestFullyFree_DynamicRebate_ReceiptPriceLessThanMax(t *testing.T) {
 	server := newTestServer(t)
 
-	server.db.Exec("INSERT INTO users (id, phone, created_at) VALUES ('user-1', '5551234567', datetime('now', '-4 days'))")
+	server.db.Exec("INSERT INTO users (id, phone, clerk_user_id, created_at) VALUES ('user-1', '5551234567', 'clerk-user-1', datetime('now', '-4 days'))")
 	token, _ := server.sessions.CreateSession("user-1", "5551234567", "phone")
 	cookies := []*http.Cookie{{Name: "session", Value: token}}
 
@@ -276,13 +285,15 @@ func TestFullyFree_DynamicRebate_ReceiptPriceLessThanMax(t *testing.T) {
 	server.db.Exec("INSERT INTO list_items (id, user_id, name, department) VALUES (1, 'user-1', 'Oat Milk', 'Dairy')")
 
 	// Accept
+	seedSwapOffer(t, server, "user-1", dealID, 1)
 	doRequest(server.handleParseAndAdd, "POST", "/api/list/parse",
 		map[string]interface{}{"text": "accept_swap", "swap_deal_id": dealID, "swap_item_id": 1}, cookies)
 
 	var rebateID int
 	server.db.QueryRow("SELECT id FROM swap_rebates WHERE deal_id = ?", dealID).Scan(&rebateID)
 
-	// Verify with lower receipt price
+	// Verify with lower receipt price, read from the scanned receipt (REB-5)
+	seedVerifiedReceiptClaim(t, server, "user-1", rebateID, 599)
 	rr := doRequest(server.handleFullyFreeReceiptVerify, "POST", "/api/receipt/verify",
 		map[string]interface{}{"rebate_id": rebateID, "receipt_price_cents": 599}, cookies)
 
@@ -307,7 +318,7 @@ func TestFullyFree_DynamicRebate_ReceiptPriceLessThanMax(t *testing.T) {
 func TestFullyFree_DynamicRebate_ReceiptPriceHigherThanMax(t *testing.T) {
 	server := newTestServer(t)
 
-	server.db.Exec("INSERT INTO users (id, phone, created_at) VALUES ('user-1', '5551234567', datetime('now', '-4 days'))")
+	server.db.Exec("INSERT INTO users (id, phone, clerk_user_id, created_at) VALUES ('user-1', '5551234567', 'clerk-user-1', datetime('now', '-4 days'))")
 	token, _ := server.sessions.CreateSession("user-1", "5551234567", "phone")
 	cookies := []*http.Cookie{{Name: "session", Value: token}}
 
@@ -315,11 +326,13 @@ func TestFullyFree_DynamicRebate_ReceiptPriceHigherThanMax(t *testing.T) {
 	dealID := createFullyFreeDeal(t, server, "Fancy", "Fancy Organic Milk", "organic milk", 500, 10000)
 	server.db.Exec("INSERT INTO list_items (id, user_id, name, department) VALUES (1, 'user-1', 'Organic Milk', 'Dairy')")
 
+	seedSwapOffer(t, server, "user-1", dealID, 1)
 	doRequest(server.handleParseAndAdd, "POST", "/api/list/parse",
 		map[string]interface{}{"text": "accept_swap", "swap_deal_id": dealID, "swap_item_id": 1}, cookies)
 
 	var rebateID int
 	server.db.QueryRow("SELECT id FROM swap_rebates WHERE deal_id = ?", dealID).Scan(&rebateID)
+	seedVerifiedReceiptClaim(t, server, "user-1", rebateID, 799)
 
 	rr := doRequest(server.handleFullyFreeReceiptVerify, "POST", "/api/receipt/verify",
 		map[string]interface{}{"rebate_id": rebateID, "receipt_price_cents": 799}, cookies)
@@ -404,8 +417,8 @@ func TestFullyFree_FraudGate_HouseholdDedup(t *testing.T) {
 
 	// Create household with two users
 	server.db.Exec("INSERT INTO households (id) VALUES (1)")
-	server.db.Exec("INSERT INTO users (id, phone, household_id, created_at) VALUES ('user-1', '5551234567', 1, datetime('now', '-4 days'))")
-	server.db.Exec("INSERT INTO users (id, phone, household_id, created_at) VALUES ('user-2', '5559876543', 1, datetime('now', '-4 days'))")
+	server.db.Exec("INSERT INTO users (id, phone, clerk_user_id, household_id, created_at) VALUES ('user-1', '5551234567', 'clerk-user-1', 1, datetime('now', '-4 days'))")
+	server.db.Exec("INSERT INTO users (id, phone, clerk_user_id, household_id, created_at) VALUES ('user-2', '5559876543', 'clerk-user-2', 1, datetime('now', '-4 days'))")
 
 	token1, _ := server.sessions.CreateSession("user-1", "5551234567", "phone")
 	token2, _ := server.sessions.CreateSession("user-2", "5559876543", "phone")
@@ -416,6 +429,7 @@ func TestFullyFree_FraudGate_HouseholdDedup(t *testing.T) {
 
 	// User 1 accepts the deal
 	server.db.Exec("INSERT INTO list_items (id, user_id, name, department) VALUES (1, 'user-1', 'Product', 'Other')")
+	seedSwapOffer(t, server, "user-1", dealID, 1)
 	rr := doRequest(server.handleParseAndAdd, "POST", "/api/list/parse",
 		map[string]interface{}{"text": "accept_swap", "swap_deal_id": dealID, "swap_item_id": 1}, cookies1)
 	if rr.Code != 201 {
@@ -446,8 +460,8 @@ func TestFullyFree_FraudGate_HouseholdDedup(t *testing.T) {
 func TestFullyFree_VerifyWrongUser(t *testing.T) {
 	server := newTestServer(t)
 
-	server.db.Exec("INSERT INTO users (id, phone, created_at) VALUES ('user-1', '5551234567', datetime('now', '-4 days'))")
-	server.db.Exec("INSERT INTO users (id, phone, created_at) VALUES ('user-2', '5559876543', datetime('now', '-4 days'))")
+	server.db.Exec("INSERT INTO users (id, phone, clerk_user_id, created_at) VALUES ('user-1', '5551234567', 'clerk-user-1', datetime('now', '-4 days'))")
+	server.db.Exec("INSERT INTO users (id, phone, clerk_user_id, created_at) VALUES ('user-2', '5559876543', 'clerk-user-2', datetime('now', '-4 days'))")
 	token1, _ := server.sessions.CreateSession("user-1", "5551234567", "phone")
 	token2, _ := server.sessions.CreateSession("user-2", "5559876543", "phone")
 	cookies1 := []*http.Cookie{{Name: "session", Value: token1}}
@@ -457,6 +471,7 @@ func TestFullyFree_VerifyWrongUser(t *testing.T) {
 	server.db.Exec("INSERT INTO list_items (id, user_id, name, department) VALUES (1, 'user-1', 'Milk', 'Dairy')")
 
 	// User 1 accepts
+	seedSwapOffer(t, server, "user-1", dealID, 1)
 	doRequest(server.handleParseAndAdd, "POST", "/api/list/parse",
 		map[string]interface{}{"text": "accept_swap", "swap_deal_id": dealID, "swap_item_id": 1}, cookies1)
 
@@ -475,7 +490,7 @@ func TestFullyFree_VerifyWrongUser(t *testing.T) {
 func TestFullyFree_VerifyAlreadyVerified(t *testing.T) {
 	server := newTestServer(t)
 
-	server.db.Exec("INSERT INTO users (id, phone, created_at) VALUES ('user-1', '5551234567', datetime('now', '-4 days'))")
+	server.db.Exec("INSERT INTO users (id, phone, clerk_user_id, created_at) VALUES ('user-1', '5551234567', 'clerk-user-1', datetime('now', '-4 days'))")
 	token, _ := server.sessions.CreateSession("user-1", "5551234567", "phone")
 	cookies := []*http.Cookie{{Name: "session", Value: token}}
 
@@ -483,6 +498,7 @@ func TestFullyFree_VerifyAlreadyVerified(t *testing.T) {
 	server.db.Exec("INSERT INTO list_items (id, user_id, name, department) VALUES (1, 'user-1', 'Milk', 'Dairy')")
 
 	// Accept
+	seedSwapOffer(t, server, "user-1", dealID, 1)
 	doRequest(server.handleParseAndAdd, "POST", "/api/list/parse",
 		map[string]interface{}{"text": "accept_swap", "swap_deal_id": dealID, "swap_item_id": 1}, cookies)
 
@@ -490,6 +506,7 @@ func TestFullyFree_VerifyAlreadyVerified(t *testing.T) {
 	server.db.QueryRow("SELECT id FROM swap_rebates WHERE deal_id = ?", dealID).Scan(&rebateID)
 
 	// First verification succeeds
+	seedVerifiedReceiptClaim(t, server, "user-1", rebateID, 500)
 	rr := doRequest(server.handleFullyFreeReceiptVerify, "POST", "/api/receipt/verify",
 		map[string]interface{}{"rebate_id": rebateID, "receipt_price_cents": 500}, cookies)
 	if rr.Code != 200 {
@@ -509,8 +526,8 @@ func TestFullyFree_VerifyAlreadyVerified(t *testing.T) {
 func TestFullyFree_BudgetExhaustedOnVerify(t *testing.T) {
 	server := newTestServer(t)
 
-	server.db.Exec("INSERT INTO users (id, phone, created_at) VALUES ('user-1', '5551234567', datetime('now', '-4 days'))")
-	server.db.Exec("INSERT INTO users (id, phone, created_at) VALUES ('user-2', '5559876543', datetime('now', '-4 days'))")
+	server.db.Exec("INSERT INTO users (id, phone, clerk_user_id, created_at) VALUES ('user-1', '5551234567', 'clerk-user-1', datetime('now', '-4 days'))")
+	server.db.Exec("INSERT INTO users (id, phone, clerk_user_id, created_at) VALUES ('user-2', '5559876543', 'clerk-user-2', datetime('now', '-4 days'))")
 	token1, _ := server.sessions.CreateSession("user-1", "5551234567", "phone")
 	token2, _ := server.sessions.CreateSession("user-2", "5559876543", "phone")
 	cookies1 := []*http.Cookie{{Name: "session", Value: token1}}
@@ -521,11 +538,13 @@ func TestFullyFree_BudgetExhaustedOnVerify(t *testing.T) {
 
 	// User 1 accepts and verifies
 	server.db.Exec("INSERT INTO list_items (id, user_id, name, department) VALUES (1, 'user-1', 'Product', 'Other')")
+	seedSwapOffer(t, server, "user-1", dealID, 1)
 	doRequest(server.handleParseAndAdd, "POST", "/api/list/parse",
 		map[string]interface{}{"text": "accept_swap", "swap_deal_id": dealID, "swap_item_id": 1}, cookies1)
 
 	var rebateID1 int
 	server.db.QueryRow("SELECT id FROM swap_rebates WHERE deal_id = ? AND user_id = 'user-1'", dealID).Scan(&rebateID1)
+	seedVerifiedReceiptClaim(t, server, "user-1", rebateID1, 500)
 
 	rr := doRequest(server.handleFullyFreeReceiptVerify, "POST", "/api/receipt/verify",
 		map[string]interface{}{"rebate_id": rebateID1, "receipt_price_cents": 500}, cookies1)
@@ -543,6 +562,7 @@ func TestFullyFree_BudgetExhaustedOnVerify(t *testing.T) {
 	// User 2 accepts (deal should already be paused, but let's force the accept to test verify)
 	server.db.Exec("UPDATE brand_deals SET status = 'active' WHERE id = ?", dealID) // Un-pause for test
 	server.db.Exec("INSERT INTO list_items (id, user_id, name, department) VALUES (2, 'user-2', 'Product', 'Other')")
+	seedSwapOffer(t, server, "user-2", dealID, 2)
 	doRequest(server.handleParseAndAdd, "POST", "/api/list/parse",
 		map[string]interface{}{"text": "accept_swap", "swap_deal_id": dealID, "swap_item_id": 2}, cookies2)
 
@@ -560,7 +580,7 @@ func TestFullyFree_BudgetExhaustedOnVerify(t *testing.T) {
 func TestFullyFree_PendingRebatesEndpoint(t *testing.T) {
 	server := newTestServer(t)
 
-	server.db.Exec("INSERT INTO users (id, phone, created_at) VALUES ('user-1', '5551234567', datetime('now', '-4 days'))")
+	server.db.Exec("INSERT INTO users (id, phone, clerk_user_id, created_at) VALUES ('user-1', '5551234567', 'clerk-user-1', datetime('now', '-4 days'))")
 	token, _ := server.sessions.CreateSession("user-1", "5551234567", "phone")
 	cookies := []*http.Cookie{{Name: "session", Value: token}}
 
@@ -568,6 +588,7 @@ func TestFullyFree_PendingRebatesEndpoint(t *testing.T) {
 	server.db.Exec("INSERT INTO list_items (id, user_id, name, department) VALUES (1, 'user-1', 'Product', 'Other')")
 
 	// Accept
+	seedSwapOffer(t, server, "user-1", dealID, 1)
 	doRequest(server.handleParseAndAdd, "POST", "/api/list/parse",
 		map[string]interface{}{"text": "accept_swap", "swap_deal_id": dealID, "swap_item_id": 1}, cookies)
 
@@ -594,7 +615,7 @@ func TestFullyFree_PendingRebatesEndpoint(t *testing.T) {
 func TestFullyFree_EarningsShowNewStatuses(t *testing.T) {
 	server := newTestServer(t)
 
-	server.db.Exec("INSERT INTO users (id, phone, created_at) VALUES ('user-1', '5551234567', datetime('now', '-4 days'))")
+	server.db.Exec("INSERT INTO users (id, phone, clerk_user_id, created_at) VALUES ('user-1', '5551234567', 'clerk-user-1', datetime('now', '-4 days'))")
 	token, _ := server.sessions.CreateSession("user-1", "5551234567", "phone")
 	cookies := []*http.Cookie{{Name: "session", Value: token}}
 
@@ -602,6 +623,7 @@ func TestFullyFree_EarningsShowNewStatuses(t *testing.T) {
 	server.db.Exec("INSERT INTO list_items (id, user_id, name, department) VALUES (1, 'user-1', 'Product', 'Other')")
 
 	// Accept
+	seedSwapOffer(t, server, "user-1", dealID, 1)
 	doRequest(server.handleParseAndAdd, "POST", "/api/list/parse",
 		map[string]interface{}{"text": "accept_swap", "swap_deal_id": dealID, "swap_item_id": 1}, cookies)
 
@@ -727,7 +749,7 @@ func TestFullyFree_BrandPortalValidation(t *testing.T) {
 func TestFullyFree_VerifyMissingRebateID(t *testing.T) {
 	server := newTestServer(t)
 
-	server.db.Exec("INSERT INTO users (id, phone, created_at) VALUES ('user-1', '5551234567', datetime('now', '-4 days'))")
+	server.db.Exec("INSERT INTO users (id, phone, clerk_user_id, created_at) VALUES ('user-1', '5551234567', 'clerk-user-1', datetime('now', '-4 days'))")
 	token, _ := server.sessions.CreateSession("user-1", "5551234567", "phone")
 	cookies := []*http.Cookie{{Name: "session", Value: token}}
 
@@ -741,7 +763,7 @@ func TestFullyFree_VerifyMissingRebateID(t *testing.T) {
 func TestFullyFree_VerifyNonexistentRebate(t *testing.T) {
 	server := newTestServer(t)
 
-	server.db.Exec("INSERT INTO users (id, phone, created_at) VALUES ('user-1', '5551234567', datetime('now', '-4 days'))")
+	server.db.Exec("INSERT INTO users (id, phone, clerk_user_id, created_at) VALUES ('user-1', '5551234567', 'clerk-user-1', datetime('now', '-4 days'))")
 	token, _ := server.sessions.CreateSession("user-1", "5551234567", "phone")
 	cookies := []*http.Cookie{{Name: "session", Value: token}}
 

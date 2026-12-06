@@ -4,9 +4,21 @@ import (
 	"crypto/rand"
 	"database/sql"
 	"encoding/hex"
+	"fmt"
 	"log"
 	"net/http"
+	"os"
+	"time"
 )
+
+// referralClaimWindow is how new an account must be for a referral code it
+// claims to credit the referrer.
+const referralClaimWindow = 7 * 24 * time.Hour
+
+// referralRedeemEnabled reports whether points redemption is on. It is paused
+// unless REFERRAL_REDEEM_ENABLED is exactly "1": no payee or payout path
+// exists yet.
+func referralRedeemEnabled() bool { return os.Getenv("REFERRAL_REDEEM_ENABLED") == "1" }
 
 // handleReferral handles GET /api/referral — returns referral code, points, and friends list.
 func (s *Server) handleReferral(w http.ResponseWriter, r *http.Request) {
@@ -80,7 +92,8 @@ func (s *Server) handleReferral(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// handleReferralRedeem handles POST /api/referral/redeem — redeem 100 points for $10.
+// handleReferralRedeem handles POST /api/referral/redeem — redeem 100 points.
+// Paused (503, nothing written) unless referralRedeemEnabled.
 func (s *Server) handleReferralRedeem(w http.ResponseWriter, r *http.Request) {
 	if !requireMethod(w, r, http.MethodPost) {
 		return
@@ -88,6 +101,14 @@ func (s *Server) handleReferralRedeem(w http.ResponseWriter, r *http.Request) {
 
 	session, ok := s.requireSession(w, r)
 	if !ok {
+		return
+	}
+
+	if !referralRedeemEnabled() {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "Redeeming points is paused. Your points are safe."})
+		return
+	}
+	if s.socialRateLimited(w, "redeem", session.UserID) {
 		return
 	}
 
@@ -109,7 +130,8 @@ func (s *Server) handleReferralRedeem(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if _, err := tx.Exec("INSERT INTO redemptions (user_id, points, amount_cents) VALUES (?, ?, ?)", session.UserID, referralRedeemThreshold, referralRedeemCents); err != nil {
-		log.Printf("[referral] failed to insert redemption: %v", err)
+		dbError(w, err, "We couldn't process your redemption. Please try again.")
+		return // the deferred Rollback restores the points
 	}
 
 	if err := tx.Commit(); err != nil {
@@ -117,7 +139,7 @@ func (s *Server) handleReferralRedeem(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	writeJSON(w, http.StatusOK, map[string]string{"message": "$10 will be Venmo'd to your number!"})
+	writeJSON(w, http.StatusOK, map[string]string{"message": fmt.Sprintf("%d points redeemed.", referralRedeemThreshold)})
 }
 
 // handleReferralClaim handles POST /api/referral/claim — called on signup with a referral code.
@@ -128,6 +150,9 @@ func (s *Server) handleReferralClaim(w http.ResponseWriter, r *http.Request) {
 
 	session, ok := s.requireSession(w, r)
 	if !ok {
+		return
+	}
+	if s.socialRateLimited(w, "claim", session.UserID) {
 		return
 	}
 
@@ -158,11 +183,23 @@ func (s *Server) handleReferralClaim(w http.ResponseWriter, r *http.Request) {
 
 	// Idempotent — fast path for an already-claimed referral. Not a guard: it ran
 	// outside the transaction, so concurrent claims all passed it. The
-	// authoritative guard is the ON CONFLICT claim below.
+	// authoritative guard is claimReferralCreditTx below.
 	var existingID int
 	err = s.db.QueryRow("SELECT id FROM referrals WHERE referrer_id = ? AND referred_id = ?", referrerID, session.UserID).Scan(&existingID)
 	if err == nil {
 		// Already claimed — return success without double-crediting
+		writeJSON(w, http.StatusOK, map[string]bool{"success": true})
+		return
+	}
+
+	// Only a new account can be referred. An older one (or one with no
+	// created_at) gets the same idempotent 200 and nothing is written.
+	var isNew int
+	if err := s.db.QueryRow("SELECT COUNT(*) FROM users WHERE id = ? AND created_at > ?", session.UserID, time.Now().Add(-referralClaimWindow)).Scan(&isNew); err != nil {
+		dbError(w, err, "We couldn't process your referral. Please try again.")
+		return
+	}
+	if isNew == 0 {
 		writeJSON(w, http.StatusOK, map[string]bool{"success": true})
 		return
 	}
@@ -174,42 +211,26 @@ func (s *Server) handleReferralClaim(w http.ResponseWriter, r *http.Request) {
 	}
 	defer tx.Rollback()
 
-	// Claim the referral. ON CONFLICT against idx_referrals_unique lets storage
-	// pick the winner, and the points award is gated on having won.
-	//
-	// The INSERT error used to be logged and stepped past, which was worse than
-	// it looked: in Postgres a failed statement aborts the transaction, so the
-	// points UPDATE and the Commit both failed and the second concurrent claimer
-	// got a 500 instead of the idempotent 200. Returning on error is what makes
-	// that 200 real.
-	claim, err := tx.Exec("INSERT INTO referrals (referrer_id, referred_id) VALUES (?, ?) ON CONFLICT DO NOTHING", referrerID, session.UserID)
+	// One referrer per user for life, never reciprocal: claimReferralCreditTx
+	// binds referred_by atomically and credits only when it won.
+	credited, err := claimReferralCreditTx(tx, referrerID, session.UserID)
 	if err != nil {
-		log.Printf("[referral] failed to insert referral: %v", err)
+		log.Printf("[referral] failed to claim referral: %v", err)
 		dbError(w, err, "We couldn't process your referral. Please try again.")
 		return
 	}
-	claimed, err := claim.RowsAffected()
-	if err != nil {
-		log.Printf("[referral] failed to read referral insert result: %v", err)
-		dbError(w, err, "We couldn't process your referral. Please try again.")
-		return
-	}
-	if claimed != 1 {
-		// Another request claimed it first. Idempotent success, nothing credited.
+	if !credited {
+		// Already referred, reciprocal, or another request won. Idempotent
+		// success, nothing credited.
 		writeJSON(w, http.StatusOK, map[string]bool{"success": true})
 		return
 	}
 
-	if _, err := tx.Exec("UPDATE users SET referral_points = COALESCE(referral_points, 0) + ? WHERE id = ?", referralPointsPerInvite, referrerID); err != nil {
-		log.Printf("[referral] failed to update points: %v", err)
-		dbError(w, err, "We couldn't process your referral. Please try again.")
-		return
-	}
 	// M2d: Track referral source
 	if _, err := tx.Exec("UPDATE users SET referral_source = 'referral' WHERE id = ? AND referral_source = ''", session.UserID); err != nil {
 		log.Printf("[referral] failed to record referral source for %s: %v", session.UserID, err)
 		dbError(w, err, "We couldn't process your referral. Please try again.")
-		return // rolls back the claim and the points above
+		return // rolls back the claim and the points
 	}
 
 	if err := tx.Commit(); err != nil {
@@ -218,6 +239,52 @@ func (s *Server) handleReferralClaim(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, http.StatusOK, map[string]bool{"success": true})
+}
+
+// claimReferralCreditTx credits referrerID with referralPointsPerInvite for
+// bringing in referredID, at most once per referred user for life. All three
+// steps run on tx, so the caller's commit or rollback covers them.
+//
+// The guard is the atomic conditional UPDATE in step 1: it binds referred_by
+// only while it is empty, and never to someone referredID already referred.
+// A second inviter, a leave/rejoin loop or a code claim after a join all lose
+// there. Step 2 keeps the referrals ledger (and refuses a pair already in it).
+// It returns true only when it credited points.
+func claimReferralCreditTx(tx dbExecer, referrerID, referredID string) (bool, error) {
+	// Lock both users rows in one fixed order first. Two crossed claims (A
+	// claims B's code while B claims A's) then queue here instead of
+	// deadlocking, and the loser's bind below takes a fresh snapshot that
+	// sees the winner's referred_by, so it is not credited.
+	if _, err := tx.Exec("SELECT id FROM users WHERE id IN (?, ?) ORDER BY id FOR UPDATE", referrerID, referredID); err != nil {
+		return false, err
+	}
+	bind, err := tx.Exec(
+		"UPDATE users SET referred_by = ? WHERE id = ? AND COALESCE(referred_by, '') = '' AND NOT EXISTS (SELECT 1 FROM users r WHERE r.id = ? AND r.referred_by = ?)",
+		referrerID, referredID, referrerID, referredID,
+	)
+	if err != nil {
+		return false, err
+	}
+	if n, err := bind.RowsAffected(); err != nil {
+		return false, err
+	} else if n != 1 {
+		return false, nil
+	}
+
+	ins, err := tx.Exec("INSERT INTO referrals (referrer_id, referred_id) VALUES (?, ?) ON CONFLICT DO NOTHING", referrerID, referredID)
+	if err != nil {
+		return false, err
+	}
+	if n, err := ins.RowsAffected(); err != nil {
+		return false, err
+	} else if n != 1 {
+		return false, nil
+	}
+
+	if _, err := tx.Exec("UPDATE users SET referral_points = COALESCE(referral_points, 0) + ? WHERE id = ?", referralPointsPerInvite, referrerID); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // =============================================================================

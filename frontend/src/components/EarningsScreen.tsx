@@ -34,6 +34,18 @@ interface EarningsScreenProps {
 
 type DaysFilter = 0 | 7 | 30 | 90
 
+// PostgreSQL timestamps arrive as RFC 3339 with a zone ("2026-11-05T12:00:00.123456Z",
+// "...+00:00"), which Date parses as is. Rows from the SQLite days are zone-less
+// ("2026-11-03 10:00:00") and are UTC; say so, since browsers disagree on what a
+// zone-less string means. Anything unreadable gives null, never "Invalid Date".
+function parseServerDate(value: string): Date | null {
+  if (!value) return null
+  const zoneless = /^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}(:\d{2}(\.\d+)?)?$/.test(value)
+  let d = new Date(zoneless ? value.replace(' ', 'T') + 'Z' : value)
+  if (isNaN(d.getTime())) d = new Date(value.replace(' ', 'T'))
+  return isNaN(d.getTime()) ? null : d
+}
+
 export function EarningsScreen({ onViewReceipts, onGoToList, onEarningsLoaded }: EarningsScreenProps) {
   const [data, setData] = useState<EarningsData | null>(null)
   const [loading, setLoading] = useState(true)
@@ -104,8 +116,8 @@ export function EarningsScreen({ onViewReceipts, onGoToList, onEarningsLoaded }:
   }
 
   const formatDate = (dateStr: string) => {
-    const d = new Date(dateStr + 'Z')
-    return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })
+    const d = parseServerDate(dateStr)
+    return d ? d.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' }) : ''
   }
 
   const STATUS_MAP: Record<string, { label: string; variant: 'neutral' | 'info' | 'success' }> = {
@@ -239,9 +251,11 @@ export function EarningsScreen({ onViewReceipts, onGoToList, onEarningsLoaded }:
                       Switched from {tx.competitor_product}
                     </div>
                   )}
-                  <div style={{ fontFamily: FONT, fontSize: '0.6875rem', color: 'var(--text-secondary)', marginTop: '4px' }}>
-                    {formatDate(tx.created_at)}
-                  </div>
+                  {formatDate(tx.created_at) && (
+                    <div style={{ fontFamily: FONT, fontSize: '0.6875rem', color: 'var(--text-secondary)', marginTop: '4px' }}>
+                      {formatDate(tx.created_at)}
+                    </div>
+                  )}
                 </div>
                 <div style={{ textAlign: 'right', flexShrink: 0 }}>
                   <div style={{ fontFamily: FONT, fontSize: FONT_BASE, fontWeight: 600, color: tx.status === 'pending' ? 'var(--text-secondary)' : 'var(--brand)', fontVariantNumeric: 'tabular-nums' }}>

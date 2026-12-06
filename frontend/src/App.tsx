@@ -25,6 +25,7 @@ import { useSettingsState } from './hooks/useSettingsState'
 import { useSwapState, type SkippedItem } from './hooks/useSwapState'
 import { useListState } from './hooks/useListState'
 import { useChatState } from './hooks/useChatState'
+import { useListStream } from './hooks/useListStream'
 
 import { PennyAvatar } from './components/PennyAvatar'
 import { ActionSheet } from './components/ActionSheet'
@@ -48,7 +49,7 @@ import { initialsOf } from './avatarStore'
 import { NavMenu, AvatarMenuButton, type NavScreen } from './components/NavMenu'
 import { ScreenTransition, useScreenTransition } from './components/ScreenTransition'
 import { LoginScreen } from './components/LoginScreen'
-import { JOIN_CODE_KEY, REFERRAL_CODE_KEY, consumeLanding, rememberDestination, stashInviteLink, stashShareInvite } from './auth/pendingLinks'
+import { claimPendingReferral, consumeLanding, pendingPromptSource, rememberDestination, resolveShareInvite, stashInviteLink, stashShareCode, stashShareInvite, type PromptSource } from './auth/pendingLinks'
 import { FeedbackWidget } from './components/FeedbackWidget'
 import { DoneSummaryModal } from './components/DoneSummaryModal'
 import { JoinPrompt } from './components/JoinPrompt'
@@ -104,6 +105,11 @@ const SCREEN_PATHS: Record<Screen, string> = {
   receipts: '/receipts',
   'saved-lists': '/saved-lists',
 }
+
+// Screens that draw the toast themselves, so withFeedbackFAB must not draw a second one.
+// Home shows it in Penny's bar; My Lists, Share & Earn, the Dashboard and Receipts call
+// renderPennyToast() on their own. Every other signed-in screen gets it from withFeedbackFAB.
+const TOAST_OWN_SCREENS: Screen[] = ['home', 'saved-lists', 'settings-share', 'admin', 'receipts']
 
 const SCREEN_TITLES: Record<Screen, string> = {
   login: 'Sign In — Groflo',
@@ -269,6 +275,9 @@ function QuantityControl({ value, onChange }: {
 function AppInner() {
   // --- State ---
   const [screen, setScreenRaw] = useState<Screen>('login')
+  // The screen as of the latest render, for work that finishes after the user has moved on.
+  const screenRef = useRef(screen)
+  screenRef.current = screen
   const [navMenuOpen, setNavMenuOpen] = useState(false)
   const scrollPositions = useRef<Record<string, number>>({})
   const listAreaRef = useRef<HTMLDivElement>(null)
@@ -301,13 +310,16 @@ function AppInner() {
 
   // Shared list deep link state
   const [sharedCode, setSharedCode] = useState<string | null>(null)
-  const [sharedData, setSharedData] = useState<{ items: { name: string; quantity: number; checked: boolean }[]; sharer_name: string; expires_at: string; invite_code?: string } | null>(null)
+  const [sharedData, setSharedData] = useState<{ items: { name: string; quantity: number; checked: boolean }[]; sharer_name: string; expires_at: string; invite_code?: string; can_join?: boolean } | null>(null)
   const [sharedError, setSharedError] = useState<string | null>(null)
   const [sharedLoading, setSharedLoading] = useState(false)
   // Post-auth join prompt
   const [showJoinPrompt, setShowJoinPrompt] = useState(false)
   const [joinPromptName, setJoinPromptName] = useState('')
   const [joinPromptCode, setJoinPromptCode] = useState('')
+  const [joinPromptSource, setJoinPromptSource] = useState<PromptSource>('join_link')
+  // undefined until the settings reply says whether joining would take the person out of a household.
+  const [joinPromptInHousehold, setJoinPromptInHousehold] = useState<boolean | undefined>(undefined)
 
 
   // Penny/chat state — extracted to useChatState hook
@@ -346,7 +358,6 @@ function AppInner() {
   const [showDoneOverlay, setShowDoneOverlay] = useState(false)
   const [showDoneSummary, setShowDoneSummary] = useState(false)
   const [doneSummaryData, setDoneSummaryData] = useState<{ checkedCount: number; totalCount: number; tripStartedAt: string } | null>(null)
-  const [isFirstTrip, setIsFirstTrip] = useState(false)
 
   // --- Floating label animation state ---
   const [floatingLabels, setFloatingLabels] = useState<Array<{ text: string; key: number }>>([])
@@ -375,7 +386,8 @@ function AppInner() {
   })
   // Onboarding refs + syncOnboardingFlags — extracted to useChatState hook
 
-  const [pendingReceiptMode, setPendingReceiptMode] = useState(false)
+  // Bumped when a receipt has been read, so the Receipts screen loads its list again.
+  const [receiptsVersion, setReceiptsVersion] = useState(0)
 
   // --- Admin state ---
   const [isAdmin, setIsAdmin] = useState(false)
@@ -470,6 +482,7 @@ function AppInner() {
   const {
     items, setItems,
     listLoading, setListLoading,
+    listLoadFailed, noteSessionExpired,
     expandedDepts, setExpandedDepts,
     selectedItem, setSelectedItem,
     editForm, setEditForm,
@@ -617,7 +630,6 @@ function AppInner() {
     pendingImages, setPendingImages,
     setFloatingLabels,
     setShowDoneToast, setShowFireworks,
-    setPendingReceiptMode,
     receiptInputRef,
     setEarningsTotalCents,
   })
@@ -883,42 +895,39 @@ function AppInner() {
     return () => window.removeEventListener('popstate', handlePopState)
   }, [screen])
 
-  // Try to use join code after login
-  const tryJoinCode = useCallback(async () => {
-    const joinCode = localStorage.getItem(JOIN_CODE_KEY)
-    if (joinCode) {
-      try {
-        const res = await fetch('/api/join', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ code: joinCode }),
-        })
-        const data = await res.json().catch(() => null)
-        if (res.ok) {
-          localStorage.removeItem(JOIN_CODE_KEY)
-          showToast(data?.penny_message || 'You joined the shared list!')
-        } else {
-          localStorage.removeItem(JOIN_CODE_KEY)
-          if (data?.error) showToast(data.error, 'error')
-        }
-      } catch {
-        localStorage.removeItem(JOIN_CODE_KEY)
-        showToast('Something went wrong. Try again.', 'error')
-      }
-    }
-    // Claim referral code if present
-    const refCode = localStorage.getItem(REFERRAL_CODE_KEY)
-    if (refCode) {
-      try {
-        await fetch('/api/referral/claim', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ code: refCode }),
-        })
-      } catch { /* best effort */ }
-      localStorage.removeItem(REFERRAL_CODE_KEY)
-    }
-  }, [])
+  // =========================================================================
+  // JOIN PROMPT — a household invite is offered, never redeemed behind the person's back.
+  //
+  // A /join link and a shared-list link both end here. Joining moves the person out of
+  // the household they are in, so the prompt asks first. Whether they share a household
+  // with someone decides what it warns, so the join button waits for the settings reply
+  // (success or not) before it can be tapped. A reply for an earlier prompt is ignored.
+  // =========================================================================
+
+  const joinPromptTicket = useRef(0)
+  const openJoinPrompt = (prompt: { code: string; name: string }, source: PromptSource | null) => {
+    const ticket = ++joinPromptTicket.current
+    setJoinPromptCode(prompt.code)
+    setJoinPromptName(prompt.name)
+    setJoinPromptSource(source ?? 'join_link')
+    setJoinPromptInHousehold(undefined)
+    setShowJoinPrompt(true)
+    fetchAPI('/api/settings')
+      .catch(() => null)
+      .then(data => {
+        if (ticket !== joinPromptTicket.current) return
+        const members = data?.household_members
+        setJoinPromptInHousehold(Array.isArray(members) && members.length > 0)
+      })
+  }
+
+  // Where to land, using up what is waiting. A waiting household invite becomes the join prompt.
+  const raiseLanding = (pathname: string) => {
+    const source = pendingPromptSource()
+    const landing = consumeLanding(pathname, PATH_TO_SCREEN, AUTH_SCREENS, 'home')
+    if (landing.joinPrompt) openJoinPrompt(landing.joinPrompt, source)
+    return landing
+  }
 
   // =========================================================================
   // AUTH STATE HOOK — Rally sign-in flag, exchange callback, sign-out, typewriter
@@ -926,8 +935,9 @@ function AppInner() {
 
   // A session exists — found on page load, or just created by Rally sign-in.
   // Both paths run this, so both honour a pending invite, referral, shared
-  // list or deep link the same way.
-  const enterApp = (me: MeResponse) => {
+  // list or deep link the same way. Both wait for it: until it has set the
+  // landing, the loading screen stays up, so the login screen never flashes.
+  const enterApp = async (me: MeResponse) => {
     if (me.is_admin) setIsAdmin(true)
     if (me.can_submit_feedback) setCanSubmitFeedback(true)
     if (me.user_id) { setCurrentUserId(me.user_id); identify(me.user_id) }
@@ -937,15 +947,16 @@ function AppInner() {
       setSettingsFirstName(parts[0] || '')
       setSettingsLastName(parts.slice(1).join(' '))
     }
-    tryJoinCode()
+    // The Share & Earn code waits in storage until the server has answered for good.
+    void claimPendingReferral((url, init) => fetch(url, init))
     loadSettings() // Load settings once at auth
-    const landing = consumeLanding(window.location.pathname, PATH_TO_SCREEN, AUTH_SCREENS, 'home')
-    if (landing.joinPrompt) {
-      setJoinPromptCode(landing.joinPrompt.code)
-      setJoinPromptName(landing.joinPrompt.name)
-      setShowJoinPrompt(true)
-    }
+    // A visitor who tapped "Join This List" while signed out left the link's own code, because
+    // the server shows the household invite only to a signed-in viewer. Ask for it now. This
+    // never rejects and gives up after four seconds; with no code waiting it makes no request.
+    const shared = await resolveShareInvite(url => fetch(url, { credentials: 'same-origin' }))
+    const landing = raiseLanding(window.location.pathname)
     setScreen(landing.screen, true)
+    if (shared === 'expired') showToast('This link has expired. Ask the sender to share again.', 'error')
   }
 
   const auth = useAuthState({
@@ -981,7 +992,7 @@ function AppInner() {
       .then(async res => {
         const me: MeResponse | null = res.ok ? await res.json().catch(() => ({})) : null
         if (me) {
-          enterApp(me)
+          await enterApp(me)
         } else {
           // Not signed in — remember where they were going, then show login.
           rememberDestination(window.location.pathname, PATH_TO_SCREEN, AUTH_SCREENS)
@@ -1031,11 +1042,12 @@ function AppInner() {
   // sortItems — extracted to useListState hook
 
   const handleSessionExpired = useCallback(() => {
+    noteSessionExpired() // a list load that ends in this 401 is not a failed load
     setChatLoading(false)
     setScreen('login', true)
     setError('')
     _showToast('Session expired — please log in again', 'error')
-  }, [_showToast])
+  }, [_showToast, noteSessionExpired])
 
   // Register session expiry handler once
   handleSessionExpiredRef.current = handleSessionExpired
@@ -1180,62 +1192,29 @@ function AppInner() {
     return () => document.removeEventListener('visibilitychange', onVisible)
   }, [screen])
 
-  // SSE — Real-time list synchronization via Server-Sent Events.
-  // Connects when on the home screen, falls back to polling on failure.
-  const sseRef = useRef<EventSource | null>(null)
-  const sseDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null)
-  useEffect(() => {
-    if (screen !== 'home') {
-      // Close SSE when navigating away from home
-      if (sseRef.current) {
-        sseRef.current.close()
-        sseRef.current = null
-      }
-      return
-    }
+  // SSE — Real-time list synchronization via Server-Sent Events, while on the home screen.
+  // It reconnects after an error and reloads the list when it comes back (useListStream).
+  // Bumping the epoch closes the stream and opens a fresh one, as a change of household needs.
+  const [sseEpoch, setSseEpoch] = useState(0)
+  useListStream({
+    enabled: screen === 'home',
+    epoch: sseEpoch,
+    onListUpdate: () => { reloadList().catch(() => {}) },
+    onCommandResult: processParseResult,
+  })
 
-    // Try to connect to SSE stream
-    let es: EventSource
-    try {
-      es = new EventSource('/api/list/stream')
-    } catch {
-      return // SSE not supported — polling fallback handles it
-    }
-    sseRef.current = es
-
-    es.addEventListener('list-update', () => {
-      // Debounce: rapid mutations shouldn't cause excessive re-fetches
-      if (sseDebounceRef.current) clearTimeout(sseDebounceRef.current)
-      sseDebounceRef.current = setTimeout(() => {
-        reloadList().catch(() => {})
-      }, 500)
-    })
-
-    // Async command results — pushed by the server after slow-path parsing completes
-    es.addEventListener('command-result', (event: MessageEvent) => {
-      try {
-        const data = JSON.parse(event.data)
-        processParseResult(data)
-      } catch (err) {
-        console.error('[sse] failed to parse command-result:', err)
-      }
-    })
-
-    es.onerror = () => {
-      // On error, close and let the existing polling/visibility fallback handle it.
-      // The browser will NOT auto-reconnect since we close explicitly on error.
-      if (sseRef.current) {
-        sseRef.current.close()
-        sseRef.current = null
-      }
-    }
-
-    return () => {
-      if (sseDebounceRef.current) clearTimeout(sseDebounceRef.current)
-      es.close()
-      sseRef.current = null
-    }
-  }, [screen])
+  // Joining or leaving a household changes whose list this is. Everything that was read for the
+  // old one is read again: the list, who shares it, and the stream that carries their changes
+  // (the server binds a stream to the household as of the moment it connects).
+  const refreshAfterHouseholdChange = () => {
+    reloadList().catch(() => {})
+    loadSettings()
+    setSseEpoch(e => e + 1)
+  }
+  const afterJoin = (message: string) => {
+    typePennyHome(message)
+    refreshAfterHouseholdChange()
+  }
 
   // Preload adjacent screen chunks after home loads (improves tab switching)
   const preloadedRef = useRef(false)
@@ -1434,7 +1413,10 @@ function AppInner() {
       if (pennyChimeIn) { setPennyChimeIn(null); if (chimeInTimer.current) { clearTimeout(chimeInTimer.current); chimeInTimer.current = null } }
       const doneBtns = [
         { label: 'Save List', onClick: () => { setShowDoneToast(false); setShowFireworks(false); setSaveNameInput(''); pushModalState(); setShowSaveSheet(true) } },
-        { label: `Clear all ${items.length} items`, onClick: () => { setShowDoneToast(false); setShowFireworks(false); handleClearList(true) } },
+        // Checked items only. These buttons stay in Penny's bar after a housemate adds an item,
+        // and "clear all" would delete that item too. In the done state every item is checked, so
+        // clearing the checked ones is the same list.
+        { label: 'Clear checked items', onClick: () => { setShowDoneToast(false); setShowFireworks(false); handleClearList() } },
       ]
       fetch(`/api/penny/quote?context=done${settingsFirstName ? '&name=' + encodeURIComponent(settingsFirstName) : ''}`)
         .then(r => r.ok ? r.json() : null)
@@ -1714,19 +1696,6 @@ function AppInner() {
     if (!files) return
     const isCamera = e.target === cameraInputRef.current
 
-    // Receipt mode: send photo directly as receipt
-    if (pendingReceiptMode && files.length > 0) {
-      const file = files[0]
-      const reader = new FileReader()
-      reader.onload = () => {
-        const dataUrl = reader.result as string
-        handleReceiptSubmit([dataUrl])
-      }
-      reader.readAsDataURL(file)
-      e.target.value = ''
-      return
-    }
-
     // Continuous camera mode: auto-submit and re-open
     if (isCamera && cameraModeRef.current && files.length > 0) {
       cameraPhotoTakenRef.current = true
@@ -1772,6 +1741,12 @@ function AppInner() {
     haptic.tap()
     setChatLoading(true)
     typePennyHome('Reading your receipt...')
+    // Penny's bar is on the home screen only. Started from the Receipts screen, the
+    // answer is also a message there, and the list of receipts is read again.
+    const answer = (msg: string, type: 'success' | 'error' = 'success') => {
+      typePennyHome(msg)
+      if (screenRef.current === 'receipts') showToast(msg, type)
+    }
     try {
       const res = await fetch('/api/list/parse', {
         method: 'POST',
@@ -1784,21 +1759,47 @@ function AppInner() {
         if (data.checked?.length > 0) {
           const checkedIds = new Set(data.checked.map((i: ListItem) => i.id))
           setItems(prev => sortItems(prev.map(i => checkedIds.has(i.id) ? { ...i, checked: true } : i)))
-          typePennyHome(`Found ${data.checked.length} item${data.checked.length !== 1 ? 's' : ''} on your receipt — checked them off!`)
+          answer(`Found ${data.checked.length} item${data.checked.length !== 1 ? 's' : ''} on your receipt — checked them off!`)
         } else {
-          typePennyHome(data.message || 'Receipt processed!')
+          answer(data.message || 'Receipt processed!')
         }
+        if (screenRef.current === 'receipts') setReceiptsVersion(v => v + 1)
       } else {
-        typePennyHome('Hmm, I couldn\'t read that receipt. Try a clearer photo?')
+        answer('Hmm, I couldn\'t read that receipt. Try a clearer photo?', 'error')
       }
     } catch {
-      typePennyHome('Connection hiccup — try again in a moment.')
+      answer('Connection hiccup — try again in a moment.', 'error')
     }
     finally {
       setChatLoading(false)
-      setPendingReceiptMode(false)
     }
   }
+
+  // A photo chosen for a receipt. Only this input sends a receipt, and it does so for the
+  // photo it was given. No mode is left armed, so a picker that is cancelled changes nothing
+  // and the list photo inputs can never post a receipt.
+  const handleReceiptFile = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0]
+    e.target.value = ''
+    if (!file) return
+    const reader = new FileReader()
+    reader.onload = () => { handleReceiptSubmit([reader.result as string]) }
+    reader.readAsDataURL(file)
+  }
+
+  // The hidden rear-camera input for receipts. The home screen and the Receipts screen each
+  // render one, so Snap works from both.
+  const renderReceiptInput = () => (
+    <input
+      ref={receiptInputRef}
+      type="file"
+      accept="image/*"
+      capture="environment"
+      onChange={handleReceiptFile}
+      style={{ display: 'none' }}
+      aria-label="Capture receipt"
+    />
+  )
 
   // handleToggle, handleUrgentToggle, handleClaim — extracted to useListState hook
   // advanceDisambig, auto-confirm effect, handleBrandPick — extracted to useSwapState hook
@@ -1936,23 +1937,22 @@ function AppInner() {
   // =========================================================================
 
   if (sharedCode) {
-    // Leave the read-only view. The household invite, if any, is already in
-    // localStorage (stashShareInvite), so it survives Rally sign-in and becomes
-    // the join prompt on the far side.
+    // Leave the read-only view. A signed-in visitor's household invite is already in
+    // localStorage (stashShareInvite). A signed-out visitor is not sent the invite, only
+    // told the list can be joined, so the link's own code is kept (stashShareCode) and the
+    // invite is asked for once they have signed in (enterApp). Either way it survives Rally
+    // sign-in and becomes the join prompt on the far side.
     const leaveSharedList = () => {
+      const code = sharedCode
       setSharedCode(null)
       setSharedError(null)
       window.history.replaceState({}, '', '/')
       if (!currentUserId) {
+        if (code && (sharedData?.can_join || sharedData?.invite_code)) stashShareCode(code)
         setScreen('login', true)
         return
       }
-      const landing = consumeLanding('/', PATH_TO_SCREEN, AUTH_SCREENS, 'home')
-      if (landing.joinPrompt) {
-        setJoinPromptCode(landing.joinPrompt.code)
-        setJoinPromptName(landing.joinPrompt.name)
-        setShowJoinPrompt(true)
-      }
+      raiseLanding('/')
       setScreen('home', true)
     }
     return (
@@ -1996,18 +1996,6 @@ function AppInner() {
   // =========================================================================
   // SHARED HELPERS — menu, toast, feedback FAB (extracted to avoid duplication)
   // =========================================================================
-
-  // CRUFT FOR REMOVAL (2026-04-16) — local FeedbackWidget disabled pending
-  // adoption of the unified autovibe widget served from
-  // https://www.rallytasks.com/shared/feedback-fab@1.js (data-auth-mode="external").
-  // See the rallytasks board Need-column P0 task for install instructions.
-  // This product has NO functional feedback widget until the unified one ships.
-  const withFeedbackFAB = (content: React.ReactNode) => (
-    <>
-      {content}
-      {false && canSubmitFeedback && <FeedbackWidget onSubmit={handleFeedbackSubmit} />}
-    </>
-  )
 
   const getActiveNav = (s: Screen): NavScreen => {
     switch (s) {
@@ -2080,6 +2068,22 @@ function AppInner() {
       >×</button>
     </div>
   ) : null
+
+  // CRUFT FOR REMOVAL (2026-04-16) — local FeedbackWidget disabled pending
+  // adoption of the unified autovibe widget served from
+  // https://www.rallytasks.com/shared/feedback-fab@1.js (data-auth-mode="external").
+  // See the rallytasks board Need-column P0 task for install instructions.
+  // This product has NO functional feedback widget until the unified one ships.
+  //
+  // This wrapper also draws the toast for the screens that do not draw their own (Profile, Settings,
+  // Help, Savings). Before, an error raised on one of them was never seen.
+  const withFeedbackFAB = (content: React.ReactNode) => (
+    <>
+      {content}
+      {!TOAST_OWN_SCREENS.includes(screen) && renderPennyToast()}
+      {false && canSubmitFeedback && <FeedbackWidget onSubmit={handleFeedbackSubmit} />}
+    </>
+  )
 
   const pageIcons: Record<string, React.ReactNode> = {
     'Shopping List': <PageIcon name="list" />,
@@ -2241,7 +2245,7 @@ function AppInner() {
                 if (res.status === 401) { handleSessionExpired(); return }
                 if (res.ok) {
                   showToast('You left the shared list')
-                  loadSettings()
+                  refreshAfterHouseholdChange()
                 } else {
                   res.json().then(d => showToast(d?.error || 'Something went wrong — please try again', 'error')).catch(() => showToast('Something went wrong — please try again', 'error'))
                 }
@@ -2406,13 +2410,13 @@ function AppInner() {
         {renderPageHeader('Receipts', 'receipts')}
         <div style={{ flex: 1, overflowY: 'auto', overscrollBehavior: 'none', WebkitOverflowScrolling: 'touch' }}>
           <ReceiptScreen
+            key={receiptsVersion}
             hasAcceptedSwaps={Object.keys(swapsByItemId).length > 0 || earningsTotalCents > 0}
-            onSnapReceipt={() => {
-              setPendingReceiptMode(true)
-              receiptInputRef.current?.click()
-            }}
+            onSnapReceipt={() => receiptInputRef.current?.click()}
           />
         </div>
+        {renderReceiptInput()}
+        {renderPennyToast()}
         {renderNavMenu()}
       </div>
       </ScreenTransition>
@@ -2691,11 +2695,6 @@ function AppInner() {
                         const checkedCount = items.filter(i => i.checked).length
                         const totalCount = items.length
                         setDoneSummaryData({ checkedCount, totalCount, tripStartedAt: trip.created_at })
-                        // Check if this is the user's first completed trip
-                        fetchAPI('/api/trips').then(data => {
-                          const d = data as { trips?: unknown[] } | null
-                          setIsFirstTrip(!d?.trips || d.trips.length <= 1)
-                        }).catch(() => setIsFirstTrip(false))
                         setShowDoneSummary(true)
                       }}
                       style={{
@@ -2811,6 +2810,25 @@ function AppInner() {
                 </div>
               </div>
             ))}
+          </div>
+        ) : listLoadFailed && items.length === 0 ? (
+          // The load failed and there is no earlier list to show. Say so: an empty list and an
+          // unloaded list are not the same thing. (With items on screen a failed refresh keeps them.)
+          <div role="alert" style={listStyles.emptyState}>
+            <p style={listStyles.emptyText}>I couldn't load your list.</p>
+            <button
+              onClick={() => {
+                setListLoading(true)
+                reloadList().catch(e => { console.warn('[load] list failed:', e); setListLoading(false) })
+              }}
+              style={{
+                fontFamily: FONT, fontSize: FONT_SM, fontWeight: 600,
+                color: 'var(--brand)', backgroundColor: 'color-mix(in srgb, var(--brand) 10%, transparent)',
+                border: '1px solid color-mix(in srgb, var(--brand) 30%, transparent)',
+                borderRadius: '22px', padding: '11px 20px', marginTop: '18px', cursor: 'pointer',
+                minHeight: '44px', display: 'inline-flex', alignItems: 'center',
+              }}
+            >Try again</button>
           </div>
         ) : items.length === 0 && !chatLoading ? (
           <div style={listStyles.emptyState}>
@@ -2935,7 +2953,9 @@ function AppInner() {
       {showDoneSummary && doneSummaryData && (
         <DoneSummaryModal
           data={doneSummaryData}
-          isFirstTrip={isFirstTrip}
+          // GET /api/trips lists upcoming trips, not completed ones, so nothing here can say a trip is
+          // the first. No trip is announced as one. A flag from the server would be passed here instead.
+          isFirstTrip={false}
           items={items}
   
           typePennyHome={typePennyHome}
@@ -2949,10 +2969,7 @@ function AppInner() {
             if (firstTrip) setShowFireworks(true)
             typePennyHome('Trip complete — great job!')
           }}
-          onSnapReceipt={() => {
-            setPendingReceiptMode(true)
-            receiptInputRef.current?.click()
-          }}
+          onSnapReceipt={() => receiptInputRef.current?.click()}
           hasSwapsToClaim={earningsTotalCents > 0}
         />
       )}
@@ -2969,7 +2986,7 @@ function AppInner() {
                 <div style={{ fontSize: '1.5rem', fontWeight: 600, lineHeight: 1.1, fontVariantNumeric: 'tabular-nums' }}>${(tripSavings / 100).toFixed(2)}</div>
                 <div style={{ fontSize: FONT_BASE, lineHeight: 1.4 }}>You're done! Snap your receipt to claim your savings.</div>
                 <button
-                  onClick={() => { setShowDoneOverlay(false); setPendingReceiptMode(true); receiptInputRef.current?.click() }}
+                  onClick={() => { setShowDoneOverlay(false); receiptInputRef.current?.click() }}
                   style={{ minHeight: '44px', marginTop: '4px', border: 'none', borderRadius: '12px', backgroundColor: 'var(--surface)', color: 'var(--brand)', fontFamily: FONT, fontSize: FONT_LG, fontWeight: 600, cursor: 'pointer' }}
                 >Snap receipt</button>
                 <button
@@ -3060,15 +3077,7 @@ function AppInner() {
         aria-label="Take photo"
       />
       {/* Separate hidden input for receipt capture — rear camera */}
-      <input
-        ref={receiptInputRef}
-        type="file"
-        accept="image/*"
-        capture="environment"
-        onChange={handlePhotoSelect}
-        style={{ display: 'none' }}
-        aria-label="Capture receipt"
-      />
+      {renderReceiptInput()}
 
       {/* Desktop webcam capture modal */}
       {showWebcam && (
@@ -3160,12 +3169,14 @@ function AppInner() {
         <NPSSurveyModal onClose={closeNPS} onSubmit={handleNPSSubmit} />
       )}
 
-      {/* Post-auth join prompt from shared list link */}
+      {/* Join prompt: a /join link or a shared-list link asks before it moves anyone */}
       {showJoinPrompt && (
         <JoinPrompt
           name={joinPromptName}
           code={joinPromptCode}
-          onJoined={(msg) => typePennyHome(msg)}
+          inHousehold={joinPromptInHousehold}
+          source={joinPromptSource}
+          onJoined={afterJoin}
           onError={(msg) => showToast(msg, 'error')}
           onClose={() => setShowJoinPrompt(false)}
         />

@@ -1878,6 +1878,7 @@ func TestAdminPayouts_GetWithPendingRebates(t *testing.T) {
 	swapRes, _ := server.db.Exec(`INSERT INTO swap_events (user_id, deal_id, item_id, action) VALUES (?, ?, 1, 'accepted')`, regularUser.ID, dealID)
 	swapEventID, _ := swapRes.LastInsertId()
 	server.db.Exec(`INSERT INTO swap_rebates (user_id, swap_event_id, deal_id, amount_cents, status) VALUES (?, ?, ?, 75, 'pending')`, regularUser.ID, swapEventID, dealID)
+	seedPayableClaim(t, server, regularUser.ID, swapEventID, dealID) // REB-9: a pending rebate needs a verified claim past its hold
 
 	rr := doRequest(server.handleAdminPayouts, "GET", "/api/admin/payouts", nil, []*http.Cookie{adminCookie})
 	if rr.Code != http.StatusOK {
@@ -1912,6 +1913,7 @@ func TestAdminPayouts_PostMarksIssued(t *testing.T) {
 	swapRes, _ := server.db.Exec(`INSERT INTO swap_events (user_id, deal_id, item_id, action) VALUES (?, ?, 1, 'accepted')`, regularUser.ID, dealID)
 	swapEventID, _ := swapRes.LastInsertId()
 	server.db.Exec(`INSERT INTO swap_rebates (user_id, swap_event_id, deal_id, amount_cents, status) VALUES (?, ?, ?, 50, 'pending')`, regularUser.ID, swapEventID, dealID)
+	seedPayableClaim(t, server, regularUser.ID, swapEventID, dealID) // REB-9: a pending rebate needs a verified claim past its hold
 
 	// POST to mark as issued
 	rr := doRequest(server.handleAdminPayouts, "POST", "/api/admin/payouts",

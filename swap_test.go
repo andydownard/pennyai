@@ -76,6 +76,7 @@ func TestSwaps_AcceptSwap(t *testing.T) {
 	var dealID int
 	server.db.QueryRow("SELECT id FROM brand_deals WHERE competitor_product = 'skippy'").Scan(&dealID)
 
+	seedSwapOffer(t, server, "user-1", dealID, 1)
 	rr := doRequest(server.handleParseAndAdd, "POST", "/api/list/parse",
 		map[string]interface{}{"text": "accept_swap", "swap_deal_id": dealID, "swap_item_id": 1}, cookies)
 
@@ -201,6 +202,7 @@ func TestSwaps_BudgetExhaustedAutopauses(t *testing.T) {
 	var dealID int
 	server.db.QueryRow("SELECT id FROM brand_deals WHERE competitor_product = 'heinz'").Scan(&dealID)
 
+	seedSwapOffer(t, server, "user-1", dealID, 1)
 	rr := doRequest(server.handleParseAndAdd, "POST", "/api/list/parse",
 		map[string]interface{}{"text": "accept_swap", "swap_deal_id": dealID, "swap_item_id": 1}, cookies)
 
@@ -510,6 +512,7 @@ func TestSwaps_RebateCreatedOnAccept(t *testing.T) {
 	var dealID int
 	server.db.QueryRow("SELECT id FROM brand_deals WHERE competitor_product = 'skippy'").Scan(&dealID)
 
+	seedSwapOffer(t, server, "user-1", dealID, 1)
 	rr := doRequest(server.handleParseAndAdd, "POST", "/api/list/parse",
 		map[string]interface{}{"text": "accept_swap", "swap_deal_id": dealID, "swap_item_id": 1}, cookies)
 
@@ -659,6 +662,7 @@ func TestSwaps_AcceptIncludesCumulativeTotal(t *testing.T) {
 	var dealID int
 	server.db.QueryRow("SELECT id FROM brand_deals WHERE competitor_product = 'skippy'").Scan(&dealID)
 
+	seedSwapOffer(t, server, "user-1", dealID, 1)
 	rr := doRequest(server.handleParseAndAdd, "POST", "/api/list/parse",
 		map[string]interface{}{"text": "accept_swap", "swap_deal_id": dealID, "swap_item_id": 1}, cookies)
 
@@ -952,6 +956,7 @@ func TestSwaps_DoubleAcceptBlocked(t *testing.T) {
 	server.db.QueryRow("SELECT id FROM brand_deals WHERE competitor_product = 'skippy'").Scan(&dealID)
 
 	// First accept — should succeed
+	seedSwapOffer(t, server, "user-1", dealID, 1)
 	rr1 := doRequest(server.handleParseAndAdd, "POST", "/api/list/parse",
 		map[string]interface{}{"text": "accept_swap", "swap_deal_id": dealID, "swap_item_id": 1}, cookies)
 	if rr1.Code != 201 {
@@ -999,6 +1004,7 @@ func TestSwaps_ConcurrentAcceptBlocked(t *testing.T) {
 
 	const n = 8
 	codes := make([]int, n)
+	seedSwapOffer(t, server, "user-1", dealID, 1)
 	hammer(t, n, func(i int) {
 		rr := doRequest(server.handleParseAndAdd, "POST", "/api/list/parse",
 			map[string]interface{}{"text": "accept_swap", "swap_deal_id": dealID, "swap_item_id": 1}, cookies)
@@ -1063,6 +1069,7 @@ func TestSwaps_AcceptWithPreSeededEventBlocked(t *testing.T) {
 		t.Fatalf("seeding accepted event: %v", err)
 	}
 
+	seedSwapOffer(t, server, "user-1", dealID, 1)
 	rr := doRequest(server.handleParseAndAdd, "POST", "/api/list/parse",
 		map[string]interface{}{"text": "accept_swap", "swap_deal_id": dealID, "swap_item_id": 1}, cookies)
 	if rr.Code != http.StatusConflict {
@@ -1134,11 +1141,18 @@ func TestSwaps_CrossUserAcceptBlocked(t *testing.T) {
 	var dealID int
 	server.db.QueryRow("SELECT id FROM brand_deals WHERE competitor_product = 'skippy'").Scan(&dealID)
 
+	seedSwapOffer(t, server, "user-2", dealID, 1)
 	rr := doRequest(server.handleParseAndAdd, "POST", "/api/list/parse",
 		map[string]interface{}{"text": "accept_swap", "swap_deal_id": dealID, "swap_item_id": 1}, cookies2)
 
-	if rr.Code != 201 {
-		t.Fatalf("expected 201, got %d", rr.Code)
+	// REB-1: an item outside the caller's household cannot be accepted or paid.
+	if rr.Code != 400 {
+		t.Fatalf("expected 400, got %d: %s", rr.Code, rr.Body.String())
+	}
+	var credits2 int
+	server.db.QueryRow("SELECT swap_credits_cents FROM users WHERE id = 'user-2'").Scan(&credits2)
+	if credits2 != 0 {
+		t.Errorf("expected user-2 swap_credits_cents 0, got %d", credits2)
 	}
 
 	// Verify User 1's item was NOT modified (brand should still be Skippy)
@@ -1163,6 +1177,7 @@ func TestSwaps_BudgetExhaustionBlocksAccept(t *testing.T) {
 
 	// First accept with item 1 — should succeed and exhaust the budget
 	server.db.Exec("INSERT INTO list_items (id, user_id, name, brand, department) VALUES (1, 'user-1', 'Peanut Butter', 'Skippy', 'Pantry & Dry Goods')")
+	seedSwapOffer(t, server, "user-1", dealID, 1)
 	rr := doRequest(server.handleParseAndAdd, "POST", "/api/list/parse",
 		map[string]interface{}{"text": "accept_swap", "swap_deal_id": dealID, "swap_item_id": 1}, cookies)
 	if rr.Code != 201 {
@@ -1182,6 +1197,7 @@ func TestSwaps_BudgetExhaustionBlocksAccept(t *testing.T) {
 	token2, _ := server.sessions.CreateSession("user-2", "5559998888", "phone")
 	cookies2 := []*http.Cookie{{Name: "session", Value: token2}}
 	server.db.Exec("INSERT INTO list_items (id, user_id, name, brand, department) VALUES (2, 'user-2', 'Peanut Butter 2', 'Skippy', 'Pantry & Dry Goods')")
+	seedSwapOffer(t, server, "user-2", dealID, 2)
 	rr2 := doRequest(server.handleParseAndAdd, "POST", "/api/list/parse",
 		map[string]interface{}{"text": "accept_swap", "swap_deal_id": dealID, "swap_item_id": 2}, cookies2)
 	if rr2.Code != 400 {
@@ -1208,6 +1224,7 @@ func TestSwaps_OneSwapPerUserPerCampaign(t *testing.T) {
 
 	// First accept — should succeed
 	server.db.Exec("INSERT INTO list_items (id, user_id, name, brand, department) VALUES (1, 'user-1', 'Peanut Butter', 'Skippy', 'Pantry & Dry Goods')")
+	seedSwapOffer(t, server, "user-1", dealID, 1)
 	rr := doRequest(server.handleParseAndAdd, "POST", "/api/list/parse",
 		map[string]interface{}{"text": "accept_swap", "swap_deal_id": dealID, "swap_item_id": 1}, cookies)
 	if rr.Code != 201 {
@@ -1216,6 +1233,7 @@ func TestSwaps_OneSwapPerUserPerCampaign(t *testing.T) {
 
 	// Second accept (different item, same deal) — should be blocked
 	server.db.Exec("INSERT INTO list_items (id, user_id, name, brand, department) VALUES (2, 'user-1', 'Peanut Butter 2', 'Skippy', 'Pantry & Dry Goods')")
+	seedSwapOffer(t, server, "user-1", dealID, 2)
 	rr2 := doRequest(server.handleParseAndAdd, "POST", "/api/list/parse",
 		map[string]interface{}{"text": "accept_swap", "swap_deal_id": dealID, "swap_item_id": 2}, cookies)
 	if rr2.Code != 409 {
@@ -1251,6 +1269,7 @@ func TestSwaps_BOGOAcceptSetsQuantity(t *testing.T) {
 	// Create matching item
 	server.db.Exec("INSERT INTO list_items (id, user_id, name, brand, department) VALUES (1, 'user-1', 'Cheerios', 'General Mills', 'Cereal')")
 
+	seedSwapOffer(t, server, "user-1", dealID, 1)
 	rr := doRequest(server.handleParseAndAdd, "POST", "/api/list/parse",
 		map[string]interface{}{"text": "accept_swap", "swap_deal_id": dealID, "swap_item_id": 1}, cookies)
 	if rr.Code != 201 {
@@ -1292,6 +1311,7 @@ func TestSwaps_TrialAcceptAddsItem(t *testing.T) {
 	// Create matching item
 	server.db.Exec("INSERT INTO list_items (id, user_id, name, brand, department) VALUES (1, 'user-1', 'Coffee', 'Folgers', 'Beverages')")
 
+	seedSwapOffer(t, server, "user-1", dealID, 1)
 	rr := doRequest(server.handleParseAndAdd, "POST", "/api/list/parse",
 		map[string]interface{}{"text": "accept_swap", "swap_deal_id": dealID, "swap_item_id": 1}, cookies)
 	if rr.Code != 201 {
@@ -1636,7 +1656,7 @@ func TestAllergenHardFilter_BlocksSwap(t *testing.T) {
 
 	// Create a deal that does NOT contain allergens
 	server.db.Exec(`INSERT INTO brand_deals (id, competitor_product, offer_brand, offer_product, discount_cents, total_budget_cents, status, allergen_notes)
-		VALUES (801, 'ketchup', 'Hunts', 'Ketchup', 50, 10000, 'active', '')`)
+		VALUES (801, 'ketchup', 'Hunts', 'Ketchup', 50, 10000, 'active', 'Tomatoes, vinegar, sugar')`)
 
 	// Add a milk item — should NOT trigger the dairy deal due to allergen filter
 	milkItem := ListItem{ID: 1, Name: "Milk", Brand: "Kirkland", Department: "Dairy & Eggs"}

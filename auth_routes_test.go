@@ -184,7 +184,7 @@ func envMap(m map[string]string) func(string) string {
 }
 
 func TestBootProblems(t *testing.T) {
-	healthy := Config{}
+	healthy := Config{EmailWebhookSecret: "s"}
 	goodClerk := map[string]string{
 		"CLERK_ENABLED": "1", "CLERK_JWT_ISSUER": "https://clerk.example.com", "CLERK_AUTHORIZED_PARTIES": "https://app.example.com",
 	}

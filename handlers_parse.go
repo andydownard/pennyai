@@ -17,6 +17,12 @@ func (s *Server) handleSwapAction(w http.ResponseWriter, req ParseAndAddRequest,
 	resp := ParseResponse{Items: []ListItem{}, Skipped: []SkippedItem{}}
 
 	if req.Text == "accept_swap" {
+		// An accept pays only for a live offer on a household list item (REB-1).
+		if req.SwapItemID <= 0 {
+			writeBadRequest(w, "Deal no longer available")
+			return
+		}
+
 		// 1-swap-per-user-per-campaign (B14). Fast path only: the authoritative
 		// guard is the unique-index claim that is the first mutation inside the
 		// transaction below. This check alone raced, because it ran before
@@ -31,6 +37,10 @@ func (s *Server) handleSwapAction(w http.ResponseWriter, req ParseAndAddRequest,
 			return
 		}
 
+		// Household allergens, read before the transaction so the accept never
+		// holds a pooled connection while it waits for a second one (REB-2).
+		householdAllergens := s.getHouseholdAllergens(session.UserID)
+
 		// Wrap entire accept in a transaction — budget check + mutations are atomic (B11 fix)
 		tx, err := s.db.Begin()
 		if err != nil {
@@ -41,15 +51,19 @@ func (s *Server) handleSwapAction(w http.ResponseWriter, req ParseAndAddRequest,
 		defer tx.Rollback()
 
 		// Verify deal is active and read deal data — inside tx for atomicity
-		var offerBrand, offerProduct, status, dealType, trialProductName, trialSize string
-		var discountCents, budgetTotal, budgetSpent, quantityOffered, maxRebateCents int
+		var offerBrand, offerProduct, status, dealType, trialProductName, trialSize, allergenNotes string
+		var discountCents, budgetTotal, budgetSpent, quantityOffered, maxRebateCents, requireVerifiedIdentity int
 		err = tx.QueryRow(
 			`SELECT offer_brand, offer_product, discount_cents, total_budget_cents, budget_spent_cents, status,
-			        deal_type, quantity_offered, trial_product_name, trial_size, max_rebate_cents
-			 FROM brand_deals WHERE id = ?`,
+			        deal_type, quantity_offered, trial_product_name, trial_size, max_rebate_cents,
+			        COALESCE(allergen_notes, ''), require_verified_identity
+			 FROM brand_deals WHERE id = ?
+			   AND (starts_at <= datetime('now') OR starts_at IS NULL)
+			   AND (ends_at IS NULL OR ends_at >= datetime('now'))`,
 			req.SwapDealID,
 		).Scan(&offerBrand, &offerProduct, &discountCents, &budgetTotal, &budgetSpent, &status,
-			&dealType, &quantityOffered, &trialProductName, &trialSize, &maxRebateCents)
+			&dealType, &quantityOffered, &trialProductName, &trialSize, &maxRebateCents,
+			&allergenNotes, &requireVerifiedIdentity)
 		if err != nil || status != "active" {
 			writeBadRequest(w, "Deal no longer available")
 			return
@@ -57,6 +71,58 @@ func (s *Server) handleSwapAction(w http.ResponseWriter, req ParseAndAddRequest,
 		if budgetTotal > 0 && budgetSpent >= budgetTotal {
 			writeBadRequest(w, "Deal budget exhausted")
 			return
+		}
+
+		// The item must be on the caller's household list (REB-1). Any error,
+		// including no row, fails closed before anything is written.
+		var itemOnList int
+		itemArgs := append([]interface{}{req.SwapItemID}, whereArgs...)
+		if err := tx.QueryRow("SELECT 1 FROM list_items WHERE id = ? AND "+whereClause, itemArgs...).Scan(&itemOnList); err != nil {
+			writeBadRequest(w, "Deal no longer available")
+			return
+		}
+
+		// Penny must have offered exactly this deal on exactly this item to this
+		// user, and the user must not have declined it since (REB-1).
+		var offered int
+		if err := tx.QueryRow(
+			`SELECT 1 FROM swap_events se
+			 WHERE se.user_id = ? AND se.deal_id = ? AND se.item_id = ? AND se.action = 'offered'
+			   AND NOT EXISTS (
+			     SELECT 1 FROM swap_events se2
+			     WHERE se2.user_id = se.user_id AND se2.deal_id = se.deal_id AND se2.item_id = se.item_id
+			       AND se2.action = 'declined' AND se2.id > se.id
+			   )
+			 LIMIT 1`,
+			session.UserID, req.SwapDealID, req.SwapItemID,
+		).Scan(&offered); err != nil {
+			writeBadRequest(w, "Deal no longer available")
+			return
+		}
+
+		// Every offer-time gate holds again at accept (REB-2). An allergen
+		// declared after the offer is honoured.
+		if dealBlockedByAllergens(householdAllergens, allergenNotes, offerProduct, offerBrand) {
+			writeBadRequest(w, "Deal no longer available")
+			return
+		}
+		if dealType == "fully_free" {
+			// Serialise fully_free accepts per household and deal, so the
+			// one-per-household count below is read after any concurrent
+			// accept has committed. The lock releases at COMMIT/ROLLBACK.
+			lockKey := fmt.Sprintf("swap_ff:u:%s:%d", session.UserID, req.SwapDealID)
+			if hid := getUserHouseholdID(tx, session.UserID); hid != 0 {
+				lockKey = fmt.Sprintf("swap_ff:h:%d:%d", hid, req.SwapDealID)
+			}
+			if _, err := tx.Exec("SELECT pg_advisory_xact_lock(hashtext(?))", lockKey); err != nil {
+				log.Printf("[swaps] failed to lock fully_free accept: %v", err)
+				writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to process swap"})
+				return
+			}
+			if fullyFreeBlocked(tx, session.UserID, req.SwapDealID, requireVerifiedIdentity) {
+				writeBadRequest(w, "Deal no longer available")
+				return
+			}
 		}
 
 		// Claim the one accept this user gets for this campaign. This is the

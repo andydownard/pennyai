@@ -529,15 +529,13 @@ func (s *Server) processUserCohorts() {
 	}
 	var cohorts []cohortRow
 
-	// Gather user data with cohort week derived from created_at
+	// Gather user data with cohort week derived from created_at: the ISO year
+	// with the ISO week, in UTC (2026-W01). The calendar year would put the last
+	// days of December, and the first days of January, in the wrong cohort.
 	rows, err := s.db.Query(`
 		SELECT
 			u.id,
-			CAST(strftime('%Y', u.created_at) AS TEXT) || '-W' ||
-				CASE WHEN LENGTH(CAST(strftime('%W', u.created_at) AS TEXT)) = 1
-					THEN '0' || CAST(strftime('%W', u.created_at) AS TEXT)
-					ELSE CAST(strftime('%W', u.created_at) AS TEXT)
-				END as cohort_week,
+			TO_CHAR(u.created_at AT TIME ZONE 'UTC', 'IYYY-"W"IW') AS cohort_week,
 			COALESCE(MIN(am.provider), '') as signup_source
 		FROM users u
 		LEFT JOIN auth_methods am ON am.user_id = u.id
@@ -1037,18 +1035,38 @@ func (s *Server) processCategoryAlerts() {
 		catRows.Close()
 	}
 
-	// Step 4: Write alerts
+	// Step 4: Write alerts. This job runs after every boot and every 24 hours, so
+	// each insert is conditional and atomic: it adds nothing when an alert with
+	// the same (alert_type, brand, category_id) was raised in the last 7 days. A
+	// condition that lasts surfaces once a week, not once per run and per deploy.
+	// (The statement is atomic but two instances running the job at the same
+	// instant could both insert: a rolling window cannot be a unique index, and
+	// one instance runs the job.)
 	if len(alerts) == 0 {
 		return
 	}
 
+	inserted := 0
 	for _, a := range alerts {
-		if _, err := s.db.Exec(`INSERT INTO category_alerts (alert_type, brand, category_id, severity, message, data_json)
-			VALUES (?, ?, ?, ?, ?, ?)`,
-			a.alertType, a.brand, a.categoryID, a.severity, a.message, a.dataJSON); err != nil {
+		res, err := s.db.Exec(`INSERT INTO category_alerts (alert_type, brand, category_id, severity, message, data_json)
+			SELECT ?, ?, ?, ?, ?, ?
+			WHERE NOT EXISTS (
+				SELECT 1 FROM category_alerts
+				WHERE alert_type = ? AND brand = ? AND category_id = ?
+					AND created_at >= datetime('now', '-7 days')
+			)`,
+			a.alertType, a.brand, a.categoryID, a.severity, a.message, a.dataJSON,
+			a.alertType, a.brand, a.categoryID)
+		if err != nil {
 			log.Printf("[alerts] failed to insert alert: %v", err)
+			continue
+		}
+		if n, err := res.RowsAffected(); err == nil && n > 0 {
+			inserted++
 		}
 	}
 
-	log.Printf("[alerts] generated %d category alerts", len(alerts))
+	if inserted > 0 {
+		log.Printf("[alerts] generated %d category alerts", inserted)
+	}
 }

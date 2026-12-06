@@ -1,7 +1,30 @@
-import { useEffect, useRef } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { fetchAPI } from '../api'
 import { FONT, FONT_XS, FONT_BASE, FONT_XL, layout, buttons, text } from '../styles'
 import type { ListItem } from './ItemRow'
+
+const SAVE_FAILED = "I couldn't save your trip. Try again?"
+
+type SavedItem = Pick<ListItem, 'name' | 'brand' | 'department' | 'quantity' | 'size' | 'notes'>
+
+/**
+ * Add the trip's checked items to the household's "My Groceries" saved list, making the list when
+ * there is none. True once they are saved; false when any request failed (fetchAPI answers null),
+ * so the caller never cancels the trip or clears the list on top of a save that did not happen.
+ * A read that failed is a failure, not "no list yet": guessing would make a second My Groceries.
+ */
+async function saveToMasterList(checkedItems: SavedItem[]): Promise<boolean> {
+  const lists = await fetchAPI('/api/saved-lists') as Array<{ id: number; name: string }> | null
+  if (!Array.isArray(lists)) return false
+  const master = lists.find(l => l.name === 'My Groceries')
+  // Merge into the existing master list (it skips duplicates), or create the list with these items.
+  const saved = await fetchAPI(master ? `/api/saved-lists/${master.id}/merge` : '/api/saved-lists', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(master ? { items: checkedItems } : { name: 'My Groceries', items: checkedItems }),
+  })
+  return saved !== null
+}
 
 interface DoneSummaryData {
   checkedCount: number
@@ -24,7 +47,7 @@ interface DoneSummaryModalProps {
 }
 
 export function DoneSummaryModal({
-  data, isFirstTrip, items, typePennyHome,
+  data, isFirstTrip, items, typePennyHome, showToast,
   handleCancelTrip, handleClearList, onClose, onFinish, onSnapReceipt,
   hasSwapsToClaim,
 }: DoneSummaryModalProps) {
@@ -38,6 +61,51 @@ export function DoneSummaryModal({
       }
     }
   }, [])
+
+  // One run per tap. The ref stops a second tap in the same tick, before the button has drawn disabled.
+  const [busy, setBusy] = useState(false)
+  const busyRef = useRef(false)
+  const [saveFailed, setSaveFailed] = useState(false)
+  // False once the summary is gone (Keep shopping, or the back gesture): a save still running must
+  // not go on to cancel the trip and clear the list the person chose to keep shopping with.
+  const aliveRef = useRef(true)
+  useEffect(() => {
+    aliveRef.current = true
+    return () => { aliveRef.current = false }
+  }, [])
+
+  const finish = async () => {
+    if (busyRef.current) return
+    busyRef.current = true
+    setBusy(true)
+    setSaveFailed(false)
+    try {
+      // Auto-merge checked items into the "My Groceries" master list
+      if (data.checkedCount > 0) {
+        const checkedItems = items.filter(i => i.checked).map(i => ({
+          name: i.name, brand: i.brand, department: i.department,
+          quantity: i.quantity, size: i.size, notes: i.notes,
+        }))
+        const saved = await saveToMasterList(checkedItems)
+        if (!aliveRef.current) return
+        if (!saved) {
+          // The trip and the list stay as they were, and the button can be tapped again.
+          setSaveFailed(true)
+          showToast(SAVE_FAILED, 'error')
+          return
+        }
+        typePennyHome('Updated your master grocery list — ask me to load it anytime!')
+      }
+      await handleCancelTrip()
+      if (data.checkedCount > 0) {
+        await handleClearList()
+      }
+      onFinish(isFirstTrip)
+    } finally {
+      busyRef.current = false
+      setBusy(false)
+    }
+  }
 
   const tripDuration = (() => {
     if (!data.tripStartedAt) return null
@@ -81,45 +149,20 @@ export function DoneSummaryModal({
           <div style={{ marginBottom: '16px' }} />
         )}
 
+        {/* The toast is drawn under this dialog's backdrop, so a failed save is also said here. */}
+        {saveFailed && (
+          <div role="alert" style={{ ...text.error, marginBottom: '12px' }}>{SAVE_FAILED}</div>
+        )}
+
         {/* Clear checked items — auto-merges checked items into master list */}
         <button
-          onClick={async () => {
-            // Auto-merge checked items into "My Groceries" master list
-            if (data.checkedCount > 0) {
-              const checkedItems = items.filter(i => i.checked).map(i => ({
-                name: i.name, brand: i.brand, department: i.department,
-                quantity: i.quantity, size: i.size, notes: i.notes,
-              }))
-              // Find or create master list
-              const lists = await fetchAPI('/api/saved-lists') as Array<{ id: number; name: string }> | null
-              const master = lists?.find(l => l.name === 'My Groceries')
-              if (master) {
-                // Merge into existing master list (skips duplicates)
-                await fetchAPI(`/api/saved-lists/${master.id}/merge`, {
-                  method: 'POST',
-                  headers: { 'Content-Type': 'application/json' },
-                  body: JSON.stringify({ items: checkedItems }),
-                })
-              } else {
-                // Create master list with these items
-                await fetchAPI('/api/saved-lists', {
-                  method: 'POST',
-                  headers: { 'Content-Type': 'application/json' },
-                  body: JSON.stringify({ name: 'My Groceries', items: checkedItems }),
-                })
-              }
-              typePennyHome('Updated your master grocery list — ask me to load it anytime!')
-            }
-            await handleCancelTrip()
-            if (data.checkedCount > 0) {
-              await handleClearList()
-            }
-            onFinish(isFirstTrip)
-          }}
+          onClick={finish}
+          disabled={busy}
           style={{
             ...buttons.primary,
             padding: '14px', borderRadius: '10px', fontSize: FONT_BASE,
             marginBottom: '8px',
+            opacity: busy ? 0.5 : 1,
           }}
         >
           {data.checkedCount > 0 ? 'Clear checked & finish' : 'Finish trip'}

@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useRef } from 'react'
 import { ScreenTransition } from './ScreenTransition'
 import { BrandDealDeepDive } from './BrandDealDeepDive'
 import { fetchAPI } from '../api'
@@ -36,6 +36,22 @@ const TABS: { key: AdminTab; label: string }[] = [
   { key: 'feedback', label: 'Feedback' },
 ]
 
+// Shown in place of a lazy tab whose load failed. Retry is the only way to ask again.
+function TabLoadFailed({ onRetry }: { onRetry: () => void }) {
+  return (
+    <div style={{ textAlign: 'center', padding: '40px 0' }}>
+      <div role="alert" style={{ fontFamily: FONT, fontSize: '15px', color: 'var(--text-secondary)', marginBottom: '12px' }}>
+        Could not load.
+      </div>
+      <button onClick={onRetry} style={{
+        minHeight: '44px', minWidth: '44px', padding: '0 20px', borderRadius: '8px', border: '1px solid var(--border)',
+        backgroundColor: 'var(--surface)', color: 'var(--text)',
+        fontFamily: FONT, fontSize: '15px', fontWeight: 600, cursor: 'pointer',
+      }}>Retry</button>
+    </div>
+  )
+}
+
 export function AdminScreen({
   showToast, renderHeader, renderToast, transitionStyle,
 }: AdminScreenProps) {
@@ -63,6 +79,19 @@ export function AdminScreen({
   const [feedbackFilter, setFeedbackFilter] = useState<string>('all')
   const [unresolvedFeedbackCount, setUnresolvedFeedbackCount] = useState(0)
 
+  // A lazy tab is tried once (Metrics once per period). fetchAPI answers null on a failure, so
+  // without this record "no data, not loading" sends the request again, for as long as the tab
+  // is open. A failed tab says so and asks again only when the admin taps Retry.
+  const attempted = useRef(new Set<string>())
+  const [failed, setFailed] = useState<Partial<Record<AdminTab, boolean>>>({})
+  const markFailed = (tab: AdminTab) => setFailed(prev => ({ ...prev, [tab]: true }))
+  const retry = (tab: AdminTab, key: string) => {
+    attempted.current.delete(key)
+    setFailed(prev => ({ ...prev, [tab]: false }))
+  }
+  // The failure line stands in for the tab only while there is nothing to show and nothing in flight.
+  const loadFailed = (tab: AdminTab, hasData: boolean, loading: boolean) => !!failed[tab] && !hasData && !loading
+
   // Original data fetching
   useEffect(() => {
     fetchAPI(`/api/admin/dashboard?days=${adminDays}`)
@@ -88,49 +117,56 @@ export function AdminScreen({
   }, [])
 
   // Lazy-load L5 data when tab is selected
+  // Each effect also depends on its failed flag, so Retry (which clears the flag) runs it again.
   useEffect(() => {
-    if (activeTab === 'business' && !businessMetrics && !businessLoading) {
+    const key = `business:${adminDays}`
+    if (activeTab === 'business' && !businessMetrics && !businessLoading && !attempted.current.has(key)) {
+      attempted.current.add(key)
       setBusinessLoading(true)
       fetchAPI(`/api/admin/business-metrics?days=${adminDays}`)
-        .then(data => { if (data) setBusinessMetrics(data as unknown as BusinessMetricsData) })
-        .catch(e => console.warn('[load] business metrics failed:', e))
+        .then(data => { if (data) setBusinessMetrics(data as unknown as BusinessMetricsData); else markFailed('business') })
+        .catch(e => { console.warn('[load] business metrics failed:', e); markFailed('business') })
         .finally(() => setBusinessLoading(false))
     }
-  }, [activeTab, adminDays, businessMetrics, businessLoading])
+  }, [activeTab, adminDays, businessMetrics, businessLoading, failed.business])
 
   useEffect(() => {
-    if (activeTab === 'churn' && !churnRisk && !churnLoading) {
+    if (activeTab === 'churn' && !churnRisk && !churnLoading && !attempted.current.has('churn')) {
+      attempted.current.add('churn')
       setChurnLoading(true)
       fetchAPI('/api/admin/churn-risk')
-        .then(data => { if (data) setChurnRisk(data as unknown as ChurnRiskData) })
-        .catch(e => console.warn('[load] churn risk failed:', e))
+        .then(data => { if (data) setChurnRisk(data as unknown as ChurnRiskData); else markFailed('churn') })
+        .catch(e => { console.warn('[load] churn risk failed:', e); markFailed('churn') })
         .finally(() => setChurnLoading(false))
     }
-  }, [activeTab, churnRisk, churnLoading])
+  }, [activeTab, churnRisk, churnLoading, failed.churn])
 
   useEffect(() => {
-    if (activeTab === 'cohorts' && !cohortData && !cohortLoading) {
+    if (activeTab === 'cohorts' && !cohortData && !cohortLoading && !attempted.current.has('cohorts')) {
+      attempted.current.add('cohorts')
       setCohortLoading(true)
       fetchAPI('/api/admin/cohort-analysis')
-        .then(data => { if (data) setCohortData(data as unknown as CohortData) })
-        .catch(e => console.warn('[load] cohort analysis failed:', e))
+        .then(data => { if (data) setCohortData(data as unknown as CohortData); else markFailed('cohorts') })
+        .catch(e => { console.warn('[load] cohort analysis failed:', e); markFailed('cohorts') })
         .finally(() => setCohortLoading(false))
     }
-  }, [activeTab, cohortData, cohortLoading])
+  }, [activeTab, cohortData, cohortLoading, failed.cohorts])
 
   useEffect(() => {
-    if (activeTab === 'marketplace' && !marketplaceHealth && !marketplaceLoading) {
+    if (activeTab === 'marketplace' && !marketplaceHealth && !marketplaceLoading && !attempted.current.has('marketplace')) {
+      attempted.current.add('marketplace')
       setMarketplaceLoading(true)
       fetchAPI('/api/admin/marketplace-health')
-        .then(data => { if (data) setMarketplaceHealth(data as unknown as MarketplaceHealthData) })
-        .catch(e => console.warn('[load] marketplace health failed:', e))
+        .then(data => { if (data) setMarketplaceHealth(data as unknown as MarketplaceHealthData); else markFailed('marketplace') })
+        .catch(e => { console.warn('[load] marketplace health failed:', e); markFailed('marketplace') })
         .finally(() => setMarketplaceLoading(false))
     }
-  }, [activeTab, marketplaceHealth, marketplaceLoading])
+  }, [activeTab, marketplaceHealth, marketplaceLoading, failed.marketplace])
 
   // Lazy-load feedback
   useEffect(() => {
-    if (activeTab === 'feedback' && !feedbackItems && !feedbackLoading) {
+    if (activeTab === 'feedback' && !feedbackItems && !feedbackLoading && !attempted.current.has('feedback')) {
+      attempted.current.add('feedback')
       setFeedbackLoading(true)
       fetchAPI('/api/admin/feedback')
         .then(data => {
@@ -138,20 +174,31 @@ export function AdminScreen({
             const items = data as unknown as FeedbackItem[]
             setFeedbackItems(items)
             setUnresolvedFeedbackCount(items.filter(f => f.status === 'new').length)
+          } else {
+            markFailed('feedback')
           }
         })
-        .catch(e => console.warn('[load] feedback failed:', e))
+        .catch(e => { console.warn('[load] feedback failed:', e); markFailed('feedback') })
         .finally(() => setFeedbackLoading(false))
     }
-  }, [activeTab, feedbackItems, feedbackLoading])
+  }, [activeTab, feedbackItems, feedbackLoading, failed.feedback])
 
-  // Reset lazy-loaded data when time period changes
-  useEffect(() => {
+  // A new period starts the period's tabs over: no data, no failure, nothing tried. Feedback is
+  // not tied to the period and keeps its record. This runs in the click, not in an effect, so the
+  // next render sees all of it at once; an effect declared after the lazy ones would run after
+  // them in the same commit and wipe the record of a request they had just started.
+  const changePeriod = (days: number) => {
+    if (days === adminDays) return
     setBusinessMetrics(null)
     setChurnRisk(null)
     setCohortData(null)
     setMarketplaceHealth(null)
-  }, [adminDays])
+    for (const key of Array.from(attempted.current)) {
+      if (key !== 'feedback') attempted.current.delete(key)
+    }
+    setFailed(prev => ({ ...prev, business: false, churn: false, cohorts: false, marketplace: false }))
+    setAdminDays(days)
+  }
 
   const dayOptions = [7, 30, 90]
 
@@ -204,7 +251,7 @@ export function AdminScreen({
         {/* Time period selector */}
         <div style={{ display: 'flex', gap: '8px', marginBottom: '20px' }}>
           {dayOptions.map(d => (
-            <button key={d} onClick={() => setAdminDays(d)} style={{
+            <button key={d} onClick={() => changePeriod(d)} style={{
               flex: 1, padding: '8px', borderRadius: '8px', border: '1px solid var(--border)',
               backgroundColor: adminDays === d ? 'var(--brand)' : 'var(--surface)', color: adminDays === d ? '#fff' : 'var(--text)',
               fontFamily: FONT, fontSize: '15px', fontWeight: 600, cursor: 'pointer',
@@ -213,21 +260,31 @@ export function AdminScreen({
         </div>
 
         {/* Tab content */}
-        {activeTab === 'business' && <BusinessMetricsTab loading={businessLoading} data={businessMetrics} />}
-        {activeTab === 'churn' && <ChurnRiskTab loading={churnLoading} data={churnRisk} />}
-        {activeTab === 'cohorts' && <CohortsTab loading={cohortLoading} data={cohortData} />}
-        {activeTab === 'marketplace' && <MarketplaceHealthTab loading={marketplaceLoading} data={marketplaceHealth} />}
-        {activeTab === 'feedback' && (
-          <FeedbackTab
-            loading={feedbackLoading}
-            items={feedbackItems}
-            filter={feedbackFilter}
-            onFilterChange={setFeedbackFilter}
-            onItemsChange={setFeedbackItems}
-            onUnresolvedCountChange={setUnresolvedFeedbackCount}
-            showToast={showToast}
-          />
-        )}
+        {activeTab === 'business' && (loadFailed('business', !!businessMetrics, businessLoading)
+          ? <TabLoadFailed onRetry={() => retry('business', `business:${adminDays}`)} />
+          : <BusinessMetricsTab loading={businessLoading} data={businessMetrics} />)}
+        {activeTab === 'churn' && (loadFailed('churn', !!churnRisk, churnLoading)
+          ? <TabLoadFailed onRetry={() => retry('churn', 'churn')} />
+          : <ChurnRiskTab loading={churnLoading} data={churnRisk} />)}
+        {activeTab === 'cohorts' && (loadFailed('cohorts', !!cohortData, cohortLoading)
+          ? <TabLoadFailed onRetry={() => retry('cohorts', 'cohorts')} />
+          : <CohortsTab loading={cohortLoading} data={cohortData} />)}
+        {activeTab === 'marketplace' && (loadFailed('marketplace', !!marketplaceHealth, marketplaceLoading)
+          ? <TabLoadFailed onRetry={() => retry('marketplace', 'marketplace')} />
+          : <MarketplaceHealthTab loading={marketplaceLoading} data={marketplaceHealth} />)}
+        {activeTab === 'feedback' && (loadFailed('feedback', !!feedbackItems, feedbackLoading)
+          ? <TabLoadFailed onRetry={() => retry('feedback', 'feedback')} />
+          : (
+            <FeedbackTab
+              loading={feedbackLoading}
+              items={feedbackItems}
+              filter={feedbackFilter}
+              onFilterChange={setFeedbackFilter}
+              onItemsChange={setFeedbackItems}
+              onUnresolvedCountChange={setUnresolvedFeedbackCount}
+              showToast={showToast}
+            />
+          ))}
         {activeTab === 'overview' && (
           <OverviewTab
             adminData={adminData}

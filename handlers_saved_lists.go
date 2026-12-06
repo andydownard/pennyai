@@ -15,6 +15,14 @@ import (
 // SAVED LISTS HANDLERS
 // =============================================================================
 
+const (
+	// savedListMaxItems caps the items one create or merge request may send
+	// (handleListRestore uses the same 500).
+	savedListMaxItems = 500
+	// savedListMaxNameLen caps a saved list's name and each item name, in bytes.
+	savedListMaxNameLen = 200
+)
+
 // handleSavedLists routes requests under /api/saved-lists:
 //
 //	GET    /api/saved-lists          → list all saved lists
@@ -143,12 +151,20 @@ func (s *Server) handleSavedListsCreate(w http.ResponseWriter, r *http.Request) 
 		writeBadRequest(w, "Name is required")
 		return
 	}
+	if len(req.Name) > savedListMaxNameLen {
+		writeBadRequest(w, "Name is too long")
+		return
+	}
+	if len(req.Items) > savedListMaxItems {
+		writeBadRequest(w, "Too many items.")
+		return
+	}
 
 	var itemsToSave []itemData
 	if len(req.Items) > 0 {
 		// Use provided items
 		for _, item := range req.Items {
-			if item.Name == "" {
+			if item.Name == "" || len(item.Name) > savedListMaxNameLen {
 				continue
 			}
 			qty := item.Quantity
@@ -300,16 +316,6 @@ func (s *Server) handleSavedListLoad(w http.ResponseWriter, r *http.Request, id 
 		return
 	}
 
-	// If mode=overwrite, clear household's active list first
-	if r.URL.Query().Get("mode") == "overwrite" {
-		whereClause, whereArgs := householdItemsWhereClause(s.db, session.UserID)
-		if _, err := s.db.Exec("DELETE FROM list_items WHERE "+whereClause, whereArgs...); err != nil {
-			log.Printf("Error clearing list for overwrite: %v", err)
-			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to clear list"})
-			return
-		}
-	}
-
 	// Get saved list items — collect all before upserting to avoid holding
 	// the rows cursor open while doing writes (deadlocks with single-conn pools).
 	rows, err := s.db.Query(
@@ -331,13 +337,30 @@ func (s *Server) handleSavedListLoad(w http.ResponseWriter, r *http.Request, id 
 	}
 	if err := rows.Err(); err != nil {
 		log.Printf("[saved-lists] load row iteration error: %v", err)
+		rows.Close()
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to load saved list"})
+		return
 	}
 	rows.Close()
 
+	// If mode=overwrite, clear household's active list — only after the saved
+	// items were read, so a failed read never empties the list.
+	if r.URL.Query().Get("mode") == "overwrite" {
+		whereClause, whereArgs := householdItemsWhereClause(s.db, session.UserID)
+		if _, err := s.db.Exec("DELETE FROM list_items WHERE "+whereClause, whereArgs...); err != nil {
+			log.Printf("Error clearing list for overwrite: %v", err)
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to clear list"})
+			return
+		}
+	}
+
+	// ensureListItem never raises the quantity of an item already on the
+	// list, so loading twice (double tap, retry, two household members)
+	// leaves the list as one load did. "added" counts items processed.
 	added := 0
 	for _, si := range savedItems {
 		siEmoji := inferItemEmoji(si.Name, si.Department)
-		_, _, err := upsertListItem(s.db, session.UserID, si.Name, si.Brand, si.Department, si.Size, si.Quantity, "app", "", siEmoji)
+		_, _, err := ensureListItem(s.db, session.UserID, si.Name, si.Brand, si.Department, si.Size, si.Quantity, "app", "", siEmoji)
 		if err != nil {
 			log.Printf("Error upserting saved list item %q: %v", si.Name, err)
 			continue
@@ -367,6 +390,10 @@ func (s *Server) handleSavedListMerge(w http.ResponseWriter, r *http.Request, id
 	if !decodeJSON(w, r, &req) {
 		return
 	}
+	if len(req.Items) > savedListMaxItems {
+		writeBadRequest(w, "Too many items.")
+		return
+	}
 
 	// Get existing item names in this saved list for dedup
 	existing := make(map[string]bool)
@@ -384,7 +411,7 @@ func (s *Server) handleSavedListMerge(w http.ResponseWriter, r *http.Request, id
 
 	added := 0
 	for _, item := range req.Items {
-		if item.Name == "" {
+		if item.Name == "" || len(item.Name) > savedListMaxNameLen {
 			continue
 		}
 		// Skip duplicates (case-insensitive)
@@ -556,7 +583,9 @@ func (s *Server) handleSharedSavedListAddToList(w http.ResponseWriter, r *http.R
 	alreadyOnList := 0
 	for _, si := range items {
 		siEmoji := inferItemEmoji(si.Name, si.Department)
-		_, isNew, err := upsertListItem(s.db, session.UserID, si.Name, si.Brand, si.Department, si.Size, si.Quantity, "app", si.Notes, siEmoji)
+		// ensureListItem: an item already on the list keeps its quantity,
+		// matching the "already on list" count in the reply.
+		_, isNew, err := ensureListItem(s.db, session.UserID, si.Name, si.Brand, si.Department, si.Size, si.Quantity, "app", si.Notes, siEmoji)
 		if err != nil {
 			log.Printf("[saved-list-share] error upserting item %q: %v", si.Name, err)
 			continue

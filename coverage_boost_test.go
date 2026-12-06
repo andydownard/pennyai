@@ -415,6 +415,7 @@ func TestNewTests_AdminPayouts_MultiplePendingRebates(t *testing.T) {
 		swapEventID, _ := swapRes.LastInsertId()
 		server.db.Exec(`INSERT INTO swap_rebates (user_id, swap_event_id, deal_id, amount_cents, status) VALUES (?, ?, ?, ?, 'pending')`,
 			regularUser.ID, swapEventID, dealID, 50*(i+1))
+		seedPayableClaim(t, server, regularUser.ID, swapEventID, dealID) // REB-9: verified claim past its hold
 	}
 
 	// GET to verify aggregation
@@ -493,11 +494,13 @@ func TestNewTests_AdminPayouts_MultipleUsersAggregation(t *testing.T) {
 	swapRes1, _ := server.db.Exec(`INSERT INTO swap_events (user_id, deal_id, item_id, action) VALUES (?, ?, 1, 'accepted')`, user1.ID, dealID)
 	swapEventID1, _ := swapRes1.LastInsertId()
 	server.db.Exec(`INSERT INTO swap_rebates (user_id, swap_event_id, deal_id, amount_cents, status) VALUES (?, ?, ?, 200, 'pending')`, user1.ID, swapEventID1, dealID)
+	seedPayableClaim(t, server, user1.ID, swapEventID1, dealID) // REB-9: verified claim past its hold
 
 	// User 2: 100 cents pending
 	swapRes2, _ := server.db.Exec(`INSERT INTO swap_events (user_id, deal_id, item_id, action) VALUES (?, ?, 2, 'accepted')`, user2.ID, dealID)
 	swapEventID2, _ := swapRes2.LastInsertId()
 	server.db.Exec(`INSERT INTO swap_rebates (user_id, swap_event_id, deal_id, amount_cents, status) VALUES (?, ?, ?, 100, 'pending')`, user2.ID, swapEventID2, dealID)
+	seedPayableClaim(t, server, user2.ID, swapEventID2, dealID) // REB-9: verified claim past its hold
 
 	rr := doRequest(server.handleAdminPayouts, "GET", "/api/admin/payouts", nil, []*http.Cookie{adminCookie})
 	if rr.Code != http.StatusOK {
@@ -1247,7 +1250,7 @@ func TestCov2_LeaveHousehold_DoubleLeaveSameUser(t *testing.T) {
 	var hid1 int
 	server.db.QueryRow("SELECT household_id FROM users WHERE id = ?", userID).Scan(&hid1)
 
-	// Leave again — idempotent, should succeed with a NEW household
+	// Leave again — idempotent, succeeds and keeps the same household
 	rr = doRequest(server.handleLeaveHousehold, "POST", "/api/settings/leave-household", nil, []*http.Cookie{cookie})
 	if rr.Code != http.StatusOK {
 		t.Fatalf("Second leave: got %d, want 200", rr.Code)
@@ -1257,8 +1260,8 @@ func TestCov2_LeaveHousehold_DoubleLeaveSameUser(t *testing.T) {
 	if hid2 == 0 {
 		t.Error("Should have a household after double leave")
 	}
-	if hid2 == hid1 {
-		t.Error("Double leave should create a different household each time")
+	if hid2 != hid1 {
+		t.Errorf("Double leave of a solo user should keep the household: got %d, want %d", hid2, hid1)
 	}
 }
 
@@ -1793,9 +1796,10 @@ func TestCov2_RegionalSwapPerformance_UnknownRegion(t *testing.T) {
 
 func TestCov2_AdminDB_NilReportDB(t *testing.T) {
 	server := newTestServer(t)
-	// reportDB removed — adminDB() always returns the primary DB now
+	// reportDB removed — adminDB() always returns the primary DB now, as the
+	// PGDB wrapper (the raw handle would skip SQL conversion; see OPS-1).
 	db := server.adminDB()
-	if db != server.db.DB {
+	if db != server.db {
 		t.Error("adminDB() should return primary DB")
 	}
 }
@@ -2254,7 +2258,7 @@ func TestCov2_Join_JoinerWithoutName(t *testing.T) {
 	}
 	body = parseJSON(rr)
 	pennyMsg, _ := body["penny_message"].(string)
-	if !strings.Contains(pennyMsg, "Welcome to the family") {
+	if !strings.Contains(pennyMsg, "Welcome to the household") {
 		t.Errorf("Penny message without name should be generic, got %q", pennyMsg)
 	}
 }

@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"html"
 	"log"
 	"net/http"
 	"time"
@@ -46,6 +47,7 @@ func (s *Server) sendPendingBrandDigests() {
 		SELECT id, email, company_name FROM brand_users
 		WHERE digest_opt_out = 0
 		AND (last_digest_at IS NULL OR last_digest_at < ?)
+		AND EXISTS (SELECT 1 FROM brand_deals bd WHERE bd.brand_user_id = brand_users.id AND bd.review_status = 'approved')
 	`, cutoff)
 	if err != nil {
 		log.Printf("[brand-digest] query error: %v", err)
@@ -156,12 +158,15 @@ func (s *Server) sendBrandDigest(brandUserID string, email, companyName string) 
 		DashboardURL:       dashURL,
 	}
 
-	html := buildBrandDigestHTML(data)
+	body := buildBrandDigestHTML(data)
 	subject := fmt.Sprintf("Your Groflo Weekly Recap — %s", data.WeekLabel)
 
 	// SAFETY: Update dedup flag BEFORE sending email. Missing one weekly digest
 	// is recoverable; duplicate email is trust-eroding (per CLAUDE.md hard rule).
-	res, err := s.db.Exec(`UPDATE brand_users SET last_digest_at = datetime('now') WHERE id = ? AND (last_digest_at IS NULL OR last_digest_at < ?)`,
+	// The approved-deal test sits in the same statement as the claim, so
+	// eligibility and the once-a-week guard are one atomic step.
+	res, err := s.db.Exec(`UPDATE brand_users SET last_digest_at = datetime('now') WHERE id = ? AND (last_digest_at IS NULL OR last_digest_at < ?)
+		AND EXISTS (SELECT 1 FROM brand_deals bd WHERE bd.brand_user_id = brand_users.id AND bd.review_status = 'approved')`,
 		brandUserID, time.Now().Add(-7*24*time.Hour).Format("2006-01-02 15:04:05"))
 	if err != nil {
 		return fmt.Errorf("update last_digest_at: %w", err)
@@ -170,7 +175,7 @@ func (s *Server) sendBrandDigest(brandUserID string, email, companyName string) 
 		return nil // Already sent by another process
 	}
 
-	if err := s.sendTransactionalEmail(email, subject, html); err != nil {
+	if err := s.sendTransactionalEmail(email, subject, body); err != nil {
 		log.Printf("[brand-digest] email failed for brand_user %s (dedup flag set, will retry next week): %v", brandUserID, err)
 		return err
 	}
@@ -273,18 +278,7 @@ func buildBrandDigestHTML(d brandDigestData) string {
 
 // escapeHTML escapes a string for safe inclusion in HTML.
 func escapeHTML(s string) string {
-	replacer := map[rune]string{
-		'<': "&lt;", '>': "&gt;", '&': "&amp;", '"': "&quot;", '\'': "&#39;",
-	}
-	result := []byte{}
-	for _, c := range s {
-		if r, ok := replacer[c]; ok {
-			result = append(result, []byte(r)...)
-		} else {
-			result = append(result, byte(c))
-		}
-	}
-	return string(result)
+	return html.EscapeString(s)
 }
 
 // handleBrandUnsubscribe handles GET/POST /brand/unsubscribe — opt-out of weekly digests.

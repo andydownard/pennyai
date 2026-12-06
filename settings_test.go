@@ -418,7 +418,7 @@ func TestLeaveHousehold_AlreadySolo(t *testing.T) {
 	server := newTestServer(t)
 	cookie, userID := loginUser(t, server, "5551111111")
 
-	// User is already solo — leave should still work
+	// User is already solo — leave succeeds and changes nothing
 	var oldHID int
 	server.db.QueryRow("SELECT household_id FROM users WHERE id = ?", userID).Scan(&oldHID)
 
@@ -431,11 +431,11 @@ func TestLeaveHousehold_AlreadySolo(t *testing.T) {
 		t.Error("Expected success=true")
 	}
 
-	// Should have a new household (different from old)
+	// A solo leave is a no-op: same household, no orphan household row
 	var newHID int
 	server.db.QueryRow("SELECT household_id FROM users WHERE id = ?", userID).Scan(&newHID)
-	if newHID == oldHID {
-		t.Error("Expected new household ID after leaving solo household")
+	if newHID != oldHID {
+		t.Errorf("Solo leave changed household: got %d, want %d", newHID, oldHID)
 	}
 }
 
@@ -3394,8 +3394,9 @@ func TestLeaveHousehold_VerifiesNewHousehold(t *testing.T) {
 	if newHouseholdID == 0 {
 		t.Error("User should have a new household after leaving")
 	}
-	if newHouseholdID == origHouseholdID && origHouseholdID != 0 {
-		t.Error("User should have a DIFFERENT household after leaving")
+	// A solo user's leave is a no-op (PTS-6): the household stays the same.
+	if newHouseholdID != origHouseholdID {
+		t.Errorf("Solo leave changed household: got %d, want %d", newHouseholdID, origHouseholdID)
 	}
 
 	// Verify user is owner of the new household
@@ -3493,8 +3494,9 @@ func TestAvatarUpload_InvalidFormat(t *testing.T) {
 
 func TestAvatarGet_NotFound(t *testing.T) {
 	server := newTestServer(t)
+	cookie, _ := loginUser(t, server, "5550140201")
 
-	rr := doRequest(server.handleAvatarGet, "GET", "/api/avatar/99999", nil, nil)
+	rr := doRequest(server.handleAvatarGet, "GET", "/api/avatar/99999", nil, []*http.Cookie{cookie})
 	if rr.Code != http.StatusNotFound {
 		t.Errorf("Status: got %d, want 404", rr.Code)
 	}
@@ -3502,8 +3504,9 @@ func TestAvatarGet_NotFound(t *testing.T) {
 
 func TestAvatarGet_EmptyID(t *testing.T) {
 	server := newTestServer(t)
+	cookie, _ := loginUser(t, server, "5550140201")
 
-	rr := doRequest(server.handleAvatarGet, "GET", "/api/avatar/", nil, nil)
+	rr := doRequest(server.handleAvatarGet, "GET", "/api/avatar/", nil, []*http.Cookie{cookie})
 	if rr.Code != http.StatusBadRequest {
 		t.Errorf("Status: got %d, want 400", rr.Code)
 	}

@@ -358,7 +358,7 @@ describe('useListState toggle', () => {
     await load(r, [mk(1, 'Milk'), mk(2, 'Eggs')])
     api.mockResolvedValue(mk(1, 'Milk', { checked: true, brand: 'Server' }) as never)
     await act(async () => { await r.result.current.handleToggle(1) })
-    expect(api).toHaveBeenLastCalledWith('/api/list/1/toggle', { method: 'PATCH' })
+    expect(api).toHaveBeenLastCalledWith('/api/list/1/toggle', { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ checked: true }) })
     expect(r.result.current.items.find(i => i.id === 1)).toMatchObject({ checked: true, brand: 'Server' })
   })
 
@@ -401,7 +401,7 @@ describe('useListState toggle', () => {
 })
 
 describe('useListState offline queue', () => {
-  it('queues toggles offline without calling the server, cancels double toggles', async () => {
+  it('queues toggles offline without calling the server; a second tap on an item replaces its queued state', async () => {
     setOnline(false)
     const r = setup()
     await load(r, [mk(1, 'Milk'), mk(2, 'Eggs')])
@@ -417,7 +417,8 @@ describe('useListState offline queue', () => {
     expect(r.opts.typePennyHome).toHaveBeenCalledTimes(1) // no message storm
 
     await act(async () => { await r.result.current.handleToggle(1) })
-    expect(r.result.current.pendingToggleCount).toBe(1)
+    // Last write wins: item 1 still has one queued entry (now "unchecked"); two taps do not cancel.
+    expect(r.result.current.pendingToggleCount).toBe(2)
     expect(r.result.current.items.find(i => i.id === 1)?.checked).toBe(false)
   })
 
@@ -479,7 +480,7 @@ describe('useListState urgent and claim', () => {
     await load(r, [mk(1, 'Milk')])
     api.mockResolvedValueOnce(mk(1, 'Milk', { urgent: true }) as never)
     await act(async () => { await r.result.current.handleUrgentToggle(1) })
-    expect(api).toHaveBeenLastCalledWith('/api/list/1/urgent', { method: 'PATCH' })
+    expect(api).toHaveBeenLastCalledWith('/api/list/1/urgent', { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ urgent: true }) })
     expect(r.result.current.items[0].urgent).toBe(true)
     expect(r.opts.showChimeIn).toHaveBeenLastCalledWith('Marked Milk as urgent!', 3000)
 
