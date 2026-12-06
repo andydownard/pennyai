@@ -402,17 +402,24 @@ export function useListState(options: UseListStateOptions) {
   }, [items]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // --- Clear list ---
-  const handleClearList = async (all?: boolean) => {
+  // ids, when given, are the items the user saw when they chose to clear: the
+  // server deletes only those, so an item a housemate added since then stays.
+  const handleClearList = async (all?: boolean, ids?: number[]) => {
     haptic.heavy()
     const oldItems = items
-    if (all) {
+    if (ids) {
+      const shown = new Set(ids)
+      setItems(prev => prev.filter(i => !shown.has(i.id) || (!all && !i.checked))); setExpandedDepts(new Set()); optRef.current.setShowDoneToast(false); optRef.current.setShowFireworks(false); optRef.current.setPennyChimeIn(null)
+    } else if (all) {
       setItems([]); setExpandedDepts(new Set()); optRef.current.setShowDoneToast(false); optRef.current.setShowFireworks(false); optRef.current.setPennyChimeIn(null)
     } else {
       setItems(prev => prev.filter(i => !i.checked)); setExpandedDepts(new Set()); optRef.current.setShowDoneToast(false); optRef.current.setShowFireworks(false); optRef.current.setPennyChimeIn(null)
     }
     optRef.current.typePennyHome('List cleared — ready for a fresh start!')
     const url = all ? '/api/list/clear?all=true' : '/api/list/clear'
-    const result = await fetchAction(url, { method: 'POST' })
+    const result = await fetchAction(url, ids
+      ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ids }) }
+      : { method: 'POST' })
     if (!result.ok && result.status !== 401) {
       setItems(oldItems) // Rollback
       optRef.current.showToast('Couldn\'t clear your list — please try again', 'error')
