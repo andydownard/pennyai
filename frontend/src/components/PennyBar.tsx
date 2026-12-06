@@ -109,6 +109,14 @@ const btnStyle: React.CSSProperties = {
   padding: '5px 12px', borderRadius: '12px', flexShrink: 0,
 }
 
+// Penny's action buttons (Undo, Review, ...): the pill above is what shows; the button around it is
+// a 44 x 44 px hit area (G28). The negative margin keeps the bar's height as it was.
+const actionBtnStyle: React.CSSProperties = {
+  minHeight: '44px', minWidth: '44px', margin: '-9px 0', padding: 0,
+  background: 'transparent', border: 'none', cursor: 'pointer', flexShrink: 0,
+  display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
+}
+
 const chatBarStyle: React.CSSProperties = {
   flexShrink: 0,
   padding: '6px 6px 6px 2px',
@@ -240,7 +248,7 @@ export function PennyBar({
           {!hasDisambig && !keyboardOpen && !pennyTyping && buttons.length > 0 && (
             <div style={{ display: 'flex', gap: '8px', marginTop: '8px', paddingLeft: indent(18) }}>
               {buttons.map((btn, i) => (
-                <button key={i} onClick={btn.onClick} style={btnStyle}>{btn.label}</button>
+                <button key={i} onClick={btn.onClick} style={actionBtnStyle}><span style={{ ...btnStyle, display: 'inline-block' }}>{btn.label}</span></button>
               ))}
             </div>
           )}
