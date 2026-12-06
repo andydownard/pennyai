@@ -1452,6 +1452,19 @@ func initDB(db *sql.DB) error {
 	} {
 		addColumnIfNotExists(db, "swap_rebates", c.col, c.def)
 	}
+	// fully_free budget reservations (REB-10, 2026-12-05). An accept holds
+	// reserved_cents of the deal's budget until reserved_until; the deal keeps
+	// the sum in budget_reserved_cents. Rows accepted before this hold nothing.
+	addColumnIfNotExists(db, "brand_deals", "budget_reserved_cents", "INTEGER NOT NULL DEFAULT 0")
+	for _, c := range []struct{ col, def string }{
+		{"reserved_cents", "INTEGER NOT NULL DEFAULT 0"},
+		{"reserved_until", "TIMESTAMPTZ"},
+		{"reservation_released_at", "TIMESTAMPTZ"},
+	} {
+		addColumnIfNotExists(db, "swap_rebates", c.col, c.def)
+	}
+	createIndexIfNotExists(db, `CREATE INDEX IF NOT EXISTS idx_swap_rebates_reserved
+		ON swap_rebates(reserved_until) WHERE reserved_cents > 0`)
 
 	// Saved list sharing: nullable saved_list_id on shared_links
 	addColumnIfNotExists(db, "shared_links", "saved_list_id", "INTEGER DEFAULT NULL")

@@ -233,7 +233,7 @@ func (s *Server) handleListSwaps(w http.ResponseWriter, r *http.Request) {
 		  AND bd.status = 'active'
 		  AND (bd.starts_at <= datetime('now') OR bd.starts_at IS NULL)
 		  AND (bd.ends_at IS NULL OR bd.ends_at >= datetime('now'))
-		  AND (bd.total_budget_cents = 0 OR bd.budget_spent_cents < bd.total_budget_cents)
+		  AND (bd.total_budget_cents = 0 OR bd.budget_spent_cents + bd.budget_reserved_cents < bd.total_budget_cents)
 		  AND NOT EXISTS (
 		    SELECT 1 FROM swap_events se2
 		    WHERE se2.user_id = se.user_id AND se2.deal_id = se.deal_id AND se2.item_id = se.item_id

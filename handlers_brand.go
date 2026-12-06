@@ -122,7 +122,7 @@ func (s *Server) handleBrandDeals(w http.ResponseWriter, r *http.Request) {
 func (s *Server) getBrandDeals(w http.ResponseWriter, r *http.Request, bs BrandSession) {
 	rows, err := s.db.Query(`
 		SELECT id, competitor_product, offer_brand, offer_product, discount_cents,
-			   total_budget_cents, budget_spent_cents, status, COALESCE(starts_at,''), COALESCE(ends_at,''),
+			   total_budget_cents, budget_spent_cents, budget_reserved_cents, status, COALESCE(starts_at,''), COALESCE(ends_at,''),
 			   offer_price_cents, offer_size, offer_unit_price,
 			   competitor_price_cents, competitor_size, competitor_unit_price,
 			   unit_label, why_bullets, allergen_notes,
@@ -149,7 +149,7 @@ func (s *Server) getBrandDeals(w http.ResponseWriter, r *http.Request, bs BrandS
 		var d BrandDeal
 		if err := rows.Scan(
 			&d.ID, &d.CompetitorProduct, &d.OfferBrand, &d.OfferProduct, &d.DiscountCents,
-			&d.TotalBudgetCents, &d.BudgetSpentCents, &d.Status, &d.StartsAt, &d.EndsAt,
+			&d.TotalBudgetCents, &d.BudgetSpentCents, &d.BudgetReservedCents, &d.Status, &d.StartsAt, &d.EndsAt,
 			&d.OfferPriceCents, &d.OfferSize, &d.OfferUnitPrice,
 			&d.CompetitorPriceCents, &d.CompetitorSize, &d.CompetitorUnitPrice,
 			&d.UnitLabel, &d.WhyBullets, &d.AllergenNotes,
@@ -620,6 +620,9 @@ func (s *Server) handleBrandDashboard(w http.ResponseWriter, r *http.Request) {
 
 	var totalSpentCents int
 	s.db.QueryRow("SELECT COALESCE(SUM(budget_spent_cents), 0) FROM brand_deals WHERE brand_user_id = ?", bs.BrandUserID).Scan(&totalSpentCents)
+	// Held for fully_free accepts awaiting a receipt (REB-10): not spent, not available.
+	var totalReservedCents int
+	s.db.QueryRow("SELECT COALESCE(SUM(budget_reserved_cents), 0) FROM brand_deals WHERE brand_user_id = ?", bs.BrandUserID).Scan(&totalReservedCents)
 
 	var totalSwaps, totalAccepted, totalDeclined int
 	s.db.QueryRow(`SELECT COUNT(*) FROM swap_events se
@@ -710,6 +713,7 @@ func (s *Server) handleBrandDashboard(w http.ResponseWriter, r *http.Request) {
 		"total_declined":      totalDeclined,
 		"accept_rate":         acceptRate,
 		"total_spent_cents":   totalSpentCents,
+		"total_reserved_cents": totalReservedCents,
 		"balance_cents":       balanceCents,
 		"daily":               daily,
 		"verified_purchases":  verifiedPurchases,

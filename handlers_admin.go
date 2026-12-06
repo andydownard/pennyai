@@ -218,6 +218,9 @@ func (s *Server) handleAdminDashboard(w http.ResponseWriter, r *http.Request) {
 	var rebatesVerifiedCents, rebatesPendingPurchaseCents int
 	db.QueryRow("SELECT COALESCE(SUM(amount_cents),0) FROM swap_rebates WHERE status = 'verified'").Scan(&rebatesVerifiedCents)
 	db.QueryRow("SELECT COALESCE(SUM(amount_cents),0) FROM swap_rebates WHERE status = 'pending_purchase'").Scan(&rebatesPendingPurchaseCents)
+	// Brand budget held by fully_free accepts awaiting a receipt (REB-10).
+	var fullyFreeReservedCents int
+	db.QueryRow("SELECT COALESCE(SUM(budget_reserved_cents),0) FROM brand_deals").Scan(&fullyFreeReservedCents)
 
 	writeJSON(w, http.StatusOK, map[string]interface{}{
 		"active_users":           activeUsers,
@@ -241,6 +244,7 @@ func (s *Server) handleAdminDashboard(w http.ResponseWriter, r *http.Request) {
 		// Liability not yet payable: verified (in the hold) and awaiting purchase.
 		"rebates_verified_cents":         rebatesVerifiedCents,
 		"rebates_pending_purchase_cents": rebatesPendingPurchaseCents,
+		"fully_free_reserved_cents":      fullyFreeReservedCents,
 	})
 }
 
@@ -358,7 +362,7 @@ func (s *Server) handleAdminDeals(w http.ResponseWriter, r *http.Request) {
 	case http.MethodGet:
 		rows, err := s.db.Query(`
 			SELECT id, competitor_product, offer_brand, offer_product, discount_cents,
-			       total_budget_cents, budget_spent_cents, status,
+			       total_budget_cents, budget_spent_cents, budget_reserved_cents, status,
 			       starts_at, COALESCE(ends_at,''), created_at,
 			       offer_price_cents, competitor_price_cents,
 			       offer_size, competitor_size,
@@ -380,7 +384,7 @@ func (s *Server) handleAdminDeals(w http.ResponseWriter, r *http.Request) {
 		for rows.Next() {
 			var d BrandDeal
 			if err := rows.Scan(&d.ID, &d.CompetitorProduct, &d.OfferBrand, &d.OfferProduct,
-				&d.DiscountCents, &d.TotalBudgetCents, &d.BudgetSpentCents, &d.Status,
+				&d.DiscountCents, &d.TotalBudgetCents, &d.BudgetSpentCents, &d.BudgetReservedCents, &d.Status,
 				&d.StartsAt, &d.EndsAt, &d.CreatedAt,
 				&d.OfferPriceCents, &d.CompetitorPriceCents,
 				&d.OfferSize, &d.CompetitorSize,
