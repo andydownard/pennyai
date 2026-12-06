@@ -414,10 +414,13 @@ func (s *Server) buildSlowPathResponse(session Session, text string, hhIDs []str
 		resp.Action = "clear"
 	case "restore":
 		if stashed, err := takeClearedStash(s.db, session.UserID); err == nil && len(stashed) > 0 {
-			added, _ := addParsedItems(s.db, session.UserID, stashed, "app")
+			added, failed := restoreClearedItems(s.db, session.UserID, stashed)
 			resp.Items = added
 			resp.Added = len(added)
 			resp.Message = cmd.Message
+			if failed > 0 && len(added) == 0 {
+				resp.Message = parseFailedMessage
+			}
 		} else {
 			if err != nil {
 				log.Printf("[parse] restore stash error for user %s: %v", session.UserID, err)

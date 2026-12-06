@@ -492,3 +492,88 @@ func TestListClear_HouseholdConcurrentClearAndUndo(t *testing.T) {
 		t.Fatalf("total quantity %d, want %d", qty, len(want))
 	}
 }
+
+// w7FailInsertsNamed makes every INSERT of a list item with this name fail.
+func w7FailInsertsNamed(t *testing.T, server *Server, name string) {
+	t.Helper()
+	if _, err := server.db.Exec(`CREATE OR REPLACE FUNCTION w7_fail_insert() RETURNS trigger AS $f$
+BEGIN
+  IF NEW.name = '` + name + `' THEN RAISE EXCEPTION 'w7 forced failure'; END IF;
+  RETURN NEW;
+END $f$ LANGUAGE plpgsql`); err != nil {
+		t.Fatalf("create function: %v", err)
+	}
+	if _, err := server.db.Exec("CREATE TRIGGER w7_fail_insert BEFORE INSERT ON list_items FOR EACH ROW EXECUTE FUNCTION w7_fail_insert()"); err != nil {
+		t.Fatalf("create trigger: %v", err)
+	}
+}
+
+func TestRestore_FailedInsertPutsItemsBackInStash(t *testing.T) {
+	server := newTestServer(t)
+	cookie, uid := loginUser(t, server, "5557070023")
+	w7Seed(t, server, uid, "Milk", true)
+	w7Seed(t, server, uid, "Boom", true)
+	w7Clear(server, false, nil, cookie)
+	w7FailInsertsNamed(t, server, "Boom")
+	w7MockRestore(server)
+
+	rr := w7Restore(server, cookie)
+	var resp ParseResponse
+	json.Unmarshal(rr.Body.Bytes(), &resp)
+	if resp.Added != 1 {
+		t.Fatalf("added %d, want 1 (Milk)", resp.Added)
+	}
+	if got := w7ListNames(t, server, uid); !w7Eq(got, []string{"Milk"}) {
+		t.Fatalf("list = %v, want [Milk]", got)
+	}
+	if got := w7StashNames(t, server, uid); !w7Eq(got, []string{"Boom"}) {
+		t.Fatalf("stash = %v, want [Boom]: the item that failed must stay undoable", got)
+	}
+}
+
+func TestRestore_EverythingFailsKeepsStashAndSaysListUnchanged(t *testing.T) {
+	server := newTestServer(t)
+	cookie, uid := loginUser(t, server, "5557070024")
+	w7Seed(t, server, uid, "Boom", true)
+	w7Clear(server, false, nil, cookie)
+	w7FailInsertsNamed(t, server, "Boom")
+	w7MockRestore(server)
+
+	rr := w7Restore(server, cookie)
+	var resp ParseResponse
+	json.Unmarshal(rr.Body.Bytes(), &resp)
+	if resp.Added != 0 || resp.Message != parseFailedMessage {
+		t.Fatalf("resp = added %d, message %q", resp.Added, resp.Message)
+	}
+	if got := w7StashNames(t, server, uid); !w7Eq(got, []string{"Boom"}) {
+		t.Fatalf("stash = %v, want [Boom]", got)
+	}
+}
+
+func TestRestore_PutBackNeverOverwritesANewerStash(t *testing.T) {
+	server := newTestServer(t)
+	_, uid := loginUser(t, server, "5557070025")
+	w7FailInsertsNamed(t, server, "Boom")
+	// A newer clear stashed Eggs between the take and the failed insert.
+	if _, err := server.db.Exec(`UPDATE users SET last_cleared_items = '[{"name":"Eggs","quantity":1}]' WHERE id = ?`, uid); err != nil {
+		t.Fatal(err)
+	}
+	added, failed := restoreClearedItems(server.db, uid, []ParsedItem{{Name: "Boom", Quantity: 1}})
+	if len(added) != 0 || failed != 1 {
+		t.Fatalf("added %d failed %d", len(added), failed)
+	}
+	if got := w7StashNames(t, server, uid); !w7Eq(got, []string{"Eggs"}) {
+		t.Fatalf("stash = %v, want the newer [Eggs]", got)
+	}
+}
+
+func TestListClear_LimitDoesNotBlockParse(t *testing.T) {
+	server := newTestServer(t)
+	cookie, _ := loginUser(t, server, "5557070026")
+	for i := 0; i < clearsPerHour; i++ {
+		w7Clear(server, false, nil, cookie)
+	}
+	if rr := doRequest(server.handleList, "POST", "/api/list/parse", map[string]string{"text": "milk"}, []*http.Cookie{cookie}); rr.Code == http.StatusTooManyRequests {
+		t.Fatalf("parse after %d clears: 429; the clear and parse limits must be separate", clearsPerHour)
+	}
+}

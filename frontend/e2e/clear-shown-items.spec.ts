@@ -63,11 +63,20 @@ test.describe('Penny\'s clear buttons clear only the items she counted', () => {
   })
 
   test('"Clear entire list" keeps an item a housemate added after Penny asked', async ({ page }) => {
+    // A rise in the checked count, including the first list load with Milk checked, makes Penny
+    // chime in 30% of the time (Math.random() < 0.3), and the chime races her clear question.
+    // Pin Math.random above 0.3 so the chime never fires in this test.
+    await page.addInitScript(() => { Math.random = () => 0.5 })
     await addItemViaAPI(page, { name: 'Milk' })
     await addItemViaAPI(page, { name: 'Eggs' })
+    // Check Milk off through the API, not the UI, so the test has no check-off click.
+    const cookie = `session=${await getSessionCookie(page)}`
+    const listRes = await page.request.get('/api/list', { headers: { Cookie: cookie } })
+    const milk = ((await listRes.json()) as Array<{ id: number; name: string }>).find(i => i.name === 'Milk')
+    const toggle = await page.request.patch(`/api/list/${milk!.id}/toggle`, { headers: { Cookie: cookie } })
+    expect(toggle.ok()).toBe(true)
     await page.reload()
     await expect(page.getByText('Milk', { exact: true })).toBeVisible({ timeout: 10_000 })
-    await page.getByRole('button', { name: 'Check off Milk' }).click()
 
     await askPennyToClear(page)
     await expect(penny(page).getByRole('button', { name: 'Clear entire list (2 items)' })).toBeVisible({ timeout: 15_000 })

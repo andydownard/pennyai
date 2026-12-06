@@ -1045,6 +1045,36 @@ func takeClearedStash(db *PGDB, userID string) ([]ParsedItem, error) {
 	return stashed, nil
 }
 
+// restoreClearedItems puts a taken stash back on the list. Items whose insert
+// fails go back into the stash, so a failed undo can be tried again; the
+// write only lands while the stash is still empty, so it never overwrites a
+// newer clear. It returns the items added and how many failed.
+func restoreClearedItems(db *PGDB, userID string, stashed []ParsedItem) ([]ListItem, int) {
+	var added []ListItem
+	var failed []ParsedItem
+	for _, p := range stashed {
+		if strings.TrimSpace(p.Name) == "" {
+			continue
+		}
+		a, sk := addParsedItems(db, userID, []ParsedItem{p}, "app")
+		if len(a) == 0 && len(sk) == 0 {
+			failed = append(failed, p)
+			continue
+		}
+		added = append(added, a...)
+	}
+	if len(failed) > 0 {
+		putBack, err := json.Marshal(failed)
+		if err == nil {
+			_, err = db.Exec("UPDATE users SET last_cleared_items = ? WHERE id = ? AND last_cleared_items = '[]'", string(putBack), userID)
+		}
+		if err != nil {
+			log.Printf("[restore] could not return %d items to the stash for user %s: %v", len(failed), userID, err)
+		}
+	}
+	return added, len(failed)
+}
+
 // handleListRestore handles POST /api/list/restore — bulk re-insert items (used by undo)
 func (s *Server) handleListRestore(w http.ResponseWriter, r *http.Request) {
 	if !requireMethod(w, r, http.MethodPost) {
