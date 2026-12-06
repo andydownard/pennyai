@@ -89,7 +89,7 @@ Shipped word for word.
 - Sheet title: "Allergies and diets". Line under it: "Penny keeps these out of your swaps and suggestions."
 - Section "Allergies", chips: Peanuts, Tree nuts, Milk, Eggs, Gluten, Soy, Fish, Shellfish, Sesame. Stored as `peanut`, `tree nut`, `milk`, `egg`, `gluten`, `soy`, `fish`, `shellfish`, `sesame`.
 - Section "Diets", chips: Vegetarian, Vegan, Halal, Kosher. Stored lowercase.
-- Text field label "Anything else to avoid?", placeholder "Like mustard or corn". Its words are saved as allergens.
+- Text field label "Anything else to avoid?", placeholder "Like mustard or corn". Each comma-separated entry is saved as an allergen.
 - Buttons: "Save" and "Cancel".
 - Settings row: "Allergies and diets", subtitle "Penny keeps these out of your swaps".
 

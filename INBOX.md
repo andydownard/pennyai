@@ -8,7 +8,7 @@ Raw ideas, observations, and notes. Not yet triaged.
 
 Shipped behaviour is in BACKLOG.md (Shipped, and the 2026-12-05 follow-ups), DESIGN_SPEC.md, SECURITY.md and TECH_DESIGN_PENNY_SWAPS.md section 12.
 
-No question from this batch is open. Andy answered all of them on 2026-12-05; the second batch of lanes (Y1 to Y15) shipped the answers.
+Andy answered every question below on 2026-12-05; the second batch of lanes (Y1 to Y15) shipped the answers. Those lanes raised two new questions for Andy, listed in BACKLOG.md (Follow-ups from the 2026-12-05 batch): what to do with stranded pending fully_free rebates, and whether a receipt must postdate the swap accept.
 
 ### Decided (Andy, 2026-12-05)
 
