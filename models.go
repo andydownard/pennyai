@@ -126,6 +126,7 @@ type ParseResponse struct {
 	Checked              []ListItem            `json:"checked,omitempty"`
 	Action               string                `json:"action,omitempty"`
 	Message              string                `json:"message,omitempty"`
+	PennyLine            string                `json:"penny_line,omitempty"` // a line Penny types instead of her default (fully_free accept)
 	BrandDisambiguations []BrandDisambiguation `json:"brand_disambiguations,omitempty"`
 	SavedLists           []SavedListSummary    `json:"saved_lists,omitempty"`
 	PendingSwap          *PendingSwap          `json:"pending_swap,omitempty"`

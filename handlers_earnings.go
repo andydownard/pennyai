@@ -83,6 +83,11 @@ func (s *Server) handleEarnings(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		transactions = append(transactions, t)
+		if t.Status == "ended" {
+			// Listed, but worth nothing: the swap ended before the receipt
+			// came in (PANEL-C). Not in total or pending.
+			continue
+		}
 		totalCents += t.AmountCents
 		switch t.Status {
 		case "pending", "pending_purchase":
