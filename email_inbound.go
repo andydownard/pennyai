@@ -35,7 +35,9 @@ const (
 var inboundReplies sync.WaitGroup
 
 var (
-	reHTMLDropBlock  = regexp.MustCompile(`(?is)<(script|style|head)\b[^>]*>.*?</(script|style|head)\s*>`)
+	reHTMLComment    = regexp.MustCompile(`(?s)<!--.*?-->`)
+	reHTMLDropOpen   = regexp.MustCompile(`(?is)<(script|style|head|noscript|template|title|textarea)\b[^>]*>`)
+	reHTMLHiddenOpen = regexp.MustCompile(`(?is)<(div|span|p|td|tr|table|center|font)\b[^>]*\bstyle\s*=\s*("[^"]*display\s*:\s*none[^"]*"|'[^']*display\s*:\s*none[^']*')[^>]*>`)
 	reHTMLLineBreak  = regexp.MustCompile(`(?i)<br\s*/?>|</(p|div|li|tr|h[1-6])\s*>`)
 	reHTMLTag        = regexp.MustCompile(`(?s)<[^>]*>`)
 	reBlankRun       = regexp.MustCompile(`\n{3,}`)
@@ -100,10 +102,54 @@ func cleanInboundText(text, htmlBody, subject string) string {
 // dropped with their content, block ends become line breaks, other tags go,
 // entities are decoded.
 func htmlToText(h string) string {
-	h = reHTMLDropBlock.ReplaceAllString(h, "")
+	// Comments first (Outlook's <!--[if mso]> blocks too); an unclosed
+	// comment hides the rest.
+	h = reHTMLComment.ReplaceAllString(h, "")
+	if i := strings.Index(h, "<!--"); i >= 0 {
+		h = h[:i]
+	}
+	// Non-content elements, each closed by its own tag name. An unclosed
+	// script or style drops the rest; other unclosed ones lose the open tag.
+	h = dropHTMLElements(h, reHTMLDropOpen, func(name string) bool { return name == "script" || name == "style" })
+	// Inline display:none elements (preheaders). The element ends at the first
+	// close tag of its own name, so a nested same-name element can leave some
+	// hidden text behind, but visible text after the element is never dropped.
+	h = dropHTMLElements(h, reHTMLHiddenOpen, func(string) bool { return false })
 	h = reHTMLLineBreak.ReplaceAllString(h, "\n")
 	h = reHTMLTag.ReplaceAllString(h, "")
 	return html.UnescapeString(h)
+}
+
+// htmlCloseTags caches one close-tag regex per element name.
+var htmlCloseTags sync.Map // name -> *regexp.Regexp
+
+// dropHTMLElements removes, left to right, each element whose open tag
+// matches open (submatch 1 is the tag name) through the first close tag of
+// the same name. With no close tag, it drops the rest of h when
+// dropRestIfUnclosed(name), else only the open tag.
+func dropHTMLElements(h string, open *regexp.Regexp, dropRestIfUnclosed func(string) bool) string {
+	pos := 0
+	for pos < len(h) {
+		loc := open.FindStringSubmatchIndex(h[pos:])
+		if loc == nil {
+			break
+		}
+		start, openEnd := pos+loc[0], pos+loc[1]
+		name := strings.ToLower(h[pos+loc[2] : pos+loc[3]])
+		re, ok := htmlCloseTags.Load(name)
+		if !ok {
+			re, _ = htmlCloseTags.LoadOrStore(name, regexp.MustCompile(`(?i)</`+regexp.QuoteMeta(name)+`\s*>`))
+		}
+		if c := re.(*regexp.Regexp).FindStringIndex(h[openEnd:]); c != nil {
+			h = h[:start] + h[openEnd+c[1]:]
+		} else if dropRestIfUnclosed(name) {
+			h = h[:start]
+		} else {
+			h = h[:start] + h[openEnd:]
+		}
+		pos = start
+	}
+	return h
 }
 
 // cutReplyHistory drops everything from the first reply-history line: an

@@ -236,7 +236,13 @@ func (s *Server) handleEmailWebhook(w http.ResponseWriter, r *http.Request) {
 
 	// Claim the message once per user (unique key, not check-then-act), so a
 	// SendGrid redelivery adds nothing. Fail closed: no claim, no processing.
-	messageKey := inboundMessageKey(r.FormValue("headers"), from, r.FormValue("subject"), rawText, time.Now())
+	// Without a Message-ID the key hashes the raw text; an HTML-only email
+	// hashes its HTML body instead, so two of them do not collide.
+	keyText := rawText
+	if keyText == "" {
+		keyText = strings.TrimSpace(r.FormValue("html"))
+	}
+	messageKey := inboundMessageKey(r.FormValue("headers"), from, r.FormValue("subject"), keyText, time.Now())
 	res, err := s.db.Exec("INSERT INTO inbound_emails (user_id, message_key) VALUES (?, ?) ON CONFLICT DO NOTHING", userID, messageKey)
 	if err != nil {
 		log.Printf("[email] error claiming message for user %s: %v", userID, err)

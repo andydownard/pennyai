@@ -288,3 +288,31 @@ func TestInboundReplyWithheldReason(t *testing.T) {
 		})
 	}
 }
+
+// Review hardening (Y5): htmlToText drops each non-content element by its
+// own tag name, drops an unclosed script or style to the end, strips
+// comments (Outlook conditional comments too) and inline display:none
+// elements such as preheaders.
+func TestHTMLToText_Hardening(t *testing.T) {
+	cases := []struct{ name, html, want string }{
+		{"mismatched close tag does not leak", "<p>milk</p><script>a</style>b</script><p>eggs</p>", "milk\neggs"},
+		{"style holding a script close", "<style>x</script>y</style><p>milk</p>", "milk"},
+		{"unclosed script drops to the end", "<p>milk</p><script>var junk = 1; <p>junk</p>", "milk"},
+		{"unclosed style drops to the end", "<p>milk</p><style>p { color: red } junk", "milk"},
+		{"noscript, template, title, textarea dropped", "<title>junk</title><noscript>junk</noscript><template>junk</template><textarea>junk</textarea><p>milk</p>", "milk"},
+		{"head dropped", "<html><head><meta charset=utf-8><title>junk</title></head><body><p>milk</p></body></html>", "milk"},
+		{"comment stripped", "<p>milk</p><!-- junk <p>junk</p> --><p>eggs</p>", "milk\neggs"},
+		{"Outlook conditional comment stripped", "<!--[if mso]><p>junk</p><![endif]--><p>milk</p>", "milk"},
+		{"display:none preheader dropped", `<div style="display:none;max-height:0">junk preheader</div><p>milk</p>`, "milk"},
+		{"display: none with spaces and single quotes", `<span style='font-size:0; display : none'>junk</span><p>milk</p>`, "milk"},
+		{"display:block kept", `<div style="display:block">milk</div>`, "milk"},
+		{"case-insensitive tags", "<SCRIPT>junk</SCRIPT><P>milk</P>", "milk"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got := cleanInboundText("", c.html, "list"); got != c.want {
+				t.Errorf("got %q, want %q", got, c.want)
+			}
+		})
+	}
+}

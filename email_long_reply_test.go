@@ -671,3 +671,43 @@ func TestSendTransactionalEmail_PayloadShapeUnchanged(t *testing.T) {
 		t.Errorf("payload changed:\n got %s\nwant %s", (*calls)[0].body, want)
 	}
 }
+
+// Review hardening (Y5): two different HTML-only emails with no Message-ID,
+// same subject, same day, are two messages (keyed on the HTML body).
+func TestEmailWebhook_HTMLOnlyNoMessageID_DistinctBodiesBothProcessed(t *testing.T) {
+	server := newTestServer(t)
+	userID := gateUser(t, server)
+	var parses int32
+	server.parseItems = countingMilkParser(&parses)
+	for _, body := range []string{"<p>milk</p><p>eggs</p>", "<p>milk</p><p>bread</p>"} {
+		f := authedEmailFor("bob@example.com", "", "")
+		f["html"] = body
+		mustPost200(t, server, f)
+	}
+	if atomic.LoadInt32(&parses) != 2 || milkQuantity(t, server, userID) != 2 {
+		t.Errorf("parses=%d milk=%d, want 2 and 2", atomic.LoadInt32(&parses), milkQuantity(t, server, userID))
+	}
+	// The same HTML-only email redelivered is still one message.
+	f := authedEmailFor("bob@example.com", "", "")
+	f["html"] = "<p>milk</p><p>eggs</p>"
+	mustPost200(t, server, f)
+	if atomic.LoadInt32(&parses) != 2 {
+		t.Errorf("redelivery parsed again: parses=%d, want 2", atomic.LoadInt32(&parses))
+	}
+}
+
+// With text present the key is unchanged: the raw text, not the HTML.
+func TestEmailWebhook_TextPresent_KeyIgnoresHTML(t *testing.T) {
+	server := newTestServer(t)
+	userID := gateUser(t, server)
+	server.parseItems = parserReturnsMilk
+	f := authedEmailFor("bob@example.com", longEmailText("t"), "")
+	f["html"] = "<p>different html</p>"
+	mustPost200(t, server, f)
+	want := inboundMessageKey("", "bob@example.com", "groceries", longEmailText("t"), time.Now())
+	var n int
+	server.db.QueryRow("SELECT COUNT(*) FROM inbound_emails WHERE user_id = ? AND message_key = ?", userID, want).Scan(&n)
+	if n != 1 {
+		t.Errorf("claim not under the raw-text key")
+	}
+}
