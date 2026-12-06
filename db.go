@@ -401,7 +401,8 @@ func scanListItem(scanner interface{ Scan(dest ...interface{}) error }) (ListIte
 	var addedByName sql.NullString
 	var claimedByID sql.NullString
 	var claimedByName sql.NullString
-	err := scanner.Scan(&item.ID, &item.Name, &item.Brand, &item.Department, &item.Quantity, &item.Size, &item.Notes, &item.Source, &checked, &urgent, &item.CreatedAt, &addedByName, &claimedByID, &claimedByName, &item.SwapSavingsCents, &item.Emoji)
+	var checkedByID, checkedByName sql.NullString
+	err := scanner.Scan(&item.ID, &item.Name, &item.Brand, &item.Department, &item.Quantity, &item.Size, &item.Notes, &item.Source, &checked, &urgent, &item.CreatedAt, &addedByName, &claimedByID, &claimedByName, &item.SwapSavingsCents, &item.Emoji, &checkedByID, &checkedByName)
 	if err != nil {
 		return ListItem{}, err
 	}
@@ -412,6 +413,11 @@ func scanListItem(scanner interface{ Scan(dest ...interface{}) error }) (ListIte
 		id := claimedByID.String
 		item.ClaimedByID = &id
 		item.ClaimedByName = claimedByName.String
+	}
+	if checkedByID.Valid {
+		id, name := checkedByID.String, checkedByName.String
+		item.CheckedByID = &id
+		item.CheckedByName = &name
 	}
 	return item, nil
 }
@@ -513,7 +519,7 @@ func upsertListItemMode(db *PGDB, userID string, name, brand, department, size s
 			}
 			newEmoji := emoji
 			_, err := tx.Exec(
-				"UPDATE list_items SET checked = 0, quantity = ?, brand = ?, size = ?, notes = ?, emoji = CASE WHEN ? != '' THEN ? ELSE emoji END WHERE id = ?",
+				"UPDATE list_items SET checked = 0, checked_by = NULL, checked_at = NULL, quantity = ?, brand = ?, size = ?, notes = ?, emoji = CASE WHEN ? != '' THEN ? ELSE emoji END WHERE id = ?",
 				quantity, newBrand, newSize, notes, newEmoji, newEmoji, existingID,
 			)
 			if err != nil {

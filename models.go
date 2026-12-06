@@ -90,6 +90,11 @@ type ListItem struct {
 	ClaimedByName    string `json:"claimed_by_name"`
 	SwapSavingsCents int    `json:"swap_savings_cents"`
 	Emoji            string `json:"emoji"`
+	// CheckedByID/CheckedByName name the household member who checked the
+	// item off; null when unchecked, checked before the column existed, or
+	// when the checker is no longer in the owner's household.
+	CheckedByID   *string `json:"checked_by_id"`
+	CheckedByName *string `json:"checked_by_name"`
 }
 
 // SkippedItem represents a parsed item that was not added. Reason indicates why:
