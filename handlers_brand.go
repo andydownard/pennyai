@@ -65,8 +65,12 @@ func validateDealMoney(db dbExecer, categoryID, discountCents, budgetCents int) 
 }
 
 // msgBudgetRebateFee refuses a fully_free budget that cannot pay one rebate
-// and Groflo's fee.
-const msgBudgetRebateFee = "Budget must cover at least one rebate plus the platform fee."
+// and Groflo's fee, naming the amounts. The sum is taken in float64 so a huge
+// fee cannot overflow it.
+func msgBudgetRebateFee(maxRebateCents, platformFeeCents int) string {
+	return fmt.Sprintf("Budget must be at least $%.2f: one $%.2f rebate plus the $%.2f platform fee.",
+		(float64(maxRebateCents)+float64(platformFeeCents))/100, float64(maxRebateCents)/100, float64(platformFeeCents)/100)
+}
 
 // fullyFreeBudgetCovers reports whether a fully_free deal's budget pays at
 // least one maximum rebate plus the platform fee. Written as a subtraction so
@@ -292,7 +296,7 @@ func (s *Server) createBrandDeal(w http.ResponseWriter, r *http.Request, bs Bran
 		return
 	}
 	if req.DealType == "fully_free" && !fullyFreeBudgetCovers(req.TotalBudgetCents, req.MaxRebateCents, req.PlatformFeeCents) {
-		writeBadRequest(w, msgBudgetRebateFee)
+		writeBadRequest(w, msgBudgetRebateFee(req.MaxRebateCents, req.PlatformFeeCents))
 		return
 	}
 
@@ -411,7 +415,7 @@ func (s *Server) updateBrandDeal(w http.ResponseWriter, r *http.Request, bs Bran
 		// budget is checked against the stored ones.
 		if req.TotalBudgetCents != nil && dealType == "fully_free" &&
 			!fullyFreeBudgetCovers(newBudget, maxRebateCents, platformFeeCents) {
-			writeBadRequest(w, msgBudgetRebateFee)
+			writeBadRequest(w, msgBudgetRebateFee(maxRebateCents, platformFeeCents))
 			return
 		}
 	}
@@ -495,10 +499,20 @@ func (s *Server) updateBrandDeal(w http.ResponseWriter, r *http.Request, bs Bran
 		args...,
 	).Scan(&newStatus, &newReviewStatus)
 	if err == sql.ErrNoRows {
-		var now string
-		if s.db.QueryRow("SELECT status FROM brand_deals WHERE id = ? AND brand_user_id = ?", dealID, bs.BrandUserID).Scan(&now) != nil ||
+		var now, nowType string
+		var nowRebate, nowFee int
+		if s.db.QueryRow(
+			`SELECT status, COALESCE(deal_type,''), COALESCE(max_rebate_cents,0), COALESCE(platform_fee_cents,0)
+			 FROM brand_deals WHERE id = ? AND brand_user_id = ?`, dealID, bs.BrandUserID,
+		).Scan(&now, &nowType, &nowRebate, &nowFee) != nil ||
 			now == "deleted" || now == "rejected" {
 			writeConflict(w, "Deal can no longer be edited.")
+			return
+		}
+		// The fully_free clause refused the row: name the stored amounts.
+		if req.TotalBudgetCents != nil && nowType == "fully_free" &&
+			!fullyFreeBudgetCovers(*req.TotalBudgetCents, nowRebate, nowFee) {
+			writeBadRequest(w, msgBudgetRebateFee(nowRebate, nowFee))
 			return
 		}
 		writeBadRequest(w, "Budget must be at least the discount.")

@@ -1,7 +1,10 @@
 package main
 
 import (
+	"encoding/json"
+	"fmt"
 	"net/http"
+	"strings"
 	"testing"
 )
 
@@ -9,7 +12,16 @@ import (
 // a discount, even when the brand also sends a non-zero discount, and its
 // budget must cover one rebate plus the platform fee, on create and on edit.
 
-const w5MsgBudgetRebateFee = "Budget must cover at least one rebate plus the platform fee."
+// Exact refusals, written out so a formatting change shows up here.
+const (
+	w5Msg599Fee100   = "Budget must be at least $6.99: one $5.99 rebate plus the $1.00 platform fee."
+	w5Msg500Fee300   = "Budget must be at least $8.00: one $5.00 rebate plus the $3.00 platform fee."
+	w5Msg2000Fee100  = "Budget must be at least $21.00: one $20.00 rebate plus the $1.00 platform fee."
+	w5Msg1000Fee100  = "Budget must be at least $11.00: one $10.00 rebate plus the $1.00 platform fee."
+	w5Msg1000Fee250  = "Budget must be at least $12.50: one $10.00 rebate plus the $2.50 platform fee."
+	w5Msg20000Fee100 = "Budget must be at least $201.00: one $200.00 rebate plus the $1.00 platform fee."
+	w5MsgPrefix      = "Budget must be at least $"
+)
 
 func w5FullyFreeBody(maxRebate, discount, budget, fee int) map[string]interface{} {
 	body := map[string]interface{}{
@@ -82,30 +94,36 @@ func TestBR5_CreateBudgetMustCoverRebatePlusFee(t *testing.T) {
 	server := newTestServer(t)
 	cookie := brn9Brand(t, server, "BudgetCoverCo")
 
-	// Default fee 100: rebate 599 needs a budget of 699.
-	code, body := w5Create(server, cookie, w5FullyFreeBody(599, 0, 698, 0))
-	if code != http.StatusBadRequest || body["error"] != w5MsgBudgetRebateFee {
-		t.Fatalf("budget 698 < 599+100: got %d %v, want 400 %q", code, body, w5MsgBudgetRebateFee)
+	// One cent short, default fee 100: exact 400 body.
+	rr := doRequest(server.handleBrandDeals, "POST", "/brand/deals", w5FullyFreeBody(599, 0, 698, 0), []*http.Cookie{cookie})
+	if rr.Code != http.StatusBadRequest {
+		t.Fatalf("budget 698 < 599+100: got %d %s, want 400", rr.Code, rr.Body.String())
 	}
-	// Budget equal to the rebate alone (passes the old discount check) is refused.
-	code, body = w5Create(server, cookie, w5FullyFreeBody(599, 0, 599, 0))
-	if code != http.StatusBadRequest || body["error"] != w5MsgBudgetRebateFee {
-		t.Fatalf("budget 599 = rebate only: got %d %v, want 400 %q", code, body, w5MsgBudgetRebateFee)
+	if got, want := strings.TrimSpace(rr.Body.String()), `{"error":"`+w5Msg599Fee100+`"}`; got != want {
+		t.Fatalf("budget 698 body:\n got %s\nwant %s", got, want)
 	}
-	// A brand-raised fee counts: rebate 500 + fee 300 needs 800.
-	code, body = w5Create(server, cookie, w5FullyFreeBody(500, 0, 799, 300))
-	if code != http.StatusBadRequest || body["error"] != w5MsgBudgetRebateFee {
-		t.Fatalf("budget 799 < 500+300: got %d %v, want 400 %q", code, body, w5MsgBudgetRebateFee)
+
+	cases := []struct {
+		name                          string
+		rebate, discount, budget, fee int
+		want                          string
+	}{
+		{"budget = rebate only", 599, 0, 599, 0, w5Msg599Fee100},
+		{"raised fee counts", 500, 0, 799, 300, w5Msg500Fee300},
+		{"rebate, not display discount", 2000, 500, 2099, 0, w5Msg2000Fee100},
+		{"fee under $1 uses the effective $1", 1000, 0, 1099, 50, w5Msg1000Fee100},
+		{"one cent short with fee 250", 1000, 0, 1249, 250, w5Msg1000Fee250},
+	}
+	for _, c := range cases {
+		code, body := w5Create(server, cookie, w5FullyFreeBody(c.rebate, c.discount, c.budget, c.fee))
+		if code != http.StatusBadRequest || body["error"] != c.want {
+			t.Errorf("%s: got %d %v, want 400 %q", c.name, code, body, c.want)
+		}
 	}
 	// A fee near the int limit must not overflow the check into a pass.
-	code, body = w5Create(server, cookie, w5FullyFreeBody(500, 0, 10000, 9223372036854775000))
-	if code != http.StatusBadRequest || body["error"] != w5MsgBudgetRebateFee {
-		t.Fatalf("huge fee: got %d %v, want 400 %q", code, body, w5MsgBudgetRebateFee)
-	}
-	// The rebate, not a smaller display discount, is what the budget must cover.
-	code, body = w5Create(server, cookie, w5FullyFreeBody(2000, 500, 2099, 0))
-	if code != http.StatusBadRequest || body["error"] != w5MsgBudgetRebateFee {
-		t.Fatalf("budget 2099 < 2000+100 with discount 500: got %d %v, want 400 %q", code, body, w5MsgBudgetRebateFee)
+	code, body := w5Create(server, cookie, w5FullyFreeBody(500, 0, 10000, 9223372036854775000))
+	if msg, _ := body["error"].(string); code != http.StatusBadRequest || !strings.HasPrefix(msg, w5MsgPrefix) {
+		t.Fatalf("huge fee: got %d %v, want 400 %q...", code, body, w5MsgPrefix)
 	}
 	if n := w5DealCount(t, server); n != 0 {
 		t.Fatalf("refused creates wrote %d deals", n)
@@ -120,6 +138,13 @@ func TestBR5_CreateBudgetMustCoverRebatePlusFee(t *testing.T) {
 	}
 	if code, body = w5Create(server, cookie, w5FullyFreeBody(10000, 0, 10100, 0)); code != http.StatusCreated {
 		t.Fatalf("budget 10100 = 10000+100: got %d %v, want 201", code, body)
+	}
+	if code, body = w5Create(server, cookie, w5FullyFreeBody(1000, 0, 1250, 250)); code != http.StatusCreated {
+		t.Fatalf("budget 1250 = 1000+250: got %d %v, want 201", code, body)
+	}
+	// A fee under $1 is raised to $1, and the boundary follows the raised fee.
+	if code, body = w5Create(server, cookie, w5FullyFreeBody(1000, 0, 1100, 50)); code != http.StatusCreated {
+		t.Fatalf("budget 1100 = 1000+effective 100: got %d %v, want 201", code, body)
 	}
 }
 
@@ -154,12 +179,18 @@ func TestBR5_UpdateBudgetMustCoverRebatePlusFee(t *testing.T) {
 	cookie := brn9Brand(t, server, "UpdBudgetCo")
 	dealID := w5CreateFullyFree(t, server, cookie, 599, 10000)
 
-	// Lowering the budget under rebate + fee is refused, row unchanged.
-	for _, b := range []int{698, 599} {
-		code, body := brn9Put(server, cookie, dealID, map[string]interface{}{"daily_budget_cents": b})
-		if code != http.StatusBadRequest || body["error"] != w5MsgBudgetRebateFee {
-			t.Errorf("PUT budget %d: got %d %v, want 400 %q", b, code, body, w5MsgBudgetRebateFee)
-		}
+	// One cent short: exact 400 body.
+	rr := doRequest(server.handleBrandDeals, "PUT", fmt.Sprintf("/brand/deals/%d", dealID),
+		map[string]interface{}{"daily_budget_cents": 698}, []*http.Cookie{cookie})
+	if rr.Code != http.StatusBadRequest {
+		t.Fatalf("PUT budget 698: got %d %s, want 400", rr.Code, rr.Body.String())
+	}
+	if got, want := strings.TrimSpace(rr.Body.String()), `{"error":"`+w5Msg599Fee100+`"}`; got != want {
+		t.Fatalf("PUT budget 698 body:\n got %s\nwant %s", got, want)
+	}
+	// Lowering further is refused too, row unchanged.
+	if code, body := brn9Put(server, cookie, dealID, map[string]interface{}{"daily_budget_cents": 599}); code != http.StatusBadRequest || body["error"] != w5Msg599Fee100 {
+		t.Errorf("PUT budget 599: got %d %v, want 400 %q", code, body, w5Msg599Fee100)
 	}
 	if r := brn9Load(t, server, dealID); r.budget != 10000 {
 		t.Fatalf("budget after refused PUTs: %d, want 10000", r.budget)
@@ -228,5 +259,80 @@ func TestBR5_UpdateCrossBrand(t *testing.T) {
 	otherDeal := w5CreateFullyFree(t, server, other, 300, 10000)
 	if code, body := brn9Put(server, other, otherDeal, map[string]interface{}{"daily_budget_cents": 400}); code != http.StatusOK {
 		t.Errorf("other brand PUT own deal budget 400: got %d %v, want 200", code, body)
+	}
+}
+
+func TestBR5_UpdateMessageUsesStoredFee(t *testing.T) {
+	server := newTestServer(t)
+	cookie := brn9Brand(t, server, "StoredFeeCo")
+	code, body := w5Create(server, cookie, w5FullyFreeBody(1000, 0, 10000, 250))
+	if code != http.StatusCreated {
+		t.Fatalf("create rebate 1000 fee 250: got %d %v", code, body)
+	}
+	dealID := int(body["id"].(float64))
+
+	// Budget-only edit one cent short: the stored $2.50 fee, not the default.
+	if code, body := brn9Put(server, cookie, dealID, map[string]interface{}{"daily_budget_cents": 1249}); code != http.StatusBadRequest || body["error"] != w5Msg1000Fee250 {
+		t.Errorf("PUT budget 1249: got %d %v, want 400 %q", code, body, w5Msg1000Fee250)
+	}
+	// Request rebate and fee values never reach the message or the check.
+	if code, body := brn9Put(server, cookie, dealID, map[string]interface{}{"daily_budget_cents": 1249, "max_rebate_cents": 1, "platform_fee_cents": 0}); code != http.StatusBadRequest || body["error"] != w5Msg1000Fee250 {
+		t.Errorf("PUT budget 1249 with smuggled rebate/fee: got %d %v, want 400 %q", code, body, w5Msg1000Fee250)
+	}
+	if r := brn9Load(t, server, dealID); r.budget != 10000 {
+		t.Fatalf("budget after refused PUTs: %d, want 10000", r.budget)
+	}
+	// Boundary on edit: exactly stored rebate + stored fee.
+	if code, body := brn9Put(server, cookie, dealID, map[string]interface{}{"daily_budget_cents": 1250}); code != http.StatusOK {
+		t.Fatalf("PUT budget 1250 = 1000+250: got %d %v, want 200", code, body)
+	}
+	if r := brn9Load(t, server, dealID); r.budget != 1250 {
+		t.Errorf("budget after PUT 1250: %d", r.budget)
+	}
+}
+
+func TestBR5_LegacyViolatingRow(t *testing.T) {
+	server := newTestServer(t)
+	cookie := brn9Brand(t, server, "LegacyFreeCo")
+	dealID := w5CreateFullyFree(t, server, cookie, 599, 10000)
+	// A row stored before the rule: rebate $200.00, budget $50.00.
+	if _, err := server.db.Exec("UPDATE brand_deals SET max_rebate_cents = 20000, total_budget_cents = 5000 WHERE id = ?", dealID); err != nil {
+		t.Fatalf("make legacy row: %v", err)
+	}
+
+	// It still lists.
+	rr := doRequest(server.handleBrandDeals, "GET", "/brand/deals", nil, []*http.Cookie{cookie})
+	if rr.Code != http.StatusOK {
+		t.Fatalf("GET /brand/deals: got %d %s", rr.Code, rr.Body.String())
+	}
+	var deals []map[string]interface{}
+	if err := json.Unmarshal(rr.Body.Bytes(), &deals); err != nil {
+		t.Fatalf("decode list: %v", err)
+	}
+	listed := false
+	for _, d := range deals {
+		if id, _ := d["id"].(float64); int(id) == dealID {
+			listed = true
+		}
+	}
+	if !listed {
+		t.Fatalf("legacy deal %d not listed: %s", dealID, rr.Body.String())
+	}
+
+	// It still takes non-budget edits.
+	if code, body := brn9Put(server, cookie, dealID, map[string]interface{}{"allergen_notes": "Contains milk"}); code != http.StatusOK {
+		t.Fatalf("PUT allergen_notes on legacy row: got %d %v, want 200", code, body)
+	}
+
+	// A budget raise that still falls short is refused with the stored amounts.
+	if code, body := brn9Put(server, cookie, dealID, map[string]interface{}{"daily_budget_cents": 10000}); code != http.StatusBadRequest || body["error"] != w5Msg20000Fee100 {
+		t.Errorf("PUT budget 10000 on legacy row: got %d %v, want 400 %q", code, body, w5Msg20000Fee100)
+	}
+	if r := brn9Load(t, server, dealID); r.budget != 5000 {
+		t.Errorf("budget after refused raise: %d, want 5000", r.budget)
+	}
+	// A raise that covers it is accepted.
+	if code, body := brn9Put(server, cookie, dealID, map[string]interface{}{"daily_budget_cents": 20100}); code != http.StatusOK {
+		t.Errorf("PUT budget 20100 on legacy row: got %d %v, want 200", code, body)
 	}
 }
