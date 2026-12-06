@@ -398,7 +398,7 @@ func (s *Server) handleSwapClaims(w http.ResponseWriter, r *http.Request) {
 			   bd.offer_brand, bd.offer_product, bd.discount_cents
 		FROM swap_claims sc
 		JOIN brand_deals bd ON sc.deal_id = bd.id
-		WHERE sc.user_id = ?
+		WHERE sc.user_id = ? AND sc.status <> 'duplicate'
 		ORDER BY sc.created_at DESC LIMIT 50`, session.UserID)
 	if err != nil {
 		dbError(w, err, "Failed to load claims")

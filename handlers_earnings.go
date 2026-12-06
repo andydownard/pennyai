@@ -52,7 +52,7 @@ func (s *Server) handleEarnings(w http.ResponseWriter, r *http.Request) {
 		JOIN brand_deals bd ON bd.id = sr.deal_id
 		LEFT JOIN swap_events se ON se.id = sr.swap_event_id
 		LEFT JOIN list_items li ON li.id = se.item_id AND li.` + householdClause + `
-		WHERE sr.user_id = ?
+		WHERE sr.user_id = ? AND sr.status <> 'duplicate'
 	`
 	// The join placeholders come first in the SQL, so their args come first.
 	args := append(householdArgs, session.UserID)
