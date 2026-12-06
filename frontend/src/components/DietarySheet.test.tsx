@@ -82,6 +82,17 @@ describe('DietarySheet', () => {
     expect(patchBody()).toEqual({ allergens: ['peanut', 'mustard'], diets: ['vegan', 'halal', 'keto'] })
   })
 
+  it('matches stored values in any case, so un-toggling a "Vegan" chip removes it', async () => {
+    renderSheet({ allergens: ['Peanut'], diets: ['Vegan'], avoid_brands: [] })
+    await waitFor(() => expect(chip('Vegan').getAttribute('aria-pressed')).toBe('true'))
+    expect(chip('Peanuts').getAttribute('aria-pressed')).toBe('true')
+    expect((screen.getByLabelText('Anything else to avoid?') as HTMLInputElement).value).toBe('')
+    fireEvent.click(chip('Vegan'))
+    fireEvent.click(save())
+    await waitFor(() => expect(fetchAction).toHaveBeenCalled())
+    expect(patchBody()).toEqual({ allergens: ['peanut'], diets: [] })
+  })
+
   it('a failed save calls onFailed and keeps the choices', async () => {
     vi.mocked(fetchAction).mockResolvedValue({ ok: false, status: 500 })
     const props = renderSheet()
@@ -94,7 +105,7 @@ describe('DietarySheet', () => {
     expect((save() as HTMLButtonElement).disabled).toBe(false)
   })
 
-  it('a failed load calls onFailed and never lets Save overwrite the profile', async () => {
+  it('a failed load (GET answered 500, so fetchAPI gives null) calls onFailed and keeps Save disabled', async () => {
     const props = renderSheet(null)
     await waitFor(() => expect(props.onFailed).toHaveBeenCalledTimes(1))
     fireEvent.click(chip('Soy'))

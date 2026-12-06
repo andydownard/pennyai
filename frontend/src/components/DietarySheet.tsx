@@ -47,8 +47,9 @@ export function DietarySheet({ open, onClose, onSaved, onFailed }: DietarySheetP
     fetchAPI<Prefs>('/api/preferences').then(prefs => {
       if (!live) return
       if (!prefs) { onFailed(); return }
-      const a = prefs.allergens || []
-      const d = prefs.diets || []
+      // Rows saved before the server lowercased entries may hold "Vegan".
+      const a = (prefs.allergens || []).map(v => v.toLowerCase())
+      const d = (prefs.diets || []).map(v => v.toLowerCase())
       const chipA = new Set(a.filter(v => allergenValues.has(v)))
       const chipD = new Set(d.filter(v => dietValues.has(v)))
       const text = a.filter(v => !allergenValues.has(v)).join(', ')

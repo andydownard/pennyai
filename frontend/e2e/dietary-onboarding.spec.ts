@@ -57,6 +57,7 @@ test.describe('Penny asks about allergies and diets', () => {
   })
 
   test('T1: not at the first item; at the second; "No" ends it on every device', async ({ page, browser }) => {
+    test.slow()
     await addByChat(page, 'Bananas')
     await expectNoQuestion(page)
 

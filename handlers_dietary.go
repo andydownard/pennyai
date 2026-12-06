@@ -1,7 +1,9 @@
 package main
 
 import (
+	"database/sql"
 	"encoding/json"
+	"log"
 	"net/http"
 	"strings"
 	"time"
@@ -13,6 +15,19 @@ const (
 	dietaryMaxEntryRunes  = 40
 	dietaryPatchesPerHour = 30
 )
+
+// clearHouseholdContextCache deletes the cached learned context of userID and
+// of every member of userID's current household. Penny's learned block carries
+// the household's allergens, so a change to a profile or to a membership makes
+// all of them stale. Call it with the transaction that makes the change.
+func clearHouseholdContextCache(ex dbExecer, userID string) error {
+	_, err := ex.Exec(`DELETE FROM penny_context_cache WHERE user_id = ?
+		OR user_id IN (SELECT hm.user_id FROM household_members hm
+			JOIN users u ON u.household_id = hm.household_id
+			WHERE u.id = ? AND COALESCE(u.household_id, 0) <> 0)`,
+		userID, userID)
+	return err
+}
 
 // cleanDietaryEntries trims, lowercases, drops blanks and removes duplicates,
 // keeping the order of first use. ok is false when the cleaned list has more
@@ -53,7 +68,11 @@ func (s *Server) handleDietaryPreferences(w http.ResponseWriter, r *http.Request
 		err := s.db.QueryRow(`SELECT allergens, diets, avoid_brands
 			FROM user_dietary_profiles WHERE user_id = ?`, session.UserID).
 			Scan(&allergens, &diets, &avoidBrands)
-		if err != nil {
+		if err != nil && err != sql.ErrNoRows {
+			dbError(w, err, "Failed to load dietary profile")
+			return
+		}
+		if err == sql.ErrNoRows {
 			// No profile yet — return empty arrays
 			writeJSON(w, http.StatusOK, map[string]interface{}{
 				"allergens":    []string{},
@@ -113,7 +132,12 @@ func (s *Server) handleDietaryPreferences(w http.ResponseWriter, r *http.Request
 		err := s.db.QueryRow(`SELECT allergens, diets, avoid_brands
 			FROM user_dietary_profiles WHERE user_id = ?`, session.UserID).
 			Scan(&existAllergens, &existDiets, &existAvoidBrands)
-		if err != nil {
+		if err != nil && err != sql.ErrNoRows {
+			// Never merge over a profile that could not be read.
+			dbError(w, err, "Failed to update dietary profile")
+			return
+		}
+		if err == sql.ErrNoRows {
 			existAllergens = "[]"
 			existDiets = "[]"
 			existAvoidBrands = "[]"
@@ -148,11 +172,9 @@ func (s *Server) handleDietaryPreferences(w http.ResponseWriter, r *http.Request
 
 		// Penny's learned block carries the household's allergens, so a
 		// change here makes every member's cached context stale.
-		s.db.Exec(`DELETE FROM penny_context_cache WHERE user_id = ?
-			OR user_id IN (SELECT hm.user_id FROM household_members hm
-				JOIN users u ON u.household_id = hm.household_id
-				WHERE u.id = ? AND COALESCE(u.household_id, 0) <> 0)`,
-			session.UserID, session.UserID)
+		if err := clearHouseholdContextCache(s.db, session.UserID); err != nil {
+			log.Printf("[preferences] could not clear context cache for user %s: %v", session.UserID, err)
+		}
 
 		s.recordSignal(session.UserID, "dietary_profile_updated", "preferences", "", map[string]interface{}{
 			"allergens":    existAllergens,
@@ -184,6 +206,10 @@ func (s *Server) handlePreferenceReset(w http.ResponseWriter, r *http.Request) {
 	s.db.Exec("DELETE FROM penny_learnings WHERE scope = 'user' AND scope_id = ?", session.UserID)
 	s.db.Exec("DELETE FROM user_signals WHERE user_id = ?", session.UserID)
 	s.db.Exec("DELETE FROM penny_context_cache WHERE user_id = ?", session.UserID)
+	// Housemates' contexts carried this user's allergens.
+	if err := clearHouseholdContextCache(s.db, session.UserID); err != nil {
+		log.Printf("[preferences] could not clear context cache for user %s: %v", session.UserID, err)
+	}
 
 	writeJSON(w, http.StatusOK, map[string]interface{}{"ok": true})
 }

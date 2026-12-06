@@ -373,3 +373,137 @@ func TestOnboardingAllergenChipsAreSynonymKeys(t *testing.T) {
 		}
 	}
 }
+
+// y13Warm caches the user's learned context, as the nightly job does.
+func y13Warm(t *testing.T, server *Server, uid string) {
+	t.Helper()
+	enc := encodeContextCache(server.rebuildLearningContext(uid))
+	if _, err := server.db.Exec(`INSERT INTO penny_context_cache (user_id, context_json, computed_at)
+		VALUES (?, ?, datetime('now')) ON CONFLICT(user_id) DO UPDATE SET context_json = ?`, uid, enc, enc); err != nil {
+		t.Fatalf("warm cache for %s: %v", uid, err)
+	}
+}
+
+func y13Allergens(server *Server, uid string) string {
+	for _, line := range strings.Split(server.buildLearningContext(uid), "\n") {
+		if strings.HasPrefix(line, "- Allergens:") {
+			return line
+		}
+	}
+	return ""
+}
+
+// Review blocking 1: a cached context must not keep a former household's
+// allergens after a leave, and a joiner must get the new household's.
+func TestLearnedContext_LeaveClearsHouseholdAllergens(t *testing.T) {
+	server := newTestServer(t)
+	cookieA, userA := loginUser(t, server, "5551730001")
+	cookieB, userB := loginUser(t, server, "5551730002")
+	cookieC, userC := loginUser(t, server, "5551730003")
+	hbJoin(t, server, cookieB, hbInvite(t, server, cookieA), http.StatusOK)
+	hbJoin(t, server, cookieC, hbInvite(t, server, cookieA), http.StatusOK)
+	y13Patch(server, []*http.Cookie{cookieA}, map[string]interface{}{"allergens": []string{"peanut"}})
+	y13Patch(server, []*http.Cookie{cookieB}, map[string]interface{}{"allergens": []string{"sesame"}})
+	for _, u := range []string{userA, userB, userC} {
+		y13Warm(t, server, u)
+	}
+	if line := y13Allergens(server, userB); !strings.Contains(line, "peanut") {
+		t.Fatalf("precondition: B's context lacks A's peanut: %q", line)
+	}
+
+	hbLeave(t, server, cookieB)
+
+	if line := y13Allergens(server, userB); strings.Contains(line, "peanut") {
+		t.Errorf("leaver B still carries the former household's peanut: %q", line)
+	}
+	if line := y13Allergens(server, userB); !strings.Contains(line, "sesame") {
+		t.Errorf("leaver B lost its own sesame: %q", line)
+	}
+	for _, u := range []string{userA, userC} {
+		if line := y13Allergens(server, u); strings.Contains(line, "sesame") {
+			t.Errorf("former housemate %s still carries the leaver's sesame: %q", u, line)
+		}
+	}
+}
+
+func TestLearnedContext_JoinClearsBothHouseholds(t *testing.T) {
+	server := newTestServer(t)
+	cookieA, userA := loginUser(t, server, "5551730011")
+	cookieB, userB := loginUser(t, server, "5551730012")
+	cookieC, userC := loginUser(t, server, "5551730013")
+	cookieD, userD := loginUser(t, server, "5551730014")
+	// A's household: A and B. C's household: C and D.
+	hbJoin(t, server, cookieB, hbInvite(t, server, cookieA), http.StatusOK)
+	hbJoin(t, server, cookieD, hbInvite(t, server, cookieC), http.StatusOK)
+	y13Patch(server, []*http.Cookie{cookieA}, map[string]interface{}{"allergens": []string{"peanut"}})
+	y13Patch(server, []*http.Cookie{cookieD}, map[string]interface{}{"allergens": []string{"soy"}})
+	for _, u := range []string{userA, userB, userC, userD} {
+		y13Warm(t, server, u)
+	}
+
+	// D moves to A's household.
+	hbJoin(t, server, cookieD, hbInvite(t, server, cookieA), http.StatusOK)
+
+	if line := y13Allergens(server, userD); !strings.Contains(line, "peanut") {
+		t.Errorf("joiner D lacks the new household's peanut: %q", line)
+	}
+	for _, u := range []string{userA, userB} {
+		if line := y13Allergens(server, u); !strings.Contains(line, "soy") {
+			t.Errorf("new housemate %s lacks the joiner's soy: %q", u, line)
+		}
+	}
+	if line := y13Allergens(server, userC); strings.Contains(line, "soy") {
+		t.Errorf("D's former housemate C still carries D's soy: %q", line)
+	}
+}
+
+// A reset removes the user's allergens from every housemate's cached context.
+func TestPreferenceReset_ClearsHousemateCache(t *testing.T) {
+	server := newTestServer(t)
+	cookieA, userA := loginUser(t, server, "5551730021")
+	cookieB, userB := loginUser(t, server, "5551730022")
+	hbJoin(t, server, cookieB, hbInvite(t, server, cookieA), http.StatusOK)
+	y13Patch(server, []*http.Cookie{cookieB}, map[string]interface{}{"allergens": []string{"peanut"}})
+	y13Warm(t, server, userA)
+	if rr := doRequest(server.handlePreferenceReset, "DELETE", "/api/preferences/reset", nil, []*http.Cookie{cookieB}); rr.Code != http.StatusOK {
+		t.Fatalf("reset: got %d", rr.Code)
+	}
+	if line := y13Allergens(server, userA); strings.Contains(line, "peanut") {
+		t.Errorf("housemate A still carries B's reset peanut: %q", line)
+	}
+	_ = userB
+}
+
+// y13BreakRead makes the profile read fail (not "no rows") while writes
+// still work: a NULL avoid_brands cannot scan into a string.
+func y13BreakRead(t *testing.T, server *Server, uid string) {
+	t.Helper()
+	if _, err := server.db.Exec("ALTER TABLE user_dietary_profiles ALTER COLUMN avoid_brands DROP NOT NULL"); err != nil {
+		t.Fatalf("alter: %v", err)
+	}
+	if _, err := server.db.Exec("UPDATE user_dietary_profiles SET avoid_brands = NULL WHERE user_id = ?", uid); err != nil {
+		t.Fatalf("null: %v", err)
+	}
+}
+
+// Review blocking 2: a read error is a 500, never an empty profile, and the
+// PATCH writes nothing.
+func TestPreferences_ReadErrorIs500AndWritesNothing(t *testing.T) {
+	server := newTestServer(t)
+	cookie, uid := loginUser(t, server, "5551730031")
+	cookies := []*http.Cookie{cookie}
+	y13Patch(server, cookies, map[string]interface{}{"allergens": []string{"peanut"}, "diets": []string{"vegan"}})
+	y13BreakRead(t, server, uid)
+
+	if rr := doRequest(server.handleDietaryPreferences, "GET", "/api/preferences", nil, cookies); rr.Code != http.StatusInternalServerError {
+		t.Errorf("GET on a read error: got %d, want 500", rr.Code)
+	}
+	if code, _ := y13Patch(server, cookies, map[string]interface{}{"allergens": []string{"soy"}}); code != http.StatusInternalServerError {
+		t.Errorf("PATCH on a read error: got %d, want 500", code)
+	}
+	var allergens, diets string
+	server.db.QueryRow("SELECT allergens::text, diets::text FROM user_dietary_profiles WHERE user_id = ?", uid).Scan(&allergens, &diets)
+	if allergens != `["peanut"]` || diets != `["vegan"]` {
+		t.Errorf("profile changed on a read error: allergens %s diets %s", allergens, diets)
+	}
+}
