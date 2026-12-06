@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -180,6 +181,10 @@ func TestMain(m *testing.M) {
 	// covered in pts_redeem_test.go.
 	os.Setenv("REFERRAL_REDEEM_ENABLED", "1")
 	code := m.Run()
+	if v := testEgressGuard.violations(); len(v) > 0 {
+		fmt.Fprintf(os.Stderr, "FAIL: tests tried to reach external hosts (blocked by egress_guard_test.go):\n  %s\n", strings.Join(v, "\n  "))
+		code = 1
+	}
 	if pgTemplateName != "" {
 		if admin, err := sql.Open("pgx", postgresTestURL()); err == nil {
 			admin.Exec("DROP DATABASE IF EXISTS " + pgTemplateName + " WITH (FORCE)")
