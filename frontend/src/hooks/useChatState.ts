@@ -210,7 +210,7 @@ export function useChatState(options: UseChatStateOptions) {
             optRef.current.handleLoadSavedList(sl.id, 'merge')
           },
         }))
-        typePennyHome(pennyMsg, btns)
+        typePennyHome(pennyMsg, asQuestion(btns))
         return
       }
     } else if (action === 'delete_saved_list') {
@@ -246,7 +246,7 @@ export function useChatState(options: UseChatStateOptions) {
       }
       return
     } else if (action === 'done_shopping') {
-      typePennyHome(pennyMsg || 'Nice trip! Snap your receipt and I\'ll check off what you got.', [
+      typePennyHome(pennyMsg || 'Nice trip! Snap your receipt and I\'ll check off what you got.', asQuestion([
         {
           label: 'Snap receipt',
           // Only the receipt input sends a receipt, so there is no mode to arm here.
@@ -255,7 +255,7 @@ export function useChatState(options: UseChatStateOptions) {
           },
         },
         { label: 'Skip', onClick: () => typePennyHome('All good! Happy shopping!') },
-      ])
+      ]))
       return
     } else if (action === 'receipt_processed') {
       if (checkedItems.length > 0) {
@@ -423,9 +423,9 @@ export function useChatState(options: UseChatStateOptions) {
         localStorage.setItem('ob_name', '1')
         syncOnboardingFlags()
         setTimeout(() => {
-          typePennyHome("By the way, what should I call you?", [
+          typePennyHome("By the way, what should I call you?", asQuestion([
             { label: 'Skip', onClick: () => { nameInputMode.current = false; typePennyHome("No worries! Just keep adding items.") } },
-          ])
+          ]))
           nameInputMode.current = true
         }, 2500)
       }
@@ -435,10 +435,10 @@ export function useChatState(options: UseChatStateOptions) {
         localStorage.setItem('ob_diet', '1')
         syncOnboardingFlags()
         setTimeout(() => {
-          typePennyHome('Does anyone in your household have a food allergy or special diet?', [
+          typePennyHome('Does anyone in your household have a food allergy or special diet?', asQuestion([
             { label: 'Yes', onClick: () => setDietarySheetOpen(true) },
             { label: 'No', onClick: () => typePennyHome('Got it. You can add them later in Penny settings.') },
-          ])
+          ]))
         }, 3000)
       }
       // After 3rd item on list: mention sharing
@@ -447,10 +447,10 @@ export function useChatState(options: UseChatStateOptions) {
         localStorage.setItem('ob_share', '1')
         syncOnboardingFlags()
         setTimeout(() => {
-          typePennyHome("Want your household on this list too?", [
+          typePennyHome("Want your household on this list too?", asQuestion([
             { label: 'Yes, invite them', onClick: () => optRef.current.handleOpenInviteSheet() },
             { label: 'Just me for now', onClick: () => typePennyHome("Got it — solo mission!") },
-          ])
+          ]))
         }, 3000)
       }
       // After 5+ items on list and haven't mentioned swaps yet
@@ -468,10 +468,10 @@ export function useChatState(options: UseChatStateOptions) {
         localStorage.setItem('ob_link_email', '1')
         syncOnboardingFlags()
         setTimeout(() => {
-          typePennyHome("Add your email and you can forward me any recipe or list. I'll add it for you.", [
+          typePennyHome("Add your email and you can forward me any recipe or list. I'll add it for you.", asQuestion([
             { label: 'Add email', onClick: () => optRef.current.setScreen('profile') },
             { label: 'Maybe later', onClick: () => typePennyHome("Just let me know when you're ready!") },
-          ])
+          ]))
         }, 3500)
       }
     }

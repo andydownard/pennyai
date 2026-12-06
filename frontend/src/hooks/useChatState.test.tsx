@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { renderHook, act } from '@testing-library/react'
 import { useChatState } from './useChatState'
+import { pennyAwaitsAnswer } from '../pennyBar'
 import type { ListItem } from '../components/ItemRow'
 
 vi.mock('../api', () => ({ fetchAction: vi.fn(), fetchAPI: vi.fn() }))
@@ -1203,5 +1204,89 @@ describe('brand pick through the chat box', () => {
     await send(result, 'kix')
     expect(opts.handleBrandPick).not.toHaveBeenCalled()
     expect(fetchMock).toHaveBeenCalledTimes(1)
+  })
+})
+
+// Y15: an ambient check-off chime waits while Penny's bar holds a question's answers
+// (pennyBar.asQuestion). Each set below waits for the shopper's answer, so it is marked; a
+// wiped set loses its answer for good (the onboarding flag is already spent, and a wiped
+// name question leaves name mode on, so the next message would be saved as a name).
+describe('Penny\'s questions are marked, so a check-off chime waits', () => {
+  const one = [mkItem(1)]
+  const add = (r: { current: ReturnType<typeof useChatState> }, items = one) =>
+    run(() => r.current.processParseResult({ action: 'add', items, added: items.length, message: 'ok' }))
+  const awaits = (r: { current: ReturnType<typeof useChatState> }) => pennyAwaitsAnswer(r.current.homePennyBtns)
+
+  it('the saved-list picker ("which saved list to load")', () => {
+    const { result } = setup()
+    run(() => result.current.processParseResult({
+      action: 'load_saved_list', added: 0, message: 'Which one?',
+      saved_lists: [{ id: 1, name: 'Weekly', item_count: 3 }, { id: 2, name: 'Party', item_count: 9 }],
+    }))
+    expect(result.current.homePennyBtns.map(b => b.label)).toEqual(['Weekly (3)', 'Party (9)'])
+    expect(awaits(result)).toBe(true)
+  })
+
+  it('the name question (its Skip button)', () => {
+    const { result } = setup({ loginCount: 1, settingsFirstName: '' })
+    add(result)
+    act(() => { vi.advanceTimersByTime(2500) })
+    expect(result.current.homePennyBtns.map(b => b.label)).toEqual(['Skip'])
+    expect(result.current.nameInputMode.current).toBe(true)
+    expect(awaits(result)).toBe(true)
+  })
+
+  it('the allergy question (Yes / No)', () => {
+    const { result } = setup({ items: [mkItem(10)] })
+    add(result)
+    act(() => { vi.advanceTimersByTime(3000) })
+    expect(result.current.homePennyBtns.map(b => b.label)).toEqual(['Yes', 'No'])
+    expect(awaits(result)).toBe(true)
+  })
+
+  it('the household question (Yes, invite them / Just me for now)', () => {
+    localStorage.setItem('ob_diet', '1')
+    const { result } = setup({ items: [mkItem(10), mkItem(11)] })
+    add(result)
+    act(() => { vi.advanceTimersByTime(3000) })
+    expect(result.current.homePennyBtns.map(b => b.label)).toEqual(['Yes, invite them', 'Just me for now'])
+    expect(awaits(result)).toBe(true)
+  })
+
+  it('the email question (Add email / Maybe later)', () => {
+    localStorage.setItem('ob_share', '1')
+    localStorage.setItem('ob_swaps', '1')
+    const { result } = setup({ loginCount: 2, settingsEmail: '' })
+    add(result)
+    act(() => { vi.advanceTimersByTime(3500) })
+    expect(result.current.homePennyBtns.map(b => b.label)).toEqual(['Add email', 'Maybe later'])
+    expect(awaits(result)).toBe(true)
+  })
+
+  it('the receipt question after "done shopping" (Snap receipt / Skip)', () => {
+    const { result } = setup()
+    run(() => result.current.processParseResult({ action: 'done_shopping' }))
+    expect(result.current.homePennyBtns.map(b => b.label)).toEqual(['Snap receipt', 'Skip'])
+    expect(awaits(result)).toBe(true)
+  })
+
+  it('an answer replaces the question with a plain line, so chimes show again', () => {
+    const { result } = setup({ loginCount: 1, settingsFirstName: '' })
+    add(result)
+    act(() => { vi.advanceTimersByTime(2500) })
+    run(() => result.current.homePennyBtns[0].onClick())
+    expect(awaits(result)).toBe(false)
+  })
+
+  it('buttons that are not questions stay unmarked: the share offer and Try again', async () => {
+    const { result } = setup()
+    run(() => result.current.processParseResult({ action: 'share', message: 'Invite your household' }))
+    expect(result.current.homePennyBtns.map(b => b.label)).toEqual(['Invite'])
+    expect(awaits(result)).toBe(false)
+
+    fetchMock.mockResolvedValue(jsonRes(500, { error: 'boom' }))
+    await send(result, 'milk')
+    expect(result.current.homePennyBtns.map(b => b.label)).toEqual(['Try again'])
+    expect(awaits(result)).toBe(false)
   })
 })
