@@ -17,7 +17,7 @@ function mk(id: number, name: string, extra: Partial<ListItem> = {}): ListItem {
 
 function setup(over: Record<string, unknown> = {}) {
   const opts = {
-    currentUserId: 7,
+    currentUserId: 'u7',
     showToast: vi.fn(), showChimeIn: vi.fn(), typePennyHome: vi.fn(),
     setSwapsByItemId: vi.fn(),
     lastAdded: [] as ListItem[], setLastAdded: vi.fn(),
@@ -290,25 +290,32 @@ describe('useListState delete and clear', () => {
     expect(r.opts.showToast).toHaveBeenCalledTimes(2)
   })
 
-  it('handleSwipeDelete removes, rolls back on failure and throw, keeps removal on 401', async () => {
+  it('handleSwipeDelete removes; the deferred DELETE rolls back on failure and throw, keeps removal on 401', async () => {
+    // G28: the DELETE waits for the undo window; commitPendingDelete ends the window at once.
     const r = setup()
+    const swipe = async (id: number) => {
+      act(() => { r.result.current.handleSwipeDelete(id) })
+      await act(async () => { r.result.current.commitPendingDelete(); await Promise.resolve(); await Promise.resolve() })
+    }
     await load(r, [mk(1, 'Milk'), mk(2, 'Eggs')])
     action.mockResolvedValueOnce({ ok: true, status: 200 } as never)
-    await act(async () => { await r.result.current.handleSwipeDelete(1) })
+    await swipe(1)
     expect(r.result.current.items.map(i => i.id)).toEqual([2])
+    // The server no longer has item 1; a failed delete below reloads the list from it.
+    api.mockImplementation(async (url: string) => (url === '/api/list' ? [mk(2, 'Eggs')] : url === '/api/list/swaps' ? [] : null) as never)
 
     action.mockResolvedValueOnce({ ok: false, status: 500 } as never)
-    await act(async () => { await r.result.current.handleSwipeDelete(2) })
+    await swipe(2)
     expect(r.result.current.items.map(i => i.id)).toEqual([2])
     expect(r.opts.showToast).toHaveBeenCalledTimes(1)
 
     action.mockRejectedValueOnce(new Error('x'))
-    await act(async () => { await r.result.current.handleSwipeDelete(2) })
+    await swipe(2)
     expect(r.result.current.items.map(i => i.id)).toEqual([2])
     expect(r.opts.showToast).toHaveBeenCalledTimes(2)
 
     action.mockResolvedValueOnce({ ok: false, status: 401 } as never)
-    await act(async () => { await r.result.current.handleSwipeDelete(2) })
+    await swipe(2)
     expect(r.result.current.items).toEqual([])
     expect(r.opts.showToast).toHaveBeenCalledTimes(2)
   })
@@ -340,6 +347,25 @@ describe('useListState delete and clear', () => {
     await act(async () => { await r.result.current.handleClearList(true) })
     expect(r.result.current.items).toHaveLength(1)
     expect(r.opts.showToast).toHaveBeenCalledWith(expect.stringContaining('clear your list'), 'error')
+  })
+
+  it('clear with ids sends them and removes only those items (B-R2)', async () => {
+    const r = setup()
+    await load(r, [mk(1, 'Milk', { checked: true }), mk(2, 'Eggs'), mk(3, 'Bread'), mk(4, 'Jam', { checked: true })])
+    action.mockResolvedValue({ ok: true, status: 200 } as never)
+    await act(async () => { await r.result.current.handleClearList(true, [1, 2]) })
+    expect(action).toHaveBeenLastCalledWith('/api/list/clear?all=true', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ids: [1, 2] }),
+    })
+    expect(r.result.current.items.map(i => i.id)).toEqual([3, 4])
+
+    // Checked mode: an id that is no longer checked stays.
+    await load(r, [mk(1, 'Milk', { checked: true }), mk(2, 'Eggs'), mk(4, 'Jam', { checked: true })])
+    await act(async () => { await r.result.current.handleClearList(false, [1, 2]) })
+    expect(action).toHaveBeenLastCalledWith('/api/list/clear', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ids: [1, 2] }),
+    })
+    expect(r.result.current.items.map(i => i.id)).toEqual([2, 4])
   })
 
   it('clear does not roll back on 401', async () => {
@@ -499,13 +525,28 @@ describe('useListState urgent and claim', () => {
     expect(r.opts.showToast).toHaveBeenCalledTimes(2)
   })
 
+  it('an optimistic claim is marked by id, with no made-up name', async () => {
+    const r = setup()
+    await load(r, [mk(1, 'Milk')])
+    let resolve!: (v: unknown) => void
+    api.mockImplementationOnce((() => new Promise(res => { resolve = res })) as never)
+    let pending!: Promise<void>
+    act(() => { pending = r.result.current.handleClaim(1) })
+    // Before the server answers: the row is ours by id; the name is left empty
+    // (the badge says "You" from the id), never a stand-in like "Me".
+    expect(r.result.current.items[0].claimed_by_id).toBe('u7')
+    expect(r.result.current.items[0].claimed_by_name).toBe('')
+    await act(async () => { resolve(mk(1, 'Milk', { claimed_by_id: 'u7', claimed_by_name: 'Andy' })); await pending })
+    expect(r.result.current.items[0].claimed_by_name).toBe('Andy')
+  })
+
   it('claim sets the claimer, chimes, and reverts on failure', async () => {
     const r = setup()
     await load(r, [mk(1, 'Milk')])
-    api.mockResolvedValueOnce(mk(1, 'Milk', { claimed_by_id: 7, claimed_by_name: 'Me' }) as never)
+    api.mockResolvedValueOnce(mk(1, 'Milk', { claimed_by_id: 'u7', claimed_by_name: 'Andy' }) as never)
     await act(async () => { await r.result.current.handleClaim(1) })
     expect(api).toHaveBeenLastCalledWith('/api/list/1/claim', { method: 'PATCH' })
-    expect(r.result.current.items[0].claimed_by_id).toBe(7)
+    expect(r.result.current.items[0].claimed_by_id).toBe('u7')
     expect(r.opts.showChimeIn).toHaveBeenLastCalledWith('You claimed Milk!', 3000)
 
     api.mockResolvedValueOnce(mk(1, 'Milk', { claimed_by_id: null }) as never)

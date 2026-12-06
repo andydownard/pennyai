@@ -17,9 +17,9 @@ const steps = [
     desc: 'She sorts everything by department so you can shop without backtracking.',
   },
   {
-    emoji: '\u{1F468}\u200D\u{1F469}\u200D\u{1F467}\u200D\u{1F466}',
+    emoji: '\u{1F3E0}',
     title: 'Shop together',
-    desc: 'Invite your family so everyone stays in sync \u2014 no more "did you get milk?"',
+    desc: 'Invite your household. Everyone sees the same list, so no one asks "Did you get milk?"',
   },
 ]
 

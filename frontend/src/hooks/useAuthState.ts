@@ -16,7 +16,7 @@ import { clearPendingInvites } from '../auth/pendingLinks'
 /** GET /auth/me for a signed-in user. */
 export interface MeResponse {
   logged_in?: boolean
-  user_id?: number
+  user_id?: string
   is_admin?: boolean
   auth_methods?: string[]
   name?: string

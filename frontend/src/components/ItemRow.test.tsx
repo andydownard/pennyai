@@ -14,7 +14,7 @@ const item = {
 function renderRow(overrides: Partial<ListItem> = {}) {
   return render(
     <ItemRow
-      item={{ ...item, ...overrides }} isNew={false} currentUserId={1}
+      item={{ ...item, ...overrides }} isNew={false} currentUserId="u1"
       onToggle={vi.fn()} onTap={vi.fn()} onDelete={vi.fn()} onLongPress={vi.fn()}
       onSwapAccept={vi.fn()} onSwapDecline={vi.fn()}
     />,

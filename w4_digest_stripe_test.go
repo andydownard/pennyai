@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -212,10 +214,19 @@ func TestEgressGuard_IsInstalled(t *testing.T) {
 }
 
 func TestAIBaseURLsDefaultToLocalOfflineServer(t *testing.T) {
-	if anthropicBaseURL != testAIOffline.URL || geminiBaseURL != testAIOffline.URL {
-		t.Fatalf("anthropicBaseURL=%q geminiBaseURL=%q, want the local offline server %q", anthropicBaseURL, geminiBaseURL, testAIOffline.URL)
+	// Every provider, OpenAI included, points at a loopback address for the
+	// whole run, so an unstubbed AI call fails locally and never leaves the
+	// machine (the egress guard would also fail the run if it tried).
+	for name, u := range map[string]string{"anthropic": anthropicBaseURL, "gemini": geminiBaseURL, "openai": openaiBaseURL} {
+		parsed, err := url.Parse(u)
+		if err != nil || !isLoopbackHost(parsed.Hostname()) {
+			t.Errorf("%s base URL = %q, want a loopback address", name, u)
+		}
 	}
-	if _, err := callWithFallback(Simple, "test-key", "system", "hi", 10); err == nil {
-		t.Fatal("call against the offline server succeeded, want an error")
+	t.Setenv("GEMINI_API_KEY", "gemini-test-key")
+	t.Setenv("OPENAI_API_KEY", "openai-test-key")
+	_, err := callWithFallback(Simple, "test-key", "system", "hi", 10)
+	if err == nil || !strings.Contains(err.Error(), "all AI providers failed") {
+		t.Fatalf("unstubbed call: err = %v, want every provider to fail locally", err)
 	}
 }

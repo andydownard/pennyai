@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"net"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"sort"
 	"strings"
@@ -21,7 +20,11 @@ import (
 //
 // Every client in the app that leaves Transport nil, plus http.DefaultClient
 // and sendGridHTTPClient (via defaultClientTransport), ends at
-// http.DefaultTransport, so this covers them all. Tests that stub
+// http.DefaultTransport, so this covers them all. The AI provider base URLs
+// are also pointed at a closed local port for the whole run (the init in
+// hyg_ai_fallback_policy_test.go), because newTestServer configures an
+// Anthropic key and some paths call Anthropic on their own (the random Penny
+// quote, the async enhanced receipt pass). Tests that stub
 // http.DefaultClient.Transport or http.DefaultTransport keep working: the stub
 // replaces the guard for the length of that test and restores it after.
 
@@ -34,25 +37,9 @@ type egressGuard struct {
 
 var testEgressGuard *egressGuard
 
-// testAIOffline answers every request with 503. newTestServer configures an
-// Anthropic key ("test-key"), so code paths that call Anthropic on their own
-// (the random Penny quote, the async enhanced receipt pass) would otherwise
-// reach the real API from any test that did not stub it. For the whole run
-// the Anthropic and Gemini base URLs default to this local server; tests that
-// need a specific answer still point them at their own stub and restore this
-// default after.
-var testAIOffline *httptest.Server
-
 func init() {
 	testEgressGuard = &egressGuard{next: http.DefaultTransport, blocked: map[string]int{}}
 	http.DefaultTransport = testEgressGuard
-
-	testAIOffline = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusServiceUnavailable)
-		w.Write([]byte(`{"error":"AI is offline in tests"}`))
-	}))
-	anthropicBaseURL = testAIOffline.URL
-	geminiBaseURL = testAIOffline.URL
 }
 
 // isLoopbackHost reports whether host (no port) names this machine.

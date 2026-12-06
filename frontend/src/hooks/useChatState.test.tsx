@@ -492,11 +492,21 @@ describe('processParseResult: non-add actions', () => {
       'Clear 1 checked item', 'Clear entire list (3 items)', 'Cancel',
     ])
     run(() => result.current.homePennyBtns[0].onClick())
-    expect(opts.handleClearList).toHaveBeenLastCalledWith(false)
+    expect(opts.handleClearList).toHaveBeenLastCalledWith(false, [1])
     run(() => result.current.processParseResult({ action: 'clear' }))
     run(() => result.current.homePennyBtns[1].onClick())
-    expect(opts.handleClearList).toHaveBeenLastCalledWith(true)
+    expect(opts.handleClearList).toHaveBeenLastCalledWith(true, [1, 2, 3])
     expect(opts.handleClearList).toHaveBeenCalledTimes(2)
+  })
+
+  it('clear buttons send the ids Penny counted, not items added before the tap (B-R2)', () => {
+    const { result, opts } = setup({ items: [mkItem(1), mkItem(2)] })
+    run(() => result.current.processParseResult({ action: 'clear' }))
+    expect(result.current.homePennyBtns.map(b => b.label)).toEqual(['Yes, clear all 2 items', 'Cancel'])
+    // A housemate adds item 3 while the buttons wait in Penny's bar.
+    opts.items.push(mkItem(3))
+    run(() => result.current.homePennyBtns[0].onClick())
+    expect(opts.handleClearList).toHaveBeenLastCalledWith(true, [1, 2])
   })
 
   it('clear with every item checked offers only the checked and cancel choices', () => {

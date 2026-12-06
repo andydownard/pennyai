@@ -13,7 +13,7 @@ export function track(event: string, properties?: Record<string, unknown>) {
   }).catch(() => { /* analytics should never break the app */ })
 }
 
-export function identify(userId: number) {
+export function identify(userId: string) {
   loadPosthog().then(posthog => {
     if (posthog.__loaded) posthog.identify(String(userId))
   }).catch(() => { /* analytics should never break the app */ })

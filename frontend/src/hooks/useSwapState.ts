@@ -96,7 +96,13 @@ export function useSwapState(options: UseSwapStateOptions) {
     }
   }
 
+  // Offers whose accept request is on the wire. A ref, not state: two taps in
+  // one tick must see the same answer. The server also refuses a second accept.
+  const acceptingRef = useRef<Set<number>>(new Set())
+
   const handleSwapAccept = async (dealId: number, itemId: number) => {
+    if (acceptingRef.current.has(itemId)) return
+    acceptingRef.current.add(itemId)
     haptic.success()
     const swap = swapsByItemId[itemId]
     const offerBrand = swap?.offer_brand || ''
@@ -138,12 +144,17 @@ export function useSwapState(options: UseSwapStateOptions) {
           track('post_swap_share_shown', { deal_id: dealId, offer_brand: offerBrand })
           setTimeout(() => setPostSwapShare(null), 8000)
         }
+      } else if (res.status === 409) {
+        // Already accepted (a double tap, or another device). Say nothing of the server's wording.
+        optRef.current.showToast('Something went wrong. Try again.', 'error')
       } else {
         const err = await res.json().catch(() => null)
         optRef.current.showToast(err?.error || 'Couldn\'t accept the swap', 'error')
       }
     } catch {
       optRef.current.showToast('Connection error — try again', 'error')
+    } finally {
+      acceptingRef.current.delete(itemId)
     }
   }
 

@@ -129,7 +129,7 @@ describe('useAuthState', () => {
 
     it('logout → login is stable: nothing exchanges again and the screen stays on login', async () => {
       // A signed-in Rally session is exchanged once on arrival.
-      me = { status: 200, body: { logged_in: true, user_id: 7 } }
+      me = { status: 200, body: { logged_in: true, user_id: 'u7' } }
       const { result, setScreen, onSignedIn } = setup()
       const exchange = render(<ClerkSessionExchange />)
       await waitFor(() => expect(onSignedIn).toHaveBeenCalledTimes(1))
@@ -151,7 +151,7 @@ describe('useAuthState', () => {
     })
 
     it('logout → login is stable even if the Rally session survives a reload', async () => {
-      me = { status: 200, body: { logged_in: true, user_id: 7 } }
+      me = { status: 200, body: { logged_in: true, user_id: 'u7' } }
       const { result, setScreen, onSignedIn } = setup()
       const first = render(<ClerkSessionExchange />)
       await waitFor(() => expect(onSignedIn).toHaveBeenCalledTimes(1))
@@ -173,7 +173,7 @@ describe('useAuthState', () => {
 
   describe('sign-in', () => {
     it('hands /auth/me to the app once the exchange succeeds', async () => {
-      const body: MeResponse = { logged_in: true, user_id: 7, name: 'Tamika Jones' }
+      const body: MeResponse = { logged_in: true, user_id: 'u7', name: 'Tamika Jones' }
       me = { status: 200, body }
       const { onSignedIn } = setup()
 

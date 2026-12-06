@@ -263,6 +263,12 @@ func (s *Server) handleReceiptConfirm(w http.ResponseWriter, r *http.Request) {
 // SWAP PURCHASE VERIFICATION
 // =============================================================================
 
+// verifySwapPurchases writes a verified swap claim for each of userID's
+// accepted, unverified swaps that a confirmed line on userID's own receipt
+// names, and returns how many claims it wrote. Storage picks the winner (REB-6):
+// idx_swap_claims_one_verified allows one verified claim per swap event and
+// idx_swap_claims_one_per_line one per receipt line, so a replay, a second
+// receipt, or a concurrent auto-verify and confirm write nothing more.
 func (s *Server) verifySwapPurchases(userID string, receiptID int) int {
 	// Find accepted swaps for this user that haven't been verified yet
 	rows, err := s.db.Query(`
@@ -270,7 +276,8 @@ func (s *Server) verifySwapPurchases(userID string, receiptID int) int {
 		FROM swap_events se
 		JOIN brand_deals bd ON se.deal_id = bd.id
 		WHERE se.user_id = ? AND se.action = 'accepted'
-		AND NOT EXISTS (SELECT 1 FROM swap_claims sc WHERE sc.swap_event_id = se.id AND sc.status = 'verified')`,
+		AND NOT EXISTS (SELECT 1 FROM swap_claims sc WHERE sc.swap_event_id = se.id AND sc.status = 'verified')
+		ORDER BY se.id`,
 		userID)
 	if err != nil {
 		return 0
@@ -286,51 +293,86 @@ func (s *Server) verifySwapPurchases(userID string, receiptID int) int {
 	var pending []pendingSwap
 	for rows.Next() {
 		var ps pendingSwap
-		rows.Scan(&ps.eventID, &ps.dealID, &ps.offerBrand, &ps.offerProduct)
+		if err := rows.Scan(&ps.eventID, &ps.dealID, &ps.offerBrand, &ps.offerProduct); err != nil {
+			return 0
+		}
 		pending = append(pending, ps)
 	}
-
-	if len(pending) == 0 {
+	if rows.Err() != nil || len(pending) == 0 {
 		return 0
 	}
 
-	// Load receipt line items that were confirmed
+	// Confirmed lines on this user's own receipt that no verified claim has
+	// used yet.
 	lineRows, err := s.db.Query(`
-		SELECT matched_name FROM receipt_line_items
-		WHERE receipt_id = ? AND confidence IN ('high', 'medium') AND matched_name != ''`,
-		receiptID)
+		SELECT rli.id, rli.matched_name FROM receipt_line_items rli
+		JOIN receipts r ON r.id = rli.receipt_id AND r.user_id = ?
+		WHERE rli.receipt_id = ? AND rli.confidence IN ('high', 'medium') AND rli.matched_name != ''
+		  AND NOT EXISTS (SELECT 1 FROM swap_claims sc WHERE sc.line_item_id = rli.id AND sc.status = 'verified')
+		ORDER BY rli.id`,
+		userID, receiptID)
 	if err != nil {
 		return 0
 	}
 	defer lineRows.Close()
 
-	var matchedNames []string
+	type receiptLine struct {
+		id   int
+		name string
+	}
+	var lines []receiptLine
 	for lineRows.Next() {
-		var name string
-		lineRows.Scan(&name)
-		matchedNames = append(matchedNames, strings.ToLower(name))
+		var l receiptLine
+		if err := lineRows.Scan(&l.id, &l.name); err != nil {
+			return 0
+		}
+		l.name = strings.ToLower(l.name)
+		lines = append(lines, l)
+	}
+	if lineRows.Err() != nil {
+		return 0
 	}
 
+	used := map[int]bool{}
 	verified := 0
 	for _, ps := range pending {
-		// Check if the swapped product appears in the receipt
-		productLower := strings.ToLower(ps.offerProduct)
-		brandLower := strings.ToLower(ps.offerBrand)
-		for _, name := range matchedNames {
-			if strings.Contains(name, productLower) || strings.Contains(name, brandLower) {
-				// Create a swap claim with 30-day payout hold
-				payoutHeldUntil := time.Now().Add(30 * 24 * time.Hour).UTC().Format("2006-01-02 15:04:05")
-				s.db.Exec(`INSERT INTO swap_claims (receipt_id, swap_event_id, deal_id, user_id, status, verified_at, payout_held_until)
-					VALUES (?, ?, ?, ?, 'verified', CURRENT_TIMESTAMP, ?)`,
-					receiptID, ps.eventID, ps.dealID, userID, payoutHeldUntil)
-				verified++
+		// An empty brand or product matches nothing: strings.Contains(x, "")
+		// is true for every line.
+		productLower := strings.ToLower(strings.TrimSpace(ps.offerProduct))
+		brandLower := strings.ToLower(strings.TrimSpace(ps.offerBrand))
+		for _, line := range lines {
+			if used[line.id] {
+				continue
+			}
+			if !(productLower != "" && strings.Contains(line.name, productLower)) &&
+				!(brandLower != "" && strings.Contains(line.name, brandLower)) {
+				continue
+			}
+			// Create a swap claim with 30-day payout hold. A conflict means a
+			// concurrent verify already claimed this swap or this line.
+			payoutHeldUntil := time.Now().Add(30 * 24 * time.Hour).UTC().Format("2006-01-02 15:04:05")
+			res, err := s.db.Exec(`INSERT INTO swap_claims (receipt_id, swap_event_id, deal_id, user_id, status, verified_at, payout_held_until, line_item_id)
+				VALUES (?, ?, ?, ?, 'verified', CURRENT_TIMESTAMP, ?, ?) ON CONFLICT DO NOTHING`,
+				receiptID, ps.eventID, ps.dealID, userID, payoutHeldUntil, line.id)
+			if err != nil {
+				log.Printf("[receipt] swap claim insert failed for receipt %d: %v", receiptID, err)
 				break
 			}
+			if n, err := res.RowsAffected(); err != nil || n != 1 {
+				// Either this swap is now verified elsewhere (every further
+				// line conflicts too) or this line was taken: try the next.
+				continue
+			}
+			used[line.id] = true
+			verified++
+			break
 		}
 	}
 
 	if verified > 0 {
-		s.db.Exec("UPDATE receipts SET swaps_verified = ? WHERE id = ?", verified, receiptID)
+		// Count every verified claim on the receipt, not just this run's.
+		s.db.Exec(`UPDATE receipts SET swaps_verified = (SELECT COUNT(*) FROM swap_claims WHERE receipt_id = ? AND status = 'verified')
+			WHERE id = ?`, receiptID, receiptID)
 		log.Printf("[receipt] verified %d swap purchases for user %s via receipt %d", verified, userID, receiptID)
 	}
 
