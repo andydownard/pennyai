@@ -349,6 +349,25 @@ describe('useListState delete and clear', () => {
     expect(r.opts.showToast).toHaveBeenCalledWith(expect.stringContaining('clear your list'), 'error')
   })
 
+  it('clear with ids sends them and removes only those items (B-R2)', async () => {
+    const r = setup()
+    await load(r, [mk(1, 'Milk', { checked: true }), mk(2, 'Eggs'), mk(3, 'Bread'), mk(4, 'Jam', { checked: true })])
+    action.mockResolvedValue({ ok: true, status: 200 } as never)
+    await act(async () => { await r.result.current.handleClearList(true, [1, 2]) })
+    expect(action).toHaveBeenLastCalledWith('/api/list/clear?all=true', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ids: [1, 2] }),
+    })
+    expect(r.result.current.items.map(i => i.id)).toEqual([3, 4])
+
+    // Checked mode: an id that is no longer checked stays.
+    await load(r, [mk(1, 'Milk', { checked: true }), mk(2, 'Eggs'), mk(4, 'Jam', { checked: true })])
+    await act(async () => { await r.result.current.handleClearList(false, [1, 2]) })
+    expect(action).toHaveBeenLastCalledWith('/api/list/clear', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ids: [1, 2] }),
+    })
+    expect(r.result.current.items.map(i => i.id)).toEqual([2, 4])
+  })
+
   it('clear does not roll back on 401', async () => {
     const r = setup()
     await load(r, [mk(1, 'Milk')])

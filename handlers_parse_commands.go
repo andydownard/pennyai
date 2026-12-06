@@ -1,7 +1,6 @@
 package main
 
 import (
-	"encoding/json"
 	"fmt"
 	"log"
 	"net/http"
@@ -414,19 +413,18 @@ func (s *Server) buildSlowPathResponse(session Session, text string, hhIDs []str
 	case "clear":
 		resp.Action = "clear"
 	case "restore":
-		var stashJSON string
-		if err := s.db.QueryRow("SELECT COALESCE(last_cleared_items,'[]') FROM users WHERE id = ?", session.UserID).Scan(&stashJSON); err == nil && stashJSON != "[]" {
-			var stashed []ParsedItem
-			if json.Unmarshal([]byte(stashJSON), &stashed) == nil && len(stashed) > 0 {
-				added, _ := addParsedItems(s.db, session.UserID, stashed, "app")
-				resp.Items = added
-				resp.Added = len(added)
-				s.db.Exec("UPDATE users SET last_cleared_items = '[]' WHERE id = ?", session.UserID)
-				resp.Message = cmd.Message
-			} else {
-				resp.Message = "I don't have anything to restore right now."
+		if stashed, err := takeClearedStash(s.db, session.UserID); err == nil && len(stashed) > 0 {
+			added, failed := restoreClearedItems(s.db, session.UserID, stashed)
+			resp.Items = added
+			resp.Added = len(added)
+			resp.Message = cmd.Message
+			if failed > 0 && len(added) == 0 {
+				resp.Message = parseFailedMessage
 			}
 		} else {
+			if err != nil {
+				log.Printf("[parse] restore stash error for user %s: %v", session.UserID, err)
+			}
 			resp.Message = "I don't have anything to restore right now."
 		}
 	case "share":

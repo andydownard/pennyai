@@ -34,7 +34,7 @@ interface UseChatStateOptions {
   newItemTimerRef: React.MutableRefObject<ReturnType<typeof setTimeout> | null>
   deptRefs: React.MutableRefObject<Record<string, HTMLDivElement | null>>
   reloadList: () => Promise<void>
-  handleClearList: (all?: boolean) => Promise<void>
+  handleClearList: (all?: boolean, ids?: number[]) => Promise<void>
   // Swap state (from useSwapState)
   setLastAdded: React.Dispatch<React.SetStateAction<ListItem[]>>
   setLastSkipped: React.Dispatch<React.SetStateAction<SkippedItem[]>>
@@ -211,22 +211,25 @@ export function useChatState(options: UseChatStateOptions) {
     } else if (action === 'delete_saved_list') {
       // Deleted — just show Penny's message
     } else if (action === 'clear') {
-      const checkedCount = optRef.current.items.filter(i => i.checked).length
-      const totalCount = optRef.current.items.length
+      // The ids shown now travel with the tap, so a later tap clears only these.
+      const checkedIds = optRef.current.items.filter(i => i.checked).map(i => i.id)
+      const allIds = optRef.current.items.map(i => i.id)
+      const checkedCount = checkedIds.length
+      const totalCount = allIds.length
       if (totalCount === 0) {
         typePennyHome('Your list is already empty!')
       } else if (checkedCount > 0) {
         const btns: { label: string; onClick: () => void }[] = [
-          { label: `Clear ${checkedCount} checked item${checkedCount !== 1 ? 's' : ''}`, onClick: () => { optRef.current.handleClearList(false); typePennyHome(`Cleared ${checkedCount} checked item${checkedCount !== 1 ? 's' : ''}!`) } },
+          { label: `Clear ${checkedCount} checked item${checkedCount !== 1 ? 's' : ''}`, onClick: () => { optRef.current.handleClearList(false, checkedIds); typePennyHome(`Cleared ${checkedCount} checked item${checkedCount !== 1 ? 's' : ''}!`) } },
         ]
         if (totalCount > checkedCount) {
-          btns.push({ label: `Clear entire list (${totalCount} items)`, onClick: () => { optRef.current.handleClearList(true); typePennyHome('List cleared!') } })
+          btns.push({ label: `Clear entire list (${totalCount} items)`, onClick: () => { optRef.current.handleClearList(true, allIds); typePennyHome('List cleared!') } })
         }
         btns.push({ label: 'Cancel', onClick: () => typePennyHome('No problem, your list is safe!') })
         typePennyHome(pennyMsg || `You have ${checkedCount} checked and ${totalCount - checkedCount} unchecked item${totalCount - checkedCount !== 1 ? 's' : ''}. What would you like to clear?`, btns)
       } else {
         typePennyHome(pennyMsg || `Clear all ${totalCount} item${totalCount !== 1 ? 's' : ''} from your list?`, [
-          { label: `Yes, clear all ${totalCount} items`, onClick: () => { optRef.current.handleClearList(true); typePennyHome('List cleared!') } },
+          { label: `Yes, clear all ${totalCount} items`, onClick: () => { optRef.current.handleClearList(true, allIds); typePennyHome('List cleared!') } },
           { label: 'Cancel', onClick: () => typePennyHome('No problem, your list is safe!') },
         ])
       }
