@@ -701,6 +701,7 @@ func pruneLimiters(server *Server) {
 	pruneBucketLimiter(&brandDealWriteLimiter, brandDealWriteWindow)
 	pruneBucketLimiter(&bugReportLimiter, time.Hour)
 	pruneBucketLimiter(&abResolveLimiter, abResolveWindow)
+	pruneBucketLimiter(&abEventLimiter, abEventWindow)
 	pruneBucketLimiter(&brandDepositLimiter, brandDepositWindow)
 	server.pruneLogoMisses()
 }
