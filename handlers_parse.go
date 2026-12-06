@@ -448,6 +448,31 @@ func (s *Server) handleReceiptScan(w http.ResponseWriter, session Session, image
 		return
 	}
 
+	// Claim the receipt before touching the list. idx_receipts_user_hash_uniq
+	// makes storage pick one winner when the same image is sent twice at once
+	// (REB-6); a loser checks nothing off, starts no verification, and gets the
+	// duplicate answer. RowsAffected is read before LastInsertId, which is
+	// stale on a skipped insert.
+	result, insertErr := s.db.Exec(`INSERT INTO receipts (user_id, image_hash, items_found, items_matched) VALUES (?, ?, ?, 0)
+		ON CONFLICT DO NOTHING`,
+		session.UserID, imageHash, len(matchedNames))
+	receiptID := 0
+	if insertErr != nil {
+		log.Printf("[receipt] failed to store receipt for user %s: %v", session.UserID, insertErr)
+	} else {
+		if n, err := result.RowsAffected(); err == nil && n == 0 {
+			writeJSON(w, http.StatusOK, ParseResponse{
+				Items:   []ListItem{},
+				Skipped: []SkippedItem{},
+				Action:  "receipt_duplicate",
+				Message: "Looks like I've already processed this receipt!",
+			})
+			return
+		}
+		receiptID64, _ := result.LastInsertId()
+		receiptID = int(receiptID64)
+	}
+
 	// Check off matched items
 	var checkedItems []ListItem
 	for _, matchName := range matchedNames {
@@ -462,15 +487,14 @@ func (s *Server) handleReceiptScan(w http.ResponseWriter, session Session, image
 		}
 	}
 
-	// Insert receipt record
-	result, insertErr := s.db.Exec("INSERT INTO receipts (user_id, image_hash, items_found, items_matched) VALUES (?, ?, ?, ?)",
-		session.UserID, imageHash, len(matchedNames), len(checkedItems))
-
 	// Enhanced receipt processing (structured extraction + swap verification) — async
-	if insertErr == nil {
-		receiptID64, _ := result.LastInsertId()
-		receiptID := int(receiptID64)
-		go s.processReceiptEnhanced(session.UserID, receiptID, matchedNames, images)
+	if receiptID > 0 {
+		s.db.Exec("UPDATE receipts SET items_matched = ? WHERE id = ?", len(checkedItems), receiptID)
+		enhance := s.receiptEnhancer
+		if enhance == nil {
+			enhance = s.processReceiptEnhanced
+		}
+		go enhance(session.UserID, receiptID, matchedNames, images)
 	}
 
 	resp := ParseResponse{
