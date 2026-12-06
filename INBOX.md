@@ -4,6 +4,17 @@ Raw ideas, observations, and notes. Not yet triaged.
 
 ---
 
+## 2026-12-05 — Decisions for Andy (backlog batch of 2026-12-05)
+
+Shipped behaviour is in BACKLOG.md (Shipped, and the 2026-12-05 follow-ups), DESIGN_SPEC.md, SECURITY.md and TECH_DESIGN_PENNY_SWAPS.md section 12.
+
+- **G28 undo window.** The swipe-delete Undo lasts 10 seconds (the panel's figure; the backlog row said 5). Keep 10 s?
+- **House emoji.** The onboarding "Shop together" step now shows a house (🏠) instead of the family emoji. Keep it?
+- **checked_by column.** The list records who claimed an item but not who checked it off. Add a `checked_by` column?
+- **G32 reservation.** fully_free accepts reserve no budget, so more shoppers can accept than the budget pays; verification never overspends. Reserve the budget at accept, or warn before purchase (REB-10)?
+- **AI fallback on billing or key errors.** Only transport errors, 408, 429 and 5xx fall back now. Should Anthropic's 400, 401 or 404 for a billing problem, a revoked key or a retired model fall back too?
+- **Over-cap email.** An inbound email over 8,000 characters is dropped with no reply. Should Penny tell the sender?
+
 ## 2026-12-03 — Decisions for Andy (review remediation run of 2026-12-02)
 
 Owner questions from the remediation plan, word for word, then questions the lanes raised. Defaults already shipped are fail-closed and reversible. Shipped behaviour is documented in SECURITY.md, DEPLOYMENT.md, DESIGN_SPEC.md and TECH_DESIGN_PENNY_SWAPS.md section 12; operator actions are in DEPLOYMENT.md.
@@ -30,12 +41,12 @@ Owner questions from the remediation plan, word for word, then questions the lan
 - OPS-9 (L22): Default: retire with 410 and strip the numbers; the widget stays mounted. Andy decides whether to unmount it (question in the deferred list).
 - OPS-10 (L22): Default: the marketing pages mirror the app's pages verbatim. Andy decides whether the marketing site should instead link to the app's /privacy and /terms, and approves the text.
 - LST-10 (L27): Default: loading a saved or shared list never raises the quantity of an item already on the list. This changes merge-versus-keep behaviour that HYG-D4 and LST-D1 call an owner decision; the panel ruled GO WITH CONDITIONS. If Andy says loads should add up: revert steps 1 and 2 (`ensureListItem` in the load paths) and their tests, and keep step 3 (the overwrite reads the saved items before it clears the list). _(Shipped 2026-12-04 with L27.)_
-- LST-9 (L28): Default: on parser failure only a single short plain item (60 bytes at most) is added; anything else changes nothing, and Penny says "I couldn't do that just now. Your list is unchanged. Please try again in a minute." Text over 8,000 characters is refused with "That message is too long. Send it in smaller parts." The panel (GO WITH CONDITIONS) set the 8,000-character cap and both strings. Andy confirms the cap and the strings. Note: the chat shows its generic "I couldn't do that. Try again?" for the 400, so the too-long sentence does not reach the user yet (BACKLOG.md). _(Shipped 2026-12-04 with L28.)_
+- LST-9 (L28): Default: on parser failure only a single short plain item (60 bytes at most) is added; anything else changes nothing, and Penny says "I couldn't do that just now. Your list is unchanged. Please try again in a minute." Text over 8,000 characters is refused with "That message is too long. Send it in smaller parts." The panel (GO WITH CONDITIONS) set the 8,000-character cap and both strings. Andy confirms the cap and the strings. _(Shipped 2026-12-04 with L28; since W8, 2026-12-05, Penny says the too-long sentence in the chat.)_
 - FE-9 (L30): Proposed default: a store pill is a view switch only (aisle order); it never writes. Andy decides whether a pill should instead be an explicit, labelled 'Add Costco list' action with a confirm. _(Panel HOLD: L30 merged without FE-9, so a pill tap still loads the saved list. Since L27 a repeat load no longer raises quantities, so it no longer doubles the list.)_
 - FE-12 (L30): Default: no first-trip celebration (truthful); the summary always says "Nice work!". Andy decides whether to have the server record trip completion and return an is_first flag (a new server field; it would need its own idempotency key). _(Shipped 2026-12-04 with L30.)_
 - FE-14 (L31): Proposed default: free text is never read as a name; the name is set on Profile via the button. Andy decides whether the server parser should get a 'name' intent so a typed name works again (server-side, with the backend owning the classification). _(Panel HOLD: L31 merged without FE-14 and FE-15; today's behaviour is unchanged.)_
 - PTS-1 (L05), from LST-5: one join award per joiner for life, first inviter only, 10 points. Andy decides whether a household join earns points at all.
-- PLT-6 (L15), from HYG-6: a receipt verdict that is missing, malformed or under 0.5 confidence rejects the receipt.
+- PLT-6 (L15), from HYG-6: a receipt verdict that is missing, malformed or under 0.5 confidence rejects the receipt. _(Since W2, 2026-12-05, a missing or malformed verdict is `receipt_unverified` with the generic failure reply; only `authentic: false` or low confidence is a forgery.)_
 
 ### Owner decisions and panel
 
@@ -48,7 +59,7 @@ Owner questions from the remediation plan, word for word, then questions the lan
 - **OPS-9 (unmount)** (Marketing feedback widget: unmount it from every marketing page?). Question for Andy: May L22 unmount the marketing FeedbackWidget (Layout.tsx) now that its function answers 410? Yes: it is unmounted and the component file stays. No: it stays on the page as a control that admits nobody until it is rebuilt behind real sign-in.
 - **LST-10 (default)** (Loading a saved list onto a list that already has the item: add to the quantity, or leave it?). Question for Andy: When a saved or shared list is loaded and an item is already on the shopping list, should its quantity stay (shipped with L27 on 2026-12-04; loading twice no longer doubles everything; `TestSavedListLoad_TwiceKeepsQuantities` asserts it) or add up (the old behaviour)? And should typing the same item twice keep adding 1 (it still does)?
 - **FE-4 (server half)** (Should `POST /api/join` itself refuse to move someone out of a shared household without consent?). Question for Andy: L19 shipped the client prompt only. The server still moves anyone who posts a valid code, and when the prompt cannot read the settings it shows no leave warning. Build the server guard (409 `needs_confirm` unless `confirm_leave: true`, with a backward-compatibility test for old clients), or leave the consent on the client? (BACKLOG.md, P1.)
-- **L12 caps and re-review** (Brand deal money and review rules). Question for Andy: Are $100.00 per discount, $1,000,000.00 per budget and a $1.00 minimum fee the real caps? Should a discount increase on a live deal skip review (today any change to discount, why bullets or allergen notes takes the deal offline until approved)? And should fully_free `max_rebate_cents` get its own cap, with a budget that covers one rebate plus the fee (BACKLOG.md, Bugs)?
+- **L12 caps and re-review** (Brand deal money and review rules). Question for Andy: Are $100.00 per discount, $1,000,000.00 per budget and a $1.00 minimum fee the real caps? Should a discount increase on a live deal skip review (today any change to discount, why bullets or allergen notes takes the deal offline until approved)? _(fully_free `max_rebate_cents` is capped at $100.00 and the budget must cover one rebate plus the fee since W5, 2026-12-05.)_
 - **L28 cap and strings** (Long messages and failed parses). Question for Andy: Confirm the 8,000-character cap on a chat message, and the sentences "That message is too long. Send it in smaller parts." and "I couldn't do that just now. Your list is unchanged. Please try again in a minute."
 - **BRN-10 (lockout)** (Brand login lockout can be used against a brand). Question for Andy: Before the brand portal gets a host: keep the 15-minute per-account lockout, or replace it with a delay or a reset-by-email flow?
 

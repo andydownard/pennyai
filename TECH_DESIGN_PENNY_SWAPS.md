@@ -710,7 +710,9 @@ What the code does after the 2026-12-02 remediation. The endpoints differ from s
 ### 12.2 Receipt confirmation
 
 - `POST /api/receipts/{id}/confirm` accepts the request field `matched_name` and ignores it. Confirming can only promote the server's own match (confidence low or medium to high), and only once; a replay answers `confirmed: 0`. Only server values feed `retailer_abbreviations`. 30 requests per user per hour (429 over that).
-- `verifySwapPurchases` is still check-then-insert and matches a line by substring on `offer_product` or `offer_brand`; storage-level uniqueness is REB-6 (next run).
+- **One proof, one swap** (REB-6, W1, 2026-12-05). `verifySwapPurchases` still matches a line by substring on `offer_product` or `offer_brand`, but an empty field matches nothing, only lines on the caller's own receipt count, and one line proves one swap. Each claim records its line in `swap_claims.line_item_id` and is inserted with `ON CONFLICT DO NOTHING`, so the unique indexes (12.5) pick the winner of a race or replay. `receipts.swaps_verified` is recounted from storage.
+- **One receipt per image.** A scan claims its `receipts` row before checking anything off. When the same image races in twice, the loser gets 200 with action `receipt_duplicate` ("Looks like I've already processed this receipt!"), checks nothing off and starts no verification.
+- Still open: an old receipt can prove a newer swap, and one paper receipt can serve two accounts (BACKLOG.md).
 
 ### 12.3 fully_free verification
 
@@ -730,14 +732,16 @@ What the code does after the 2026-12-02 remediation. The endpoints differ from s
 
 - `swap_rebates.issued_at` (TIMESTAMPTZ) and `swap_rebates.issued_by` (TEXT NOT NULL DEFAULT '', the admin's `users.id`), set when a rebate is marked issued.
 - `brand_deals.demo_retired_at` (TIMESTAMPTZ, nullable). See [DEPLOYMENT.md](./DEPLOYMENT.md), "Demo swap deals".
+- REB-6 (W1, 2026-12-05): `swap_claims.line_item_id` (INTEGER, nullable; legacy claims have none) and four unique indexes: `idx_swap_claims_one_verified` (one verified claim per `swap_event_id`), `idx_swap_claims_one_per_line` (one verified claim per `line_item_id`), `idx_receipts_user_hash_uniq` (one receipt per `user_id` and `image_hash`) and `idx_swap_rebates_one_per_event` (one rebate per `swap_event_id` whose status is not `duplicate`).
+- Before each index is built, a boot step neutralises rows that would break it; no row is deleted. Extra verified claims and extra unsettled rebates (`pending`, `pending_purchase`) get the new status `duplicate`; a settled rebate (`verified`, `issued`, `paid`) is never touched. A duplicate receipt gets `:dup:<id>` appended to its `image_hash`. User-facing sums and lists do not yet exclude `duplicate` rows (BACKLOG.md).
 
 ### 12.6 Brand deal create and edit (L12, 2026-12-04)
 
 - Create and edit validate money against the category tier minimum, a $100.00 discount cap and a $1,000,000.00 budget cap, and require a budget of at least the discount (no unlimited budgets). An edit validates the new values merged over the stored ones, and the UPDATE re-checks budget against discount so two concurrent edits cannot break it.
-- A fully_free deal's platform fee is at least $1.00. Its `max_rebate_cents` falls under the $100.00 cap only when the brand sends no discount (the discount then defaults to it); with a discount sent, the rebate is uncapped, and the budget need not cover one rebate plus the fee (BACKLOG.md, Bugs).
+- A fully_free deal's platform fee is at least $1.00. Its `max_rebate_cents` is capped at $100.00 even when the brand also sends a discount (B-R5, W5, 2026-12-05). The budget must be at least the rebate plus the fee (after the $1.00 minimum), on create and on any `PUT` that changes the budget; the `PUT` also checks it in the UPDATE's WHERE clause. A `PUT` cannot change the rebate or the fee. The refusal is 400 "Budget must be at least $X: one $Y rebate plus the $Z platform fee." (panel GO, Small, 2026-12-05). The admin deal edit has no such rule, and the brand portal does not show the error yet (BACKLOG.md).
 - The only status changes a brand may make are pause (from active) and resume (from paused, with an approved review). Resume also works on a deal an admin paused (BACKLOG.md). A deleted or rejected deal cannot be edited.
 - A real change to the discount, `why_bullets` or `allergen_notes` on an approved, active or paused deal sends it back to review in the same UPDATE. The rules and status codes are in [SECURITY.md](./SECURITY.md), Brand Portal Accounts.
 
 ### 12.7 Not yet decided
 
-How brands are charged for accepted swaps (REB-13, BRN-12), what counts as proof of purchase (REB-5), and the payout rule for swaps that are not fully_free (REB-9) are open decisions for Andy, listed in [INBOX.md](./INBOX.md).
+Whether a fully_free accept reserves budget (G32, REB-10: `TestG32_FullyFreeConcurrentAcceptsAndVerifiesNeverOverspend` shows two accepts both pass and verification settles only what the budget covers), how brands are charged for accepted swaps (REB-13, BRN-12), what counts as proof of purchase (REB-5), and the payout rule for swaps that are not fully_free (REB-9) are open decisions for Andy, listed in [INBOX.md](./INBOX.md).
