@@ -392,7 +392,7 @@ function AppInner() {
   // --- Admin state ---
   const [isAdmin, setIsAdmin] = useState(false)
   const [canSubmitFeedback, setCanSubmitFeedback] = useState(false)
-  const [currentUserId, setCurrentUserId] = useState<number | null>(null)
+  const [currentUserId, setCurrentUserId] = useState<string | null>(null)
 
   // --- NPS state ---
   const [showNPS, setShowNPS] = useState(false)

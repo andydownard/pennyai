@@ -18,7 +18,7 @@ import { track } from '../analytics'
 
 export interface UseSettingsStateOptions {
   screen: string
-  currentUserId: number | null
+  currentUserId: string | null
   showToast: (msg: string, type?: 'success' | 'error') => void
   /** Called when loadSettings receives swap_credits_cents from the server */
   onEarningsTotalCents?: (cents: number) => void

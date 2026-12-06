@@ -17,7 +17,7 @@ function mk(id: number, name: string, extra: Partial<ListItem> = {}): ListItem {
 
 function setup(over: Record<string, unknown> = {}) {
   const opts = {
-    currentUserId: 7,
+    currentUserId: 'u7',
     showToast: vi.fn(), showChimeIn: vi.fn(), typePennyHome: vi.fn(),
     setSwapsByItemId: vi.fn(),
     lastAdded: [] as ListItem[], setLastAdded: vi.fn(),
@@ -499,13 +499,28 @@ describe('useListState urgent and claim', () => {
     expect(r.opts.showToast).toHaveBeenCalledTimes(2)
   })
 
+  it('an optimistic claim is marked by id, with no made-up name', async () => {
+    const r = setup()
+    await load(r, [mk(1, 'Milk')])
+    let resolve!: (v: unknown) => void
+    api.mockImplementationOnce((() => new Promise(res => { resolve = res })) as never)
+    let pending!: Promise<void>
+    act(() => { pending = r.result.current.handleClaim(1) })
+    // Before the server answers: the row is ours by id; the name is left empty
+    // (the badge says "You" from the id), never a stand-in like "Me".
+    expect(r.result.current.items[0].claimed_by_id).toBe('u7')
+    expect(r.result.current.items[0].claimed_by_name).toBe('')
+    await act(async () => { resolve(mk(1, 'Milk', { claimed_by_id: 'u7', claimed_by_name: 'Andy' })); await pending })
+    expect(r.result.current.items[0].claimed_by_name).toBe('Andy')
+  })
+
   it('claim sets the claimer, chimes, and reverts on failure', async () => {
     const r = setup()
     await load(r, [mk(1, 'Milk')])
-    api.mockResolvedValueOnce(mk(1, 'Milk', { claimed_by_id: 7, claimed_by_name: 'Me' }) as never)
+    api.mockResolvedValueOnce(mk(1, 'Milk', { claimed_by_id: 'u7', claimed_by_name: 'Andy' }) as never)
     await act(async () => { await r.result.current.handleClaim(1) })
     expect(api).toHaveBeenLastCalledWith('/api/list/1/claim', { method: 'PATCH' })
-    expect(r.result.current.items[0].claimed_by_id).toBe(7)
+    expect(r.result.current.items[0].claimed_by_id).toBe('u7')
     expect(r.opts.showChimeIn).toHaveBeenLastCalledWith('You claimed Milk!', 3000)
 
     api.mockResolvedValueOnce(mk(1, 'Milk', { claimed_by_id: null }) as never)
