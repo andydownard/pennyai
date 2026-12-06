@@ -253,12 +253,10 @@ func TestPgcompatSubtle_InsertTableRegexpPicksTheTarget(t *testing.T) {
 	}
 }
 
-// Known pgcompat defects found while writing G24. Each test states the correct
-// behaviour and is skipped, because this lane changes tests only. Remove the
-// Skip when pgcompat.go is fixed (see BACKLOG follow-up).
+// pgcompat defects found while writing G24, fixed in Y9: each test states the
+// correct behaviour.
 
 func TestPgcompatKnownBug_QuestionMarkInDoubleQuotedIdentifier(t *testing.T) {
-	t.Skip("pgcompat bug: convertPlaceholders tracks only single quotes, so a ? inside a double-quoted identifier becomes $N and shifts every later placeholder")
 	got := convertPlaceholders(`SELECT "a?b" FROM t WHERE x = ?`)
 	if want := `SELECT "a?b" FROM t WHERE x = $1`; got != want {
 		t.Errorf("got %q, want %q", got, want)
@@ -266,7 +264,6 @@ func TestPgcompatKnownBug_QuestionMarkInDoubleQuotedIdentifier(t *testing.T) {
 }
 
 func TestPgcompatKnownBug_QuestionMarkInLineComment(t *testing.T) {
-	t.Skip("pgcompat bug: convertPlaceholders does not skip -- comments, so a ? in a comment becomes $N (Postgres then sees an unused or extra parameter)")
 	got := convertPlaceholders("SELECT 1 WHERE a = ? -- why?\n AND b = ?")
 	if want := "SELECT 1 WHERE a = $1 -- why?\n AND b = $2"; got != want {
 		t.Errorf("got %q, want %q", got, want)
@@ -274,9 +271,43 @@ func TestPgcompatKnownBug_QuestionMarkInLineComment(t *testing.T) {
 }
 
 func TestPgcompatKnownBug_InsertOrIgnoreWithReturningInsideLiteral(t *testing.T) {
-	t.Skip("pgcompat bug: convertInsertOrIgnore finds RETURNING with a plain substring search, so the word inside a string literal gets ON CONFLICT DO NOTHING spliced into the literal")
 	got := convertSQL(`INSERT OR IGNORE INTO t (a) VALUES ('RETURNING')`)
 	if want := `INSERT INTO t (a) VALUES ('RETURNING') ON CONFLICT DO NOTHING`; got != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
+}
+
+// The fixes above must not change how ? is treated outside identifiers and
+// comments, nor how a real RETURNING clause is placed.
+func TestPgcompat_PlaceholderScannerBoundaries(t *testing.T) {
+	for in, want := range map[string]string{
+		// -- inside a string literal is not a comment.
+		`SELECT '--x' WHERE a = ?`: `SELECT '--x' WHERE a = $1`,
+		// " inside a string literal does not open an identifier.
+		`SELECT 'say "hi?' WHERE a = ? AND b = ?`: `SELECT 'say "hi?' WHERE a = $1 AND b = $2`,
+		// ' inside an identifier does not open a string.
+		`SELECT "it's" FROM t WHERE a = ?`: `SELECT "it's" FROM t WHERE a = $1`,
+		// A doubled "" inside an identifier stays inside it.
+		`SELECT "a""?b" FROM t WHERE a = ?`: `SELECT "a""?b" FROM t WHERE a = $1`,
+		// A comment ends at the newline; a comment on the last line has no newline.
+		"SELECT ? -- c?\n, ? -- d?": "SELECT $1 -- c?\n, $2 -- d?",
+		// A single minus is arithmetic, not a comment.
+		`SELECT a - ? FROM t WHERE b = -?`: `SELECT a - $1 FROM t WHERE b = -$2`,
+	} {
+		if got := convertPlaceholders(in); got != want {
+			t.Errorf("convertPlaceholders(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestPgcompat_InsertOrIgnoreRealReturningStillPlaced(t *testing.T) {
+	got := convertSQL(`INSERT OR IGNORE INTO t (a) VALUES ('RETURNING') RETURNING id`)
+	if want := `INSERT INTO t (a) VALUES ('RETURNING') ON CONFLICT DO NOTHING RETURNING id`; got != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
+	// ON CONFLICT inside a literal does not suppress the clause.
+	got = convertSQL(`INSERT OR IGNORE INTO t (a) VALUES ('on conflict')`)
+	if want := `INSERT INTO t (a) VALUES ('on conflict') ON CONFLICT DO NOTHING`; got != want {
 		t.Errorf("got %q, want %q", got, want)
 	}
 }
