@@ -42,13 +42,56 @@ Lines the app ships (2026-12-05). Penny never repeats the server's own error tex
 - A settings save that failed: "Something went wrong. Try again."
 - A swap accept the server refuses as already accepted (409): "Something went wrong. Try again."
 - A brand's fully_free budget below one rebate plus the fee: "Budget must be at least $X: one $Y rebate plus the $Z platform fee." with the amounts filled in (W5; panel GO, Small, 2026-12-05).
+- A brand or admin budget cut below what the deal has committed: "Budget must be at least $X: $Y already spent plus $Z held for swaps awaiting a receipt." with the amounts filled in (Y14, PANEL-C). The admin page and the brand portal show the server's text as given.
+- A fully_free accept with no budget left to reserve: "Deal budget exhausted" (Y3).
+- Allergies and diets, more than 20 entries in a list or an entry over 40 characters: "Too many entries." (server 400; the app shows its generic failure line, open item). Over 30 saves an hour: "Too many requests. Give Penny a moment." (429).
+
+### The long-email reply (Y5; owner decision and panel GO WITH CONDITIONS, 2026-12-05)
+
+When an inbound email is still over 8,000 characters after cleaning, Penny processes the first part and sends one reply, from `noreply@groflo.io` (name "Groflo"), to the authenticated sender only. Subject and body are constants; nothing from the email is quoted.
+
+Subject: "Penny read only part of your email"
+
+```
+Hi,
+
+Your email was too long for me to read all of it. I read the first part and added what I found to your list.
+
+To add the rest, send it to me in a shorter email.
+
+Open your list: https://groflo.rallytasks.com
+
+Penny
+```
+
+The HTML part is the same text, one paragraph per `<p>`, with the address as a link.
 
 The L28 lines and the 8,000-character cap are the panel's (2026-12-02); Andy confirms them (INBOX.md).
 
 ## Shopping List Lines (2026-12-05)
 
-- **Swipe delete (G28):** "Removed {item}." with an "Undo" button in Penny's bar for 10 seconds. `{item}` is the name as the row shows it, brand first unless the name already holds it. Panel GO WITH CONDITIONS, 2026-12-05.
+- **Swipe delete (G28):** "Removed {item}." with an "Undo" button in Penny's bar for 5 seconds (owner decision 2026-12-05). `{item}` is the name as the row shows it, brand first unless the name already holds it. Panel GO WITH CONDITIONS, 2026-12-05.
 - **Claimed badge (G31):** a housemate's first name (cut to 12 characters plus "…"), "You" for your own claim, or "Claimed" when no name is known. The badge is hidden from screen readers; the row's Edit label adds ", {First} is getting this", ", you're getting this" or ", someone is getting this". Panel GO WITH CONDITIONS, 2026-12-05.
+
+## Swap Lines (2026-12-05)
+
+- **fully_free accept (Y14, PANEL-C):** "Nice swap! Snap your receipt within 24 hours to get your rebate." It replaces "It's FREE! Add {brand} {product} to your cart — scan your receipt after purchase to get ${amount} back." The server sends it as `penny_line`, and Penny types it.
+- **Earnings, a swap that ended (Y14, PANEL-C):** badge "Ended"; caption "This swap ended before your receipt came in, so there's no rebate this time. Next time, snap your receipt within 24 hours of accepting the swap."
+
+## Allergies and Diets (G30, PANEL-B item 2, 2026-12-05)
+
+Shipped word for word.
+
+- Penny, at the second item: "Does anyone in your household have a food allergy or special diet?" Buttons: "Yes" and "No".
+- After "No": "Got it. You can add them later in Penny settings."
+- After Save: "Got it. I'll remember that."
+- After a failed save: "Something went wrong. Try again."
+- Sheet title: "Allergies and diets". Line under it: "Penny keeps these out of your swaps and suggestions."
+- Section "Allergies", chips: Peanuts, Tree nuts, Milk, Eggs, Gluten, Soy, Fish, Shellfish, Sesame. Stored as `peanut`, `tree nut`, `milk`, `egg`, `gluten`, `soy`, `fish`, `shellfish`, `sesame`.
+- Section "Diets", chips: Vegetarian, Vegan, Halal, Kosher. Stored lowercase.
+- Text field label "Anything else to avoid?", placeholder "Like mustard or corn". Its words are saved as allergens.
+- Buttons: "Save" and "Cancel".
+- Settings row: "Allergies and diets", subtitle "Penny keeps these out of your swaps".
 
 ## Household, Not Family (B-R1, 2026-12-05)
 

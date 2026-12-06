@@ -1,6 +1,6 @@
 # Groflo Backlog
 
-**Last updated:** 2026-12-05 (backlog batch of 2026-12-05, lanes W1 to W14; owner questions in [INBOX.md](./INBOX.md), 2026-12-05 and 2026-12-03)
+**Last updated:** 2026-12-05 (backlog batch of 2026-12-05: lanes W1 to W14, then Y1 to Y15 on Andy's answers; owner questions in [INBOX.md](./INBOX.md), 2026-12-03)
 
 ---
 
@@ -17,7 +17,6 @@
 | G4 | Brand portal campaign lead hand-off | marketing/campaign-lead.mts redirects to brands.groflo.io but portal doesn't read params. | S |
 | G7 | Email campaign CRM integration | 13 templates ready in marketing/emails/. Need Klaviyo/SendGrid wiring. | M |
 | G22 | Marketing Home.tsx body copy + alt text sweep | Hero h2 fixed; body copy at line ~724 still reads as B2B SaaS. PMM/Brand PM pass. | S |
-| G30 | Penny dietary capture in onboarding | Priya dealbreaker: allergen field absent from OnboardingOverlay, so Penny has nothing to remember. Needs panel convene + `user_dietary_profiles` pre-pop. | M |
 | FE-4 (server half) | Server guard for /join: 409 needs_confirm when the caller's household has other members | No planner specified it with tests. L19 shipped the client prompt only: it warns from `GET /api/settings` and sends confirm_leave: true, and when that read fails it shows no warning (fails open). The server still moves anyone who posts a valid code. It changes the join contract for old clients, so it needs its own backward-compatibility test; Andy decides whether to build it (INBOX.md). | S |
 | G41 | Saved-list store pills load a saved list on every tap (FE-9) | Panel HOLD (2026-12-02): the tap-to-load is a feature with a defect inside it; the fix as written removed the feature. L30 merged without it. Since L27 (LST-10) a repeat load no longer raises quantities, so taps no longer double the list; a tap still adds the saved list's missing items to the shared list with no confirm. Andy decides: view switch only, or an explicit 'Add Costco list' action with a confirm. | S |
 
@@ -38,14 +37,13 @@
 | G27 | Comprehensive idempotency audit | Top-5-Damage-Risks #1. Every state-mutating handler needs dedup guard verified with negative-path test. PG-migration audit only covered the regression surface. | L |
 | G33 | Deal detail partial-fetch error state | Brand portal shows perpetual "Loading performance data…" when `/brand/deal-performance` or `/brand/optimize` fails silently. Show recoverable error banner instead. | S |
 | G34 | Deal save success toast | Budget/discount edits silently refresh with no confirmation feedback. Tamika: "Did I save that?" Add 2s success toast before refetch. | S |
-| REB-10, G32 | fully_free accepts reserve budget, so a deal cannot take more accepts than it can pay | Re-scored T1 -> T2: an appendix finding (unverified by the review, confirmed by the planner), and no client can complete a fully_free rebate today. Also waits on the receipt_grace_days decision. Since W1 (2026-12-05) `TestG32_FullyFreeConcurrentAcceptsAndVerifiesNeverOverspend` shows verification never spends past the budget, but every accept still passes; Andy decides: reserve the budget at accept, or warn before purchase (INBOX.md). | M |
 | OPS-11 | Marketing forms stop reporting false success (early-access email, campaign lead) | T2 marketing (no host attached today). | S |
 | OPS-12 | SECURITY.md tells the truth: real secret names, real rate limits, no audit_log, no pre-commit hook | Docs only; the end-of-run docs sweep will touch SECURITY.md for merged changes first. | S |
 | OPS-13 | Stale docs that contradict owner decisions: MUST_HAVES override header, SMS design decision, DEPLOYMENT build facts | Docs only. Its MUST_HAVES.md part ships with BRN-2 in L10. | S |
 | OPS-14 | Marketing home and footer stop selling texting, phone sign-up and the retired contact card | T2 marketing (no host attached today). Edits Home.tsx after OPS-6 and OPS-11. | S |
 | BRN-13 | Brand portal: real sign-in errors, session expiry returns to login, deal edits refresh and report failures | T2; the brand portal has no host attached, and it adds a test runner and changes a lockfile. | M |
 | G46 | Brand-by-chat misroute (FE-15) and name-question misroute (FE-14) | Panel HOLD (2026-12-02) on both, and L31 merged without them. Each fix as written removes a feature with a defect inside it (typing a brand; answering Penny's name question). Andy decides; the panel's conditions are in the lane record. | M |
-| G48 | Follow-ups from merged lanes (2026-12-02 to 2026-12-05) | See "Follow-ups from the 2026-12-02 remediation run" and "Follow-ups from the 2026-12-05 batch" below. | L |
+| G48 | Follow-ups from merged lanes (2026-12-02 to 2026-12-05, including Y1 to Y15) | See "Follow-ups from the 2026-12-02 remediation run" and "Follow-ups from the 2026-12-05 batch" below. | L |
 | G35 | Wire revenue events to timpager | **Moot 2026-10-03: the Timpager integration and `pushRevenueEvent` were removed.** Whether and how Groflo revenue reaches Rally is an open decision for Andy. Original note:  `pushRevenueEvent` has zero callers, so no Groflo revenue reaches timpager's revenue-events API and the 30% community share (removed by owner decision 2026-11-05) had nothing to compute from. Call it after rebate verify and after a brand deposit is credited, outside the wallet transaction, with the mandated `pennyai_{eventType}_{sourceRef}_{date}` key. The helper itself is correct and now tested (auth header, 409-as-idempotent-success, retry cap) — what is missing is the call site. Feature, not a bugfix. | M |
 
 ## P3 — Future
@@ -57,8 +55,6 @@
 | G19 | Circuit breaker for external services | Claude/Twilio/SendGrid down → fail fast. Timpager (separate repo) has B116 for same. | M |
 | G20 | Kroger MCP integration | Product images, correct logos, SKU-level data. | L |
 | G21 | Spanish language MVP | Multi-lingual Penny. CST solidarity principle. | L |
-| HYG-11 | Background goroutines recover from panics instead of killing the server | T3. Touches six files owned by other lanes; run after them. | M |
-| HYG-17 | POST /api/ab/event: allow only the test's key metric, clamp the value, one row per user per event, rate limit | T3. | S |
 | BRN-14 | Billing shows the server's total spent and a fresh balance | T2; depends on BRN-13, and its "total spent" is zero until REB-13 is decided. | S |
 | SIM-3 | Delete orphan and voided docs (11 files, about 4,150 lines); fix the one comment that cites them | T4 simplification, to run after every fix lane has merged (lane cap of 32 reached). | S |
 | SIM-4 | Frontend: delete dead style keys, an unused ref and 13 needless exports | T4 simplification, to run after every fix lane has merged (lane cap of 32 reached). | S |
@@ -96,7 +92,7 @@ Raw follow-ups from the go-live review. Not yet triaged into P0-P3.
 Raised by the lanes that merged. Not yet triaged into P0-P3.
 
 - **Money and swaps.** `decline_swap` stores a client-supplied item and deal id with no offer check, outside a transaction, ignoring errors (REB-D7). `verifySwapPurchases` still matches by substring; since REB-6 (W1) an empty offer field matches nothing, one line proves one swap and one swap event has one live rebate (see the 2026-12-05 follow-ups for what is left). `checkDealsForItems` ignores an error from the `offered` INSERT. The one-per-household fully_free gate can be bypassed by leaving the household (record the household on the accepted event). Seeded demo rows paused or exhausted at boot get no stamp, so a later admin reactivation is paused again on the next boot; swaps accepted against demo deals can still be verified by receipt (`handlers_receipt.go:228`). `TestFullyFree_BudgetExhaustedOnVerify` is vacuous for user-2. `admin_test.go:435` comment says seed data comes from `initDB`. The admin 409 shows "Failed to mark as paid"; `Payout` type in `admin/types.ts` lacks `rebate_ids` and types `user_id` as a number. `rebates_pending_cents` still sums unproven rows.
-- **Allergens.** The synonym map is one-directional and misses common forms ('tree-nuts', 'soybeans', 'soya', 'lactose', 'seafood', 'crustaceans', 'celiac'). `handlers_dietary.go` accepts empty allergens. `getHouseholdAllergens` hides read errors, so offer and accept cannot fail closed on a bad read.
+- **Allergens.** The synonym map is one-directional and misses common forms ('tree-nuts', 'soybeans', 'soya', 'lactose', 'seafood', 'crustaceans', 'celiac'). ~~`handlers_dietary.go` accepts empty allergens.~~ Fixed with G30 (Y13): PATCH drops blanks. `getHouseholdAllergens` hides read errors, so offer and accept cannot fail closed on a bad read.
 - **Points.** Sock-puppet farming: each fresh account still earns its one referrer 10 points (PTS-7). `settings_test.go:970` comment still says "referral_points convert to a $10 Venmo payout". `handleInvite` creates a solo household before its rate-limit check. A solo user can no longer revoke invites or share links by leaving; consider an explicit revoke.
 - **Brand portal.** Register is check-then-insert (a race gives 500, not 409) and writes three tables without a transaction; founding-badge count is check-then-act. Category report and competitive-position aggregates still count pending, rejected and paused deals. `POST /brand/subscription` has no rate limit. Brand feedback's hourly cap is check-then-act, and open registration allows 10 GitHub issues an hour per account. `handleBrandExport` swallows query and scan errors after the header. `getClientIP` trusts the leftmost `X-Forwarded-For` (HYG-D7).
 - **Inbound email and AI.** `inbound_emails` is never pruned; store a SHA-256 of the Message-ID as the key; include image digests in the fallback hash. Emails over the hourly cap are dropped without telling the sender. `users.email` is not unique.
@@ -114,24 +110,18 @@ Raised by the lanes that merged. Not yet triaged into P0-P3.
 
 ## Follow-ups from the 2026-12-05 batch
 
-Raised by the lanes that merged (W1 to W14). Not yet triaged into P0-P3.
+Raised by the lanes that merged (W1 to W14, then Y1 to Y15). Not yet triaged into P0-P3. Items the Y lanes closed are in Shipped.
 
 - **Swaps (W10, W1, W5).**
   - A 409 on swap accept shows "Something went wrong. Try again." and leaves the card, so the shopper can loop on it (needs a panel).
   - The SwapCard double-tap test is weak.
-  - Exclude 'duplicate' rows from user-facing rebate sums and lists and from `GET /api/swap-claims`.
-  - The G32 decision: reserve the budget at accept, or warn before purchase (Andy; REB-10).
   - `fullyFreeReceiptPrice` should use `swap_claims.line_item_id`.
   - An old receipt can still prove a newer swap.
   - One paper receipt can still serve two accounts.
   - The admin deal PUT has no fully_free budget rule.
-  - The brand portal's `saveDealField` swallows errors; it must show them before the portal exposes fully_free.
 - **Chat (W8).**
   - The 8-second nudge's Try again is inert; consider dropping it (panel).
   - After a too-long refusal the text is gone from the box.
-- **Inbound email (W3).**
-  - An oversized attachment's filename is logged (`handlers_webhook.go` ~190).
-  - The sender of an over-cap email is not told (Andy and panel).
 - **Claimed badge (W14).**
   - Trim the first name by grapheme (`Intl.Segmenter`), not by code point.
   - `ItemEditSheet` shows " is getting this" when the claimer has no name.
@@ -140,32 +130,50 @@ Raised by the lanes that merged (W1 to W14). Not yet triaged into P0-P3.
   - The brand portal footer says "The AI shopping list for families" (`frontend-brand/src/App.tsx:432`; needs a panel).
   - Marketing pages still say "families".
 - **AI (W2).**
-  - Operator-side 400, 401 and 404 from Anthropic (billing, a revoked key, a retired model) no longer fall back (Andy).
-  - receipt_unverified uses up one of the 3 daily receipt slots and the app says "Try a clearer photo?", which misleads during an outage.
-  - `processReceiptEnhanced` still uses the fallback chain.
+  - On receipt_unverified the app says "Try a clearer photo?", which misleads during an outage. (Since Y4 a provider-side failure no longer uses a daily slot.)
   - LST-13 step 3 is still open.
-- **Item sheet (W9).** Close the item sheet when its item leaves the list.
 - **Swipe delete (W12).**
   - Deleting from the edit sheet has no undo.
   - The name auto-save test in `profile.spec.ts` is flaky in the full suite.
 - **Clear list (W7).**
-  - The other clear callers (the App.tsx toast, save-then-clear, `DoneSummaryModal`) send no ids.
   - `POST /api/list/restore` is not idempotent.
-  - A chime on first load with checked items can hide Penny's question buttons.
-- **Tests and lint (W11, W4).**
-  - Fix the three pgcompat bugs and un-skip their tests.
-  - Add "family" to `lint-vocab.mjs` and run it in CI.
-  - `TestReceipt_ForgeryDetected_ReturnsRejection` gets 429 when the receipt tests share a process (the receipt limiter is shared).
-- **Metrics and limiters (W6).**
-  - `adminPayoutLimiter` is not pruned.
-  - The `user_activity_days` backfill runs at every boot.
-  - Churn still uses sign-in time.
+- **Metrics (W6).** Churn still uses sign-in time.
+- **Second batch (Y1 to Y15).**
+  - A/B analysis compares the mean among converters, so a count metric never shows a winner.
+  - `formatTripTime` shows a trip dated today as "Tomorrow".
+  - The learning job can re-cache a stale household context during a join or leave.
+  - `htmlToText`: a nested hidden element of the same name can leak its text.
+  - A future `go` statement could skip `safeGo`; add a lint test.
+  - `receipt_grace_days` is not enforced and contradicts the 24-hour window.
+  - `SwapCard` has no fully_free branch.
+  - The brand portal's "remaining" ignores reserved money.
+  - `handleListSwaps`' budget predicate differs from the offer filter.
+  - Stranded pending fully_free rebates: backfill or retry them (Andy).
+  - Should a receipt postdate the swap accept? (Andy)
+  - Chat and receipt check-off should gate on `RowsAffected`.
+  - `recordSignal` stores allergen values.
+  - Two open dietary sheets can overwrite each other.
+  - A 400 "Too many entries." shows a generic error.
+  - How to show `checked_by` (panel).
+  - `claimed_by` has the same cross-household exposure `checked_by` was built to avoid.
 
 ## Shipped
 
 | # | What | When |
 |---|------|------|
-| G28 | Swipe delete waits 10 seconds with Undo in Penny's bar; one DELETE, never a restore (W12; panel GO WITH CONDITIONS) | 2026-12-05 |
+| G28 (window) | Swipe delete Undo window is 5 seconds (Y1; owner decision 2026-12-05) | 2026-12-05 |
+| — | The item sheet closes when its item leaves the list; "Clear checked items", save-then-clear and `DoneSummaryModal` send the ids shown; ambient chimes are skipped while Penny asks a question (Y1, Y15) | 2026-12-05 |
+| — | `list_items.checked_by` and `checked_at` record who checked an item off; chat check and uncheck are household-scoped and conditional (Y2; owner decision 2026-12-05; no UI yet) | 2026-12-05 |
+| REB-10, G32 | A fully_free accept reserves rebate plus fee for 24 hours; verify consumes the hold; a sweep releases each lapsed hold once (Y3; owner decision 2026-12-05) | 2026-12-05 |
+| — | Billing, key and model errors fall back to the next provider; a provider-side receipt failure gives its slot back; receipt extraction is Anthropic-only (Y4; owner decision 2026-12-05) | 2026-12-05 |
+| — | Inbound email is cleaned before the 8,000-character cap; longer text is cut and processed, with one guarded reply; attachment names leave the logs (Y5; owner decision 2026-12-05, panel GO WITH CONDITIONS) | 2026-12-05 |
+| — | 'duplicate' rebate and claim rows leave user-facing sums and lists (Y6) | 2026-12-05 |
+| HYG-11 | Background goroutines recover from panics; `adminPayoutLimiter` pruned; the activity backfill runs only on an empty table (Y7) | 2026-12-05 |
+| HYG-17 | `POST /api/ab/event` stores only the key metric, one row per user per event, value clamped, 60 a minute (Y8) | 2026-12-05 |
+| — | Three pgcompat bugs fixed and their tests un-skipped; custom `http.Transport` forbidden in production code; receipt tests isolated; `lint:vocab` blocks "family" and runs in CI (Y9) | 2026-12-05 |
+| G30 | Penny asks about allergies and diets at the second item; "Allergies and diets" sheet and Settings row; household allergens reach Penny (Y13; panel GO WITH CONDITIONS) | 2026-12-05 |
+| — | The scan job verifies fully_free rebates; a late refused rebate ends; no budget cut below spent plus reserved; 24-hour accept line (Y14; owner decisions 2026-12-05, PANEL-C) | 2026-12-05 |
+| G28 | Swipe delete waits 10 seconds with Undo in Penny's bar; one DELETE, never a restore (W12; panel GO WITH CONDITIONS; the window is 5 s since Y1) | 2026-12-05 |
 | G29 | Swap accept sends one request per tap; a 409 shows the generic toast (W10) | 2026-12-05 |
 | G31 | The claimed badge names who is getting the item; the Edit label says it aloud (W14; panel GO WITH CONDITIONS) | 2026-12-05 |
 | — | Chat Try again sends once; a message over 8,000 characters gets the server's sentence and no button (W8) | 2026-12-05 |

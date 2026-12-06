@@ -231,6 +231,28 @@ The server logs a warning, and still boots, when `EMAIL_WEBHOOK_SECRET` is empty
 10. To grant a brand premium until a grant path exists: `INSERT INTO brand_subscriptions (brand_user_id, tier) VALUES (<id>, 'premium') ON CONFLICT (brand_user_id) DO UPDATE SET tier = 'premium'`.
 11. Uptime: leave `UPTIME_AUTO_REDEPLOY` unset unless Andy decides otherwise; add the Cloudflare skip rule and `UPTIME_BYPASS_TOKEN` if real health checks are wanted; stale `downtime` issues close on the first run that sees the app up, or close them by hand.
 
+
+### Operator actions after the 2026-12-05 batch
+
+1. **SendGrid headers.** After deploy, send one long test email (over 8,000 characters after cleaning, with no quoted history) from an address on a user account, and check that SendGrid accepts the reply with its custom headers (`Auto-Submitted`, `In-Reply-To`, `References`) and that one reply arrives. Look for `[email] reply sent for user <id>` or `[email] reply failed for user <id>` in the logs. A rejected send is already claimed and is never retried, so that user gets no reply for 24 hours.
+2. **A/B events (HYG-17, Y8).** On boot, before the unique index `idx_ab_events_one_per_user` (`test_name, user_id, event`) is built, every repeat row in `ab_events` after the first gets its `event` renamed to `<event>:dup:<id>`. Nothing is deleted, and renamed rows no longer count as the key metric. A failed rename is logged as `[schema] WARNING HYG-17 ab_events dedupe failed`. Rollback: reverting the code leaves the index in place, so the old handler's repeat inserts fail on it.
+3. **Stranded fully_free rebates.** Rebates accepted before Y14 may be `pending_purchase` though the shopper's receipt already verified the swap. Count them:
+
+   ```sql
+   SELECT sr.id, sr.user_id, sr.deal_id, sr.created_at
+   FROM swap_rebates sr
+   JOIN brand_deals bd ON bd.id = sr.deal_id
+   WHERE sr.status = 'pending_purchase'
+     AND bd.deal_type = 'fully_free'
+     AND EXISTS (SELECT 1 FROM swap_claims sc
+                 WHERE sc.swap_event_id = sr.swap_event_id
+                   AND sc.user_id = sr.user_id
+                   AND sc.status = 'verified');
+   ```
+
+   Report the count to Andy, who decides whether to backfill or retry them (BACKLOG.md).
+4. **Background panics (HYG-11, Y7).** A panic in a background job now logs `[panic] background <name>` with a stack trace and goes to Sentry instead of stopping the server; watch for it. The fully_free reservation sweep and the long-email reply recover on their own and log without a stack trace or Sentry.
+
 ---
 
 ## Setting Up a New Railway Service
