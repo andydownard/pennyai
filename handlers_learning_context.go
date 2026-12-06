@@ -137,7 +137,7 @@ func (s *Server) learningContext(userID string, useCache bool) string {
 	var allergens, diets string
 	s.db.QueryRow("SELECT COALESCE(allergens, '[]'), COALESCE(diets, '[]') FROM user_dietary_profiles WHERE user_id = ?", userID).Scan(&allergens, &diets)
 	if allergens != "[]" && allergens != "" {
-		parts = append(parts, fmt.Sprintf("- Allergens: %s — NEVER suggest products containing these", promptField(allergens, 300)))
+		parts = append(parts, fmt.Sprintf("- Allergens: %s", promptField(allergens, 300)))
 	}
 	if diets != "[]" && diets != "" {
 		parts = append(parts, fmt.Sprintf("- Dietary preferences: %s", promptField(diets, 300)))
@@ -145,9 +145,9 @@ func (s *Server) learningContext(userID string, useCache bool) string {
 
 	// Penny slider position (fetched in the combined user lookup above)
 	if slider <= 8 {
-		parts = append(parts, "- Strongly prefers savings over convenience — suggest budget options")
+		parts = append(parts, "- Strongly prefers savings over convenience")
 	} else if slider >= 22 {
-		parts = append(parts, "- Strongly prefers convenience over savings — suggest premium/quality options")
+		parts = append(parts, "- Strongly prefers convenience over savings")
 	}
 
 	// Household context (household id fetched in the combined user lookup above)
@@ -166,7 +166,7 @@ func (s *Server) learningContext(userID string, useCache bool) string {
 		for _, n := range nudges {
 			nudgeItems = append(nudgeItems, fmt.Sprintf("%s (%d days overdue)", promptField(n.ItemName, 100), n.DaysOverdue))
 		}
-		parts = append(parts, "- Items due for restock: "+strings.Join(nudgeItems, ", ")+" — gently remind the user if relevant")
+		parts = append(parts, "- Items due for restock: "+strings.Join(nudgeItems, ", "))
 	}
 
 	if len(parts) == 0 {
