@@ -38,7 +38,7 @@
 | G27 | Comprehensive idempotency audit | Top-5-Damage-Risks #1. Every state-mutating handler needs dedup guard verified with negative-path test. PG-migration audit only covered the regression surface. | L |
 | G33 | Deal detail partial-fetch error state | Brand portal shows perpetual "Loading performance data…" when `/brand/deal-performance` or `/brand/optimize` fails silently. Show recoverable error banner instead. | S |
 | G34 | Deal save success toast | Budget/discount edits silently refresh with no confirmation feedback. Tamika: "Did I save that?" Add 2s success toast before refetch. | S |
-| REB-10 | fully_free accepts reserve budget, so a deal cannot take more accepts than it can pay | Re-scored T1 -> T2: an appendix finding (unverified by the review, confirmed by the planner), and no client can complete a fully_free rebate today. Also waits on the receipt_grace_days decision. Since W1 (2026-12-05) `TestG32_FullyFreeConcurrentAcceptsAndVerifiesNeverOverspend` shows verification never spends past the budget, but every accept still passes; Andy decides: reserve the budget at accept, or warn before purchase (INBOX.md). | M |
+| REB-10, G32 | fully_free accepts reserve budget, so a deal cannot take more accepts than it can pay | Re-scored T1 -> T2: an appendix finding (unverified by the review, confirmed by the planner), and no client can complete a fully_free rebate today. Also waits on the receipt_grace_days decision. Since W1 (2026-12-05) `TestG32_FullyFreeConcurrentAcceptsAndVerifiesNeverOverspend` shows verification never spends past the budget, but every accept still passes; Andy decides: reserve the budget at accept, or warn before purchase (INBOX.md). | M |
 | OPS-11 | Marketing forms stop reporting false success (early-access email, campaign lead) | T2 marketing (no host attached today). | S |
 | OPS-12 | SECURITY.md tells the truth: real secret names, real rate limits, no audit_log, no pre-commit hook | Docs only; the end-of-run docs sweep will touch SECURITY.md for merged changes first. | S |
 | OPS-13 | Stale docs that contradict owner decisions: MUST_HAVES override header, SMS design decision, DEPLOYMENT build facts | Docs only. Its MUST_HAVES.md part ships with BRN-2 in L10. | S |
@@ -172,13 +172,13 @@ Raised by the lanes that merged (W1 to W14). Not yet triaged into P0-P3.
 | B-R1 | "Household" or "someone", not "family", in user-facing copy; a test blocks the word (W13; panel GO WITH CONDITIONS) | 2026-12-05 |
 | B-R3 | Inbound email text capped at 8,000 characters; email and parse logs carry no user text or address (W3) | 2026-12-05 |
 | B-R5 | fully_free rebate capped at $100.00; budget must cover one rebate plus the fee (W5; message panel GO) | 2026-12-05 |
-| REB-6, G32 | One verified claim per swap, one per receipt line, one receipt per image, one live rebate per swap event, enforced by unique indexes; G32 pinned by a test (W1) | 2026-12-05 |
+| REB-6 | One verified claim per swap, one per receipt line, one receipt per image, one live rebate per swap event, enforced by unique indexes (W1) | 2026-12-05 |
 | HYG-12, HYG-13, HYG-14, LST-13 (steps 2 and 4), LST-14 | AI fallbacks receive images and run only on transient failures; the receipt verdict comes from Anthropic only; learned context fenced (W2) | 2026-12-05 |
 | FE-19, FE-6 | The item sheet reads the item from the list; the invite QR carries the household join link (W9) | 2026-12-05 |
 | LST-8, B-R2 | Clear stashes exactly what it deletes; undo takes the stash once; Penny's clear buttons send the ids she counted (W7) | 2026-12-05 |
 | G24, G26, SIM-12 | pgcompat edge-case tests (three known bugs recorded as skipped); `npm run lint:vocab` (not in CI); SIM-12 already covered by `parse_async_guard_test.go` (W11) | 2026-12-05 |
 | HYG-16 | DAU, WAU and MAU count activity days; four more limiters pruned; CohortsTab shows the ISO week (W6) | 2026-12-05 |
-| B-R4, HYG-10 | Brand digest tests send nothing; the Go suite blocks real network egress; Stripe Checkout has a 15 s timeout (W4) | 2026-12-05 |
+| B-R4, HYG-10 | Brand digest tests never reach SendGrid and pin one send per period; Go tests fail on any non-loopback request through `http.DefaultTransport`; Stripe Checkout has a 15 s timeout (W4) | 2026-12-05 |
 | BRN-9, BRN-11 | Brand deal create and edit validate money, allow only pause and resume, and send edited live deals back to review; bug reports rate limited and deduped (L12; BRN-9 panel GO WITH CONDITIONS) | 2026-12-04 |
 | PLT-8, PLT-10, PLT-11, HYG-18 | Logo proxy, HTTP server and SendGrid calls bounded; expired brand sessions and limiter entries pruned (L24) | 2026-12-04 |
 | FE-4, FE-5, FE-25 | A share or join link never joins silently: it asks first and warns before leaving a household; the list, the household and the live stream follow a join (L19; panel GO WITH CONDITIONS; server half of FE-4 open) | 2026-12-04 |

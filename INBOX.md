@@ -12,7 +12,7 @@ Shipped behaviour is in BACKLOG.md (Shipped, and the 2026-12-05 follow-ups), DES
 - **House emoji.** The onboarding "Shop together" step now shows a house (🏠) instead of the family emoji. Keep it?
 - **checked_by column.** The list records who claimed an item but not who checked it off. Add a `checked_by` column?
 - **G32 reservation.** fully_free accepts reserve no budget, so more shoppers can accept than the budget pays; verification never overspends. Reserve the budget at accept, or warn before purchase (REB-10)?
-- **AI fallback on billing or key errors.** Only transport errors, 408, 429 and 5xx fall back now. Should Anthropic's 400, 401 or 404 for a billing problem, a revoked key or a retired model fall back too?
+- **AI fallback on billing or key errors.** Only transport errors, 408, 429, 5xx and unreadable or empty replies fall back now. Should Anthropic's 400, 401 or 404 for a billing problem, a revoked key or a retired model fall back too?
 - **Over-cap email.** An inbound email over 8,000 characters is dropped with no reply. Should Penny tell the sender?
 
 ## 2026-12-03 — Decisions for Andy (review remediation run of 2026-12-02)
