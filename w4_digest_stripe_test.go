@@ -211,34 +211,11 @@ func TestEgressGuard_IsInstalled(t *testing.T) {
 	}
 }
 
-// stubAsyncAnthropic points anthropicBaseURL at a local server that answers
-// 500, for tests whose handler starts an async Anthropic call (the enhanced
-// receipt pass). Each request arriving is signalled on the returned channel.
-// Pair it with awaitAsyncAnthropic so the test waits for the call before the
-// cleanup restores anthropicBaseURL.
-func stubAsyncAnthropic(t *testing.T) chan struct{} {
-	t.Helper()
-	t.Setenv("GEMINI_API_KEY", "")
-	t.Setenv("OPENAI_API_KEY", "")
-	arrived := make(chan struct{}, 16)
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusInternalServerError)
-		w.Write([]byte(`{"error":"stub"}`))
-		arrived <- struct{}{}
-	}))
-	t.Cleanup(srv.Close)
-	old := anthropicBaseURL
-	anthropicBaseURL = srv.URL
-	t.Cleanup(func() { anthropicBaseURL = old })
-	return arrived
-}
-
-// awaitAsyncAnthropic waits until the stub has seen one request.
-func awaitAsyncAnthropic(t *testing.T, arrived chan struct{}) {
-	t.Helper()
-	select {
-	case <-arrived:
-	case <-time.After(10 * time.Second):
-		t.Errorf("the async Anthropic call never reached the local stub")
+func TestAIBaseURLsDefaultToLocalOfflineServer(t *testing.T) {
+	if anthropicBaseURL != testAIOffline.URL || geminiBaseURL != testAIOffline.URL {
+		t.Fatalf("anthropicBaseURL=%q geminiBaseURL=%q, want the local offline server %q", anthropicBaseURL, geminiBaseURL, testAIOffline.URL)
+	}
+	if _, err := callWithFallback(Simple, "test-key", "system", "hi", 10); err == nil {
+		t.Fatal("call against the offline server succeeded, want an error")
 	}
 }

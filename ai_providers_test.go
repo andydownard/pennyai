@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"strings"
 	"sync"
 	"testing"
 )
@@ -255,9 +256,9 @@ func TestCallWithFallback_AnthropicFailsGeminiSucceeds(t *testing.T) {
 	var hosts []string
 	stubDefaultTransport(t, func(r *http.Request) (*http.Response, error) {
 		mu.Lock()
-		hosts = append(hosts, r.URL.Host)
+		hosts = append(hosts, aiProviderOf(r))
 		mu.Unlock()
-		if r.URL.Host == "generativelanguage.googleapis.com" {
+		if strings.HasSuffix(r.URL.Path, ":generateContent") {
 			b, _ := json.Marshal(map[string]interface{}{
 				"candidates": []map[string]interface{}{
 					{"content": map[string]interface{}{
@@ -279,9 +280,23 @@ func TestCallWithFallback_AnthropicFailsGeminiSucceeds(t *testing.T) {
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	if len(hosts) == 0 || hosts[0] != "api.anthropic.com" || hosts[len(hosts)-1] != "generativelanguage.googleapis.com" {
+	if len(hosts) == 0 || hosts[0] != "anthropic" || hosts[len(hosts)-1] != "gemini" {
 		t.Fatalf("providers called %v, want Anthropic first and Gemini last", hosts)
 	}
+}
+
+// aiProviderOf names the provider a request is for, from its path (the base
+// URLs point at local servers in tests).
+func aiProviderOf(r *http.Request) string {
+	switch {
+	case strings.HasSuffix(r.URL.Path, "/v1/messages"):
+		return "anthropic"
+	case strings.HasSuffix(r.URL.Path, ":generateContent"):
+		return "gemini"
+	case strings.HasSuffix(r.URL.Path, "/v1/chat/completions"):
+		return "openai"
+	}
+	return r.URL.Host + r.URL.Path
 }
 
 func TestCallWithFallback_NoProviders(t *testing.T) {
@@ -313,8 +328,8 @@ func TestCallWithFallback_ProviderChainOrder(t *testing.T) {
 	var hosts []string
 	stubDefaultTransport(t, func(r *http.Request) (*http.Response, error) {
 		mu.Lock()
-		if len(hosts) == 0 || hosts[len(hosts)-1] != r.URL.Host {
-			hosts = append(hosts, r.URL.Host)
+		if p := aiProviderOf(r); len(hosts) == 0 || hosts[len(hosts)-1] != p {
+			hosts = append(hosts, p)
 		}
 		mu.Unlock()
 		return stubResponse(500, `{"error":"down"}`), nil
@@ -329,7 +344,7 @@ func TestCallWithFallback_ProviderChainOrder(t *testing.T) {
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	want := []string{"api.anthropic.com", "generativelanguage.googleapis.com", "api.openai.com"}
+	want := []string{"anthropic", "gemini", "openai"}
 	if fmt.Sprint(hosts) != fmt.Sprint(want) {
 		t.Fatalf("providers called in order %v, want %v", hosts, want)
 	}

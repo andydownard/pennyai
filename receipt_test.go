@@ -19,9 +19,6 @@ import (
 
 func TestReceipt_ProcessAndCheckOff(t *testing.T) {
 	server := newTestServer(t)
-	// The async enhanced pass calls Anthropic; answer it locally, never the real API.
-	enhanced := stubAsyncAnthropic(t)
-	defer awaitAsyncAnthropic(t, enhanced)
 
 	server.db.Exec("INSERT INTO users (id, phone) VALUES ('user-1', '5551234567')")
 	token, _ := server.sessions.CreateSession("user-1", "5551234567", "phone")
@@ -74,9 +71,6 @@ func TestReceipt_ProcessAndCheckOff(t *testing.T) {
 
 func TestReceipt_DuplicateDedup(t *testing.T) {
 	server := newTestServer(t)
-	// The async enhanced pass calls Anthropic; answer it locally, never the real API.
-	enhanced := stubAsyncAnthropic(t)
-	defer awaitAsyncAnthropic(t, enhanced)
 
 	server.db.Exec("INSERT INTO users (id, phone) VALUES ('user-1', '5551234567')")
 	token, _ := server.sessions.CreateSession("user-1", "5551234567", "phone")

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"sort"
 	"strings"
@@ -33,9 +34,25 @@ type egressGuard struct {
 
 var testEgressGuard *egressGuard
 
+// testAIOffline answers every request with 503. newTestServer configures an
+// Anthropic key ("test-key"), so code paths that call Anthropic on their own
+// (the random Penny quote, the async enhanced receipt pass) would otherwise
+// reach the real API from any test that did not stub it. For the whole run
+// the Anthropic and Gemini base URLs default to this local server; tests that
+// need a specific answer still point them at their own stub and restore this
+// default after.
+var testAIOffline *httptest.Server
+
 func init() {
 	testEgressGuard = &egressGuard{next: http.DefaultTransport, blocked: map[string]int{}}
 	http.DefaultTransport = testEgressGuard
+
+	testAIOffline = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusServiceUnavailable)
+		w.Write([]byte(`{"error":"AI is offline in tests"}`))
+	}))
+	anthropicBaseURL = testAIOffline.URL
+	geminiBaseURL = testAIOffline.URL
 }
 
 // isLoopbackHost reports whether host (no port) names this machine.
