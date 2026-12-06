@@ -1,0 +1,106 @@
+import { test, expect, type Page, type Request } from '@playwright/test'
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
+import { QRCodeSVG } from 'qrcode.react'
+import { login } from './helpers'
+
+// The "Invite your household" sheet's QR code carries the household join link,
+// the same link its button shares. It used to carry a Share & Earn referral
+// link, so a scan never joined anyone. Minting a join link is a server mutation
+// (an invites row, counted against the daily invite limit), so the sheet mints
+// one when it opens and the button reuses it: one POST per sheet.
+
+const isInvitePost = (req: Request) =>
+  req.method() === 'POST' && new URL(req.url()).pathname === '/api/settings/invite'
+
+function watchInvitePosts(page: Page): Request[] {
+  const seen: Request[] = []
+  page.on('request', req => { if (isInvitePost(req)) seen.push(req) })
+  return seen
+}
+
+/**
+ * The dark cells of the QR code qrcode.react draws for value, with the sheet's
+ * settings, as "x,y" over the whole grid (margin included), and the grid size.
+ * Its SVG path lists each run of dark cells as M<x> <y>h<len>.
+ */
+function expectedCells(value: string): { cells: Set<string>; numCells: number } {
+  const svg = renderToStaticMarkup(createElement(QRCodeSVG, { value, level: 'M', marginSize: 2 }))
+  const numCells = Number(svg.match(/viewBox="0 0 (\d+) \d+"/)![1])
+  const paths = [...svg.matchAll(/ d="([^"]+)"/g)].map(m => m[1])
+  const dark = paths[paths.length - 1]
+  const cells = new Set<string>()
+  for (const m of dark.matchAll(/M(\d+)[ ,](\d+)\s*h(\d+)/g)) {
+    const [x, y, len] = [Number(m[1]), Number(m[2]), Number(m[3])]
+    for (let i = 0; i < len; i++) cells.add(`${x + i},${y}`)
+  }
+  return { cells, numCells }
+}
+
+/** The dark cells of the QR canvas on the page, sampled at each cell's centre. */
+async function drawnCells(page: Page, numCells: number): Promise<Set<string>> {
+  const dark = await page.getByTestId('invite-qr').evaluate((el, n) => {
+    const canvas = el as HTMLCanvasElement
+    const ctx = canvas.getContext('2d')!
+    const { data } = ctx.getImageData(0, 0, canvas.width, canvas.height)
+    const cell = canvas.width / n
+    const out: string[] = []
+    for (let y = 0; y < n; y++) {
+      for (let x = 0; x < n; x++) {
+        const px = Math.floor((x + 0.5) * cell)
+        const py = Math.floor((y + 0.5) * cell)
+        if (data[(py * canvas.width + px) * 4 + 3] > 128) out.push(`${x},${y}`)
+      }
+    }
+    return out
+  }, numCells)
+  return new Set(dark)
+}
+
+test.describe('invite sheet QR', () => {
+  test('encodes the household join link, minted once per sheet; the button shares the same link', async ({ page, context }) => {
+    await context.grantPermissions(['clipboard-read', 'clipboard-write'])
+    await login(page)
+    const posts = watchInvitePosts(page)
+
+    await page.goto('/share')
+    const open = page.getByRole('button', { name: 'Invite your family to this list' })
+    await expect(open).toBeVisible({ timeout: 10_000 })
+
+    const minted = page.waitForResponse(res => isInvitePost(res.request()))
+    await open.click()
+    const res = await minted
+    expect(res.status()).toBe(200)
+    const link = (await res.json()).link as string
+    expect(new URL(link).pathname).toMatch(/^\/join\/[0-9a-f]{32}$/)
+
+    const qr = page.getByTestId('invite-qr')
+    await expect(qr).toBeVisible()
+    // The canvas draws exactly the QR code for the minted join link.
+    const want = expectedCells(link)
+    const got = await drawnCells(page, want.numCells)
+    expect(got.size).toBe(want.cells.size)
+    expect([...got].filter(c => !want.cells.has(c))).toEqual([])
+
+    // The sheet's button shares that same link; it mints nothing more.
+    await page.getByRole('button', { name: 'Invite your household' }).click()
+    await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(link)
+    expect(posts).toHaveLength(1)
+  })
+
+  test('closing and reopening the sheet without sharing mints nothing new', async ({ page }) => {
+    await login(page)
+    const posts = watchInvitePosts(page)
+    await page.goto('/share')
+    const open = page.getByRole('button', { name: 'Invite your family to this list' })
+    await expect(open).toBeVisible({ timeout: 10_000 })
+
+    await open.click()
+    await expect(page.getByTestId('invite-qr')).toBeVisible()
+    await page.mouse.click(10, 10) // the backdrop closes the sheet
+    await expect(page.getByTestId('invite-qr')).toBeHidden()
+    await open.click()
+    await expect(page.getByTestId('invite-qr')).toBeVisible()
+    expect(posts).toHaveLength(1)
+  })
+})
