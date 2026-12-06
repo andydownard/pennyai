@@ -373,6 +373,31 @@ func (s *Server) setListItemFlag(column string, target bool, id int, whereClause
 	return n > 0, nil
 }
 
+// setListItemChecked atomically sets checked on a household item and records
+// who checked it. A check sets checked_by to actorID; an uncheck clears it.
+// The UPDATE fires only when the state changes, so a repeat check keeps the
+// first checker (and checked_at) and returns changed=false.
+func (s *Server) setListItemChecked(target bool, actorID string, id int, whereClause string, whereArgs []interface{}) (bool, error) {
+	var query string
+	var args []interface{}
+	if target {
+		query = "UPDATE list_items SET checked = 1, checked_by = ?, checked_at = CURRENT_TIMESTAMP WHERE id = ? AND checked <> 1 AND " + whereClause
+		args = append([]interface{}{actorID, id}, whereArgs...)
+	} else {
+		query = "UPDATE list_items SET checked = 0, checked_by = NULL, checked_at = NULL WHERE id = ? AND checked <> 0 AND " + whereClause
+		args = append([]interface{}{id}, whereArgs...)
+	}
+	res, err := s.db.Exec(query, args...)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	return n > 0, nil
+}
+
 // handleListToggle handles PATCH /api/list/{id}/toggle
 // Optional body {"checked": true|false} sets the state; no body flips it.
 func (s *Server) handleListToggle(w http.ResponseWriter, r *http.Request, id int) {
@@ -388,11 +413,14 @@ func (s *Server) handleListToggle(w http.ResponseWriter, r *http.Request, id int
 	if req.Checked == nil {
 		toggleArgs := append([]interface{}{id}, whereArgs...)
 		_, err = s.db.Exec(
-			"UPDATE list_items SET checked = 1 - checked WHERE id = ? AND "+whereClause,
-			toggleArgs...,
+			"UPDATE list_items SET checked = 1 - checked, "+
+				"checked_by = CASE WHEN checked = 0 THEN ? ELSE NULL END, "+
+				"checked_at = CASE WHEN checked = 0 THEN CURRENT_TIMESTAMP ELSE NULL END "+
+				"WHERE id = ? AND "+whereClause,
+			append([]interface{}{session.UserID}, toggleArgs...)...,
 		)
 	} else {
-		changed, err = s.setListItemFlag("checked", *req.Checked, id, whereClause, whereArgs)
+		changed, err = s.setListItemChecked(*req.Checked, session.UserID, id, whereClause, whereArgs)
 	}
 	if err != nil {
 		dbError(w, err, "We couldn't save your item right now. Please try again.")
@@ -1119,18 +1147,22 @@ func (s *Server) handleListRestore(w http.ResponseWriter, r *http.Request) {
 			dept = "Other"
 		}
 		checked := 0
+		// A restored checked item is credited to the user who restored it.
+		var checkedBy, checkedAt interface{}
 		if item.Checked {
 			checked = 1
+			checkedBy = session.UserID
+			checkedAt = time.Now().UTC()
 		}
 		urgent := 0
 		if item.Urgent {
 			urgent = 1
 		}
 		_, err := s.db.Exec(
-			`INSERT INTO list_items (user_id, name, brand, department, quantity, size, notes, checked, urgent, source)
-			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'app')`,
+			`INSERT INTO list_items (user_id, name, brand, department, quantity, size, notes, checked, urgent, source, checked_by, checked_at)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'app', ?, ?)`,
 			session.UserID, strings.TrimSpace(item.Name), strings.TrimSpace(item.Brand),
-			dept, qty, strings.TrimSpace(item.Size), strings.TrimSpace(item.Notes), checked, urgent,
+			dept, qty, strings.TrimSpace(item.Size), strings.TrimSpace(item.Notes), checked, urgent, checkedBy, checkedAt,
 		)
 		if err != nil {
 			dbError(w, err, "We couldn't restore your list. Please try again.")

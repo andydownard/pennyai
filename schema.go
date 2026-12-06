@@ -171,6 +171,10 @@ func initDB(db *sql.DB) error {
 		{"swap_savings_cents", "INTEGER NOT NULL DEFAULT 0"},
 		{"emoji", "TEXT NOT NULL DEFAULT ''"},
 		{"needs_enrichment", "INTEGER NOT NULL DEFAULT 0"},
+		// Who checked the item off, and when (owner decision 2026-12-05).
+		// Set on check, cleared on uncheck; no backfill.
+		{"checked_by", "TEXT DEFAULT NULL"},
+		{"checked_at", "TIMESTAMPTZ DEFAULT NULL"},
 	} {
 		addColumnIfNotExists(db, "list_items", c.col, c.def)
 	}
