@@ -16,7 +16,7 @@ jobs:
   # database anywhere. The suite clones a per-test database from a template, so
   # the service user needs CREATE DATABASE (the postgres superuser has it).
   test:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     services:
       postgres:
         image: postgres:16
@@ -47,7 +47,9 @@ jobs:
           set -o pipefail
           go test -count=1 -race -timeout 20m ./... 2>&1 | tee test-output.txt | grep -E '^(--- FAIL|FAIL|ok|panic)' || {
             status=${PIPESTATUS[0]}
-            tail -200 test-output.txt
+            # Each failing test's own output: the grep above shows only its name.
+            grep -B 2 -A 40 -E '^\s*--- FAIL' test-output.txt | head -400
+            tail -100 test-output.txt
             exit "${status:-1}"
           }
 
@@ -61,7 +63,7 @@ jobs:
         run: bash scripts/check-test-ratio.sh --ci
 
   frontend:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     defaults:
       run:
         working-directory: frontend
@@ -84,7 +86,7 @@ jobs:
   # The Dockerfile builds the brand portal too (tsc, then vite build). Building it
   # here means a type error fails the pull request, not the Railway build.
   frontend-brand:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     defaults:
       run:
         working-directory: frontend-brand
@@ -109,7 +111,7 @@ jobs:
   # the config needs. CI=true makes Playwright start its own server rather than
   # reuse one.
   e2e:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     services:
       postgres:
         image: postgres:16
