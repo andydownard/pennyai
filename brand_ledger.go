@@ -62,7 +62,14 @@ var dealFundedSQL = dealFundedSQLFor("brand_deals")
 func dealFundedSQLFor(a string) string {
 	return `(` + a + `.brand_user_id IS NULL OR EXISTS (SELECT 1 FROM brand_balance bb
 	WHERE bb.brand_user_id = ` + a + `.brand_user_id
-	  AND bb.balance_cents >= ` + strconv.Itoa(swapAcceptFeeCents) + ` + CASE WHEN ` + a + `.deal_type = 'fully_free' THEN ` + a + `.max_rebate_cents ELSE ` + a + `.discount_cents END))`
+	  AND bb.balance_cents >= ` + strconv.Itoa(swapAcceptFeeCents) + ` + ` + dealHoldCapSQL(a) + `))`
+}
+
+// dealHoldCapSQL is the rebate cap one acceptance of the deal aliased a holds
+// now, as the accept charges it: a fully_free deal's max rebate, any other
+// deal's discount.
+func dealHoldCapSQL(a string) string {
+	return `(CASE WHEN ` + a + `.deal_type = 'fully_free' THEN ` + a + `.max_rebate_cents ELSE ` + a + `.discount_cents END)`
 }
 
 // dealAcceptCostSQL is what one accept takes from the deal's budget (a is the
@@ -719,25 +726,32 @@ func (s *Server) brandFundingTotals(brandUserID, dealID int) (brandFunding, erro
 }
 
 // logLedgerGaps logs every brand whose stored balance differs from what its
-// ledger entries derive. It changes nothing.
+// ledger entries derive (brandFundingTotals, so a hold a proof paid from is
+// counted once). It changes nothing.
 func (s *Server) logLedgerGaps() int {
-	rows, err := s.db.Query(`SELECT bb.brand_user_id, bb.balance_cents, COALESCE((
-		SELECT SUM(CASE WHEN h.type = 'deposit' THEN h.amount_cents
-		                WHEN h.type IN ('swap_fee', 'rebate_paid', 'rebate_hold') THEN -h.amount_cents
-		                WHEN h.type = 'hold_release' THEN h.amount_cents ELSE 0 END)
-		FROM brand_transactions h WHERE h.brand_user_id = bb.brand_user_id), 0) AS derived
-		FROM brand_balance bb`)
+	rows, err := s.db.Query("SELECT brand_user_id FROM brand_balance")
 	if err != nil {
 		log.Printf("[ledger] gap check failed: %v", err)
 		return 0
 	}
-	defer rows.Close()
-	gaps := 0
+	var brands []int
 	for rows.Next() {
-		var id, bal, derived int
-		if rows.Scan(&id, &bal, &derived) == nil && bal != derived {
+		var id int
+		if rows.Scan(&id) == nil {
+			brands = append(brands, id)
+		}
+	}
+	rows.Close()
+	gaps := 0
+	for _, id := range brands {
+		f, err := s.brandFundingTotals(id, 0)
+		if err != nil {
+			log.Printf("[ledger] gap check for brand %d failed: %v", id, err)
+			continue
+		}
+		if f.AvailableCents != f.ledgerAvailable {
 			gaps++
-			log.Printf("[ledger] WARNING brand %d balance %d cents, ledger derives %d (gap %d)", id, bal, derived, bal-derived)
+			log.Printf("[ledger] WARNING brand %d balance %d cents, ledger derives %d (gap %d)", id, f.AvailableCents, f.ledgerAvailable, f.AvailableCents-f.ledgerAvailable)
 		}
 	}
 	return gaps
@@ -762,8 +776,107 @@ func (s *Server) handleBrandFunding(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, f)
 }
 
+// statementLine is one row of a deal's statement as the brand reads it: one
+// money event and what it did to the brand's available funds (ChangeCents).
+// An acceptance's fee and hold are one "accepted" line. A proof's payment and
+// the unused hold it returned are one "paid" line. A hold released with no
+// proof by its deadline is a "released" line, and a proof after that is paid
+// from the brand's funds (a "paid" line, Late). A deposit is "deposit". The
+// lines add up to the deal's deposits less what it spent and holds.
+type statementLine struct {
+	Kind          string `json:"kind"`
+	AcceptanceID  int    `json:"acceptance_id,omitempty"`
+	CreatedAt     string `json:"created_at"` // RFC 3339, UTC
+	FeeCents      int    `json:"fee_cents"`
+	HeldCents     int    `json:"held_cents"` // the acceptance's hold
+	PaidCents     int    `json:"paid_cents"`
+	ReleasedCents int    `json:"released_cents"`
+	Late          bool   `json:"late,omitempty"`
+	ChangeCents   int    `json:"change_cents"`
+}
+
+// statementLines is the deal's statement, newest first, from its latest 500
+// ledger rows. Each row brings its acceptance's hold, payment and release.
+func (s *Server) statementLines(brandID, dealID int) ([]statementLine, error) {
+	rows, err := s.db.Query(`SELECT t.type, t.amount_cents, COALESCE(t.swap_event_id, 0),
+		to_char(t.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'),
+		COALESCE(h.amount_cents, 0), COALESCE(p.amount_cents, -1), COALESCE(r.amount_cents, -1)
+		FROM brand_transactions t
+		LEFT JOIN brand_transactions h ON h.swap_event_id = t.swap_event_id AND h.type = 'rebate_hold'
+		LEFT JOIN brand_transactions p ON p.swap_event_id = t.swap_event_id AND p.type = 'rebate_paid'
+		LEFT JOIN brand_transactions r ON r.swap_event_id = t.swap_event_id AND r.type = 'hold_release'
+		WHERE t.brand_user_id = ? AND t.deal_id = ? AND t.type IN ('deposit', 'swap_fee', 'rebate_paid', 'hold_release')
+		ORDER BY t.id DESC LIMIT 500`, brandID, dealID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	lines := []statementLine{}
+	for rows.Next() {
+		var typ, at string
+		var amount, ev, held, paid, released int // paid, released: -1 when none
+		if err := rows.Scan(&typ, &amount, &ev, &at, &held, &paid, &released); err != nil {
+			return nil, err
+		}
+		// Expiry releases the whole hold and a proof releases only what it did
+		// not pay, so a payment beside a whole-hold release came after expiry,
+		// from the brand's funds.
+		late := paid > 0 && released == held
+		l := statementLine{AcceptanceID: ev, CreatedAt: at, HeldCents: held}
+		switch {
+		case typ == "deposit":
+			l.Kind, l.ChangeCents = "deposit", amount
+		case typ == "swap_fee":
+			l.Kind, l.FeeCents, l.ChangeCents = "accepted", amount, -(amount + held)
+		case typ == "rebate_paid" && late:
+			l.Kind, l.PaidCents, l.Late, l.ChangeCents = "paid", amount, true, -amount
+		case typ == "rebate_paid":
+			l.Kind, l.PaidCents = "paid", amount
+			if released > 0 {
+				l.ReleasedCents, l.ChangeCents = released, released
+			}
+		case paid >= 0 && !late:
+			continue // a proof's own release: its payment's line shows it
+		default:
+			l.Kind, l.ReleasedCents, l.ChangeCents = "released", amount, amount
+		}
+		lines = append(lines, l)
+	}
+	return lines, rows.Err()
+}
+
+// dealResults reads what the deal's acceptances achieved from its ledger rows:
+// acceptances (one fee each, and one acceptance per shopper per deal),
+// purchases a receipt proved (one payment each), and the cost per proven
+// purchase (everything the deal spent over those purchases). A count under
+// minAggregateShoppers is withheld (nil), and so is what derives from it.
+func (s *Server) dealResults(brandID, dealID, spentCents int) (accepted, proven, costPerProven *int, err error) {
+	var a, p int
+	if err = s.db.QueryRow(`SELECT COUNT(CASE WHEN type = 'swap_fee' THEN 1 END), COUNT(CASE WHEN type = 'rebate_paid' THEN 1 END)
+		FROM brand_transactions WHERE brand_user_id = ? AND deal_id = ?`, brandID, dealID).Scan(&a, &p); err != nil {
+		return nil, nil, nil, err
+	}
+	shown := func(n int) *int {
+		if n > 0 && n < minAggregateShoppers {
+			return nil
+		}
+		return &n
+	}
+	if accepted = shown(a); accepted == nil {
+		return nil, nil, nil, nil
+	}
+	if proven = shown(p); proven != nil && p > 0 {
+		cost := (spentCents + p/2) / p
+		costPerProven = &cost
+	}
+	return accepted, proven, costPerProven, nil
+}
+
 // handleBrandStatement is GET /brand/statement?deal_id=N: one deal's ledger
-// entries and the totals they add up to. Another brand's deal is not found.
+// entries and the totals they add up to, plus what the portal's deal page
+// shows: the swap fee and the rebate cap one swap holds now, whether new swaps
+// are paused for funds, the statement lines and the results. Another brand's
+// deal is not found.
 func (s *Server) handleBrandStatement(w http.ResponseWriter, r *http.Request) {
 	if !requireMethod(w, r, http.MethodGet) {
 		return
@@ -779,11 +892,23 @@ func (s *Server) handleBrandStatement(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var funded bool
-	if err := s.db.QueryRow("SELECT "+dealFundedSQL+" FROM brand_deals WHERE id = ? AND brand_user_id = ?", dealID, brandID).Scan(&funded); err != nil {
+	var holdCap int
+	if err := s.db.QueryRow("SELECT "+dealFundedSQL+", "+dealHoldCapSQL("brand_deals")+" FROM brand_deals WHERE id = ? AND brand_user_id = ?",
+		dealID, brandID).Scan(&funded, &holdCap); err != nil {
 		writeNotFound(w, "Deal not found")
 		return
 	}
 	f, err := s.brandFundingTotals(brandID, dealID)
+	if err != nil {
+		dbError(w, err, "Failed to load statement")
+		return
+	}
+	lines, err := s.statementLines(brandID, dealID)
+	if err != nil {
+		dbError(w, err, "Failed to load statement")
+		return
+	}
+	accepted, proven, costPerProven, err := s.dealResults(brandID, dealID, f.SpentCents)
 	if err != nil {
 		dbError(w, err, "Failed to load statement")
 		return
@@ -824,6 +949,14 @@ func (s *Server) handleBrandStatement(w http.ResponseWriter, r *http.Request) {
 		"released_cents":     f.ReleasedCents,
 		"funded":             funded, // false: the brand's funds cannot cover fee + rebate (with BRAND_FUNDS_REQUIRED, new swaps pause)
 		"entries":            entries,
+		"swap_fee_cents":     swapAcceptFeeCents,
+		"hold_cap_cents":     holdCap,
+		"paused_for_funds":   s.config.BrandFundsRequired && !funded,
+		"lines":              lines,
+		// nil (null) when under minAggregateShoppers: withheld.
+		"accepted":              accepted,
+		"proven":                proven,
+		"cost_per_proven_cents": costPerProven,
 	})
 }
 

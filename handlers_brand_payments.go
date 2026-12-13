@@ -533,11 +533,13 @@ func buildDepositCheckoutForm(brandUserID string, amountCents int, baseURL strin
 	form.Set("line_items[0][quantity]", "1")
 	form.Set("payment_intent_data[metadata][brand_user_id]", brandUserID)
 	form.Set("payment_intent_data[metadata][source]", "pennyai")
+	back := ""
 	if dealID > 0 {
 		form.Set("payment_intent_data[metadata][deal_id]", strconv.Itoa(dealID))
+		back = "&deal_id=" + strconv.Itoa(dealID) // Checkout returns to that deal's page
 	}
-	form.Set("success_url", baseURL+"?deposit=success")
-	form.Set("cancel_url", baseURL+"?deposit=cancel")
+	form.Set("success_url", baseURL+"?deposit=success"+back)
+	form.Set("cancel_url", baseURL+"?deposit=cancel"+back)
 	return form
 }
 
