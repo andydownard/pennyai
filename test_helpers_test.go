@@ -364,6 +364,15 @@ func brandRegister(t *testing.T, server *Server, email, password, companyName st
 	return cookie, brandUserID
 }
 
+// markBrandVerified marks a brand account's email as confirmed, as the verify
+// link does, so the weekly recap may reach it.
+func markBrandVerified(t *testing.T, server *Server, brandUserID int) {
+	t.Helper()
+	if _, err := server.db.Exec("UPDATE brand_users SET verified = 1 WHERE id = ?", brandUserID); err != nil {
+		t.Fatalf("markBrandVerified: %v", err)
+	}
+}
+
 // createTestDeal is a helper that creates a brand deal and returns the deal ID.
 // Deals are created as pending_review and auto-approved so existing tests work.
 func createTestDeal(t *testing.T, server *Server, cookie *http.Cookie) int {

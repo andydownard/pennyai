@@ -5,9 +5,12 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
+	"html"
 	"log"
 	"net/http"
 	"net/mail"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync"
@@ -186,10 +189,11 @@ func (s *Server) handleBrandRegister(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// last_digest_at starts now, so a new account is not due a weekly recap
-	// for seven days.
+	// for seven days. The account starts unverified: no recap goes out until
+	// the address owner opens the verify link mailed below.
 	result, err := s.db.Exec(
 		`INSERT INTO brand_users (email, password_hash, company_name, verified, verify_token, badge, last_digest_at)
-		 VALUES (?, ?, ?, 1, ?, ?, CURRENT_TIMESTAMP)`,
+		 VALUES (?, ?, ?, 0, ?, ?, CURRENT_TIMESTAMP)`,
 		req.Email, string(hash), req.CompanyName, verifyToken, badge,
 	)
 	if err != nil {
@@ -213,11 +217,86 @@ func (s *Server) handleBrandRegister(w http.ResponseWriter, r *http.Request) {
 	setBrandSessionCookie(w, s.config, token)
 	log.Printf("[brand-auth] brand user %s registered (%s, %s)", brandUserID, req.Email, req.CompanyName)
 
+	// One verify email per account: this runs only after the INSERT that
+	// the UNIQUE email column lets succeed once, so it cannot repeat.
+	s.sendBrandVerifyEmail(brandUserID, req.Email, verifyToken)
+
 	writeJSON(w, http.StatusOK, map[string]interface{}{
 		"success":       true,
 		"brand_user_id": brandUserID,
 		"badge":         badge,
 	})
+}
+
+// =============================================================================
+// BRAND EMAIL VERIFICATION
+// =============================================================================
+
+const (
+	brandVerifyWindow = time.Hour
+	brandVerifyMax    = 20
+)
+
+// sendBrandVerifyEmail mails the verify link for a new brand account. A
+// failure is logged and never fails the registration; the account simply
+// stays unverified and gets no weekly recap.
+func (s *Server) sendBrandVerifyEmail(brandUserID, email, verifyToken string) {
+	if s.config.SendGridAPIKey == "" {
+		log.Printf("[brand-auth] verify email for brand user %s not sent: no SendGrid key", brandUserID)
+		return
+	}
+	link := s.config.AppBaseURL + "/brand/verify?token=" + url.QueryEscape(verifyToken)
+	body := fmt.Sprintf(`<!DOCTYPE html>
+<html><head><meta charset="utf-8"></head>
+<body style="margin:0;padding:24px;background:#f5f5f5;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;">
+<div style="max-width:520px;margin:0 auto;background:#fff;border-radius:12px;padding:28px;">
+  <div style="font-size:20px;font-weight:700;color:#35644F;">Groflo for Brands</div>
+  <p style="font-size:15px;color:#333;">Confirm this email address to finish setting up your brand account.</p>
+  <p style="text-align:center;margin:24px 0;"><a href="%s" style="display:inline-block;background:#35644F;color:#fff;text-decoration:none;padding:12px 28px;border-radius:8px;font-weight:600;">Confirm email</a></p>
+  <p style="font-size:12px;color:#888;">If you did not create a Groflo brand account, ignore this email. Nothing will be sent to this address unless it is confirmed.</p>
+</div>
+</body></html>`, html.EscapeString(link))
+	if err := s.sendTransactionalEmail(email, "Confirm your Groflo brand account", body); err != nil {
+		log.Printf("[brand-auth] verify email for brand user %s failed: %v", brandUserID, err)
+	}
+}
+
+// handleBrandVerify handles GET /brand/verify?token=... from the verify
+// email. Opening it twice is harmless: a verified account stays verified.
+func (s *Server) handleBrandVerify(w http.ResponseWriter, r *http.Request) {
+	if !requireMethod(w, r, http.MethodGet) {
+		return
+	}
+	if checkRateLimitBucket(&s.parseLimiter, "brand-verify:"+getClientIP(r), brandVerifyWindow, brandVerifyMax) {
+		writeBrandPage(w, http.StatusTooManyRequests, "Too many tries", "Wait a while, then open the link again.")
+		return
+	}
+	token := r.URL.Query().Get("token")
+	matched := false
+	if len(token) == 32 {
+		res, err := s.db.Exec("UPDATE brand_users SET verified = 1 WHERE verify_token = ?", token)
+		if err != nil {
+			log.Printf("[brand-auth] verify failed: %v", err)
+			writeBrandPage(w, http.StatusInternalServerError, "Something went wrong", "Open the link again in a minute.")
+			return
+		}
+		n, _ := res.RowsAffected()
+		matched = n == 1
+	}
+	if !matched {
+		writeBrandPage(w, http.StatusBadRequest, "This link does not work", "Open the newest link from your Groflo email.")
+		return
+	}
+	writeBrandPage(w, http.StatusOK, "Email confirmed", "Your Groflo brand account email is confirmed. You can close this page.")
+}
+
+// writeBrandPage writes a minimal HTML page for links opened from email.
+func writeBrandPage(w http.ResponseWriter, status int, title, message string) {
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.WriteHeader(status)
+	fmt.Fprintf(w, `<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>%s</title></head>
+<body style="font-family:sans-serif;text-align:center;padding:60px 20px;"><h2 style="color:#35644F;">%s</h2><p>%s</p></body></html>`,
+		html.EscapeString(title), html.EscapeString(title), html.EscapeString(message))
 }
 
 // =============================================================================

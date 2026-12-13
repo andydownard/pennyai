@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -16,14 +18,18 @@ import (
 // five sign-ups per hour per IP, plain addresses only, a fresh account is not
 // due for seven days, and the digest goes only to brands with an approved deal.
 
-// countSendGrid stubs http.DefaultClient and counts requests to SendGrid.
+// countSendGrid stubs http.DefaultClient and counts weekly recap emails sent
+// through SendGrid (registration's verify email is not counted).
 // Tests using it must not run in parallel.
 func countSendGrid(t *testing.T) *int32 {
 	t.Helper()
 	var n int32
 	stubDefaultClient(t, func(r *http.Request) (*http.Response, error) {
 		if r.URL.Host == "api.sendgrid.com" {
-			atomic.AddInt32(&n, 1)
+			body, _ := io.ReadAll(r.Body)
+			if strings.Contains(string(body), "Weekly Recap") {
+				atomic.AddInt32(&n, 1)
+			}
 		}
 		return stubResponse(202, ""), nil
 	})
@@ -139,6 +145,7 @@ func TestBrandDigest_ApprovedBrandDueGetsExactlyOne(t *testing.T) {
 	cookie, id := brandRegister(t, server, "due@brand.com", "password1234", "Due Co")
 	createTestDeal(t, server, cookie)
 	server.db.Exec("UPDATE brand_users SET last_digest_at = datetime('now', '-8 days') WHERE id = ?", id)
+	markBrandVerified(t, server, id)
 
 	// Another approved brand that is not due must not be mailed.
 	cookieB, _ := brandRegister(t, server, "notdue@brand.com", "password1234", "NotDue Co")

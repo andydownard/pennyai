@@ -478,6 +478,7 @@ func main() {
 	http.HandleFunc("/brand/export", server.handleBrandExport)
 	http.HandleFunc("/brand/stripe-webhook", server.handleStripeWebhook)
 	http.HandleFunc("/brand/unsubscribe", server.handleBrandUnsubscribe)
+	http.HandleFunc("/brand/verify", server.handleBrandVerify)
 	http.HandleFunc("/brand/competitive-intel", server.handleCompetitiveIntel)
 	http.HandleFunc("/brand/category-alerts", server.handleCategoryAlerts)
 	http.HandleFunc("/brand/category-report/", server.handleCategoryReport)

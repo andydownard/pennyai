@@ -25,6 +25,7 @@ func dueDigestBrand(t *testing.T, server *Server, email string) int {
 	if _, err := server.db.Exec("UPDATE brand_users SET last_digest_at = datetime('now', '-8 days') WHERE id = ?", id); err != nil {
 		t.Fatalf("backdate last_digest_at: %v", err)
 	}
+	markBrandVerified(t, server, id)
 	return id
 }
 
