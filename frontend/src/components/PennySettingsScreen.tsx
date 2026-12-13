@@ -95,10 +95,13 @@ export function PennySettings({
             </svg>
             <div style={{ flex: 1 }}>
               <div style={{ fontFamily: FONT, fontSize: FONT_SM, color: 'var(--text)' }}>Show sponsored deals</div>
-              <div style={{ fontFamily: FONT, fontSize: '0.6875rem', color: 'var(--text-secondary)', marginTop: '1px' }}>Brands pay to suggest a swap. Each one is labeled.</div>
+              <div style={{ fontFamily: FONT, fontSize: '0.8125rem', color: 'var(--text-secondary)', marginTop: '1px' }}>Brands pay to suggest a swap. Each one is labeled.</div>
             </div>
-            <ToggleSwitch value={pennyDeals} onChange={onDealsToggle} />
+            <ToggleSwitch value={pennyDeals} onChange={onDealsToggle} label="Show sponsored deals" />
           </div>
+
+          {/* Household nudges (web push): off by default, two nudges only */}
+          <HouseholdNudges showToast={showToast} />
 
           {/* Allergies and diets (G30): the same sheet as Penny's onboarding question */}
           <button
@@ -120,9 +123,6 @@ export function PennySettings({
             onSaved={() => { setShowDietary(false); showToast?.("Got it. I'll remember that.") }}
             onFailed={() => showToast?.('Something went wrong. Try again.', 'error')}
           />
-
-          {/* Household nudges (web push): off by default, two nudges only */}
-          <HouseholdNudges showToast={showToast} />
 
           {/* "What Penny Knows" — only visible when autotune is ON */}
           {pennyAutotune && (
