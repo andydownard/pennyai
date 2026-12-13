@@ -38,9 +38,14 @@ func (s *Server) handleSwapAction(w http.ResponseWriter, req ParseAndAddRequest,
 			return
 		}
 
-		// Household allergens, read before the transaction so the accept never
-		// holds a pooled connection while it waits for a second one (REB-2).
-		householdAllergens := s.getHouseholdAllergens(session.UserID)
+		// The shopper's deals setting and household allergens, read before the
+		// transaction so the accept never holds a pooled connection while it
+		// waits for a second one (REB-2).
+		viewer := loadSwapViewer(s.db, session.UserID)
+		if !viewer.ok || !viewer.optedIn {
+			writeBadRequest(w, "Deal no longer available")
+			return
+		}
 
 		// Release this deal's lapsed fully_free reservations first (REB-10), in
 		// their own transactions, so budget freed at 24 hours is usable now
@@ -59,19 +64,20 @@ func (s *Server) handleSwapAction(w http.ResponseWriter, req ParseAndAddRequest,
 		defer tx.Rollback()
 
 		// Verify deal is active and read deal data — inside tx for atomicity
-		var offerBrand, offerProduct, status, dealType, trialProductName, trialSize, allergenNotes string
+		var offerBrand, offerProduct, status, dealType, trialProductName, trialSize, allergenNotes, competitorProduct string
 		var discountCents, budgetTotal, budgetSpent, quantityOffered, maxRebateCents, requireVerifiedIdentity, platformFeeCents int
 		err = tx.QueryRow(
 			`SELECT offer_brand, offer_product, discount_cents, total_budget_cents, budget_spent_cents, status,
 			        deal_type, quantity_offered, trial_product_name, trial_size, max_rebate_cents,
-			        COALESCE(allergen_notes, ''), require_verified_identity, platform_fee_cents
+			        COALESCE(allergen_notes, ''), require_verified_identity, platform_fee_cents,
+			        COALESCE(competitor_product, '')
 			 FROM brand_deals WHERE id = ?
 			   AND (starts_at <= datetime('now') OR starts_at IS NULL)
 			   AND (ends_at IS NULL OR ends_at >= datetime('now'))`,
 			req.SwapDealID,
 		).Scan(&offerBrand, &offerProduct, &discountCents, &budgetTotal, &budgetSpent, &status,
 			&dealType, &quantityOffered, &trialProductName, &trialSize, &maxRebateCents,
-			&allergenNotes, &requireVerifiedIdentity, &platformFeeCents)
+			&allergenNotes, &requireVerifiedIdentity, &platformFeeCents, &competitorProduct)
 		if err != nil || status != "active" {
 			writeBadRequest(w, "Deal no longer available")
 			return
@@ -83,9 +89,16 @@ func (s *Server) handleSwapAction(w http.ResponseWriter, req ParseAndAddRequest,
 
 		// The item must be on the caller's household list (REB-1). Any error,
 		// including no row, fails closed before anything is written.
-		var itemOnList int
+		// It must also be unchanged since the offer: still unchecked and still
+		// the product the deal swaps out. FOR UPDATE holds it that way until
+		// the swap is written.
+		var itemName, itemBrand string
 		itemArgs := append([]interface{}{req.SwapItemID}, whereArgs...)
-		if err := tx.QueryRow("SELECT 1 FROM list_items WHERE id = ? AND "+whereClause, itemArgs...).Scan(&itemOnList); err != nil {
+		if err := tx.QueryRow("SELECT name, COALESCE(brand, '') FROM list_items WHERE id = ? AND checked = 0 AND "+whereClause+" FOR UPDATE", itemArgs...).Scan(&itemName, &itemBrand); err != nil {
+			writeBadRequest(w, "Deal no longer available")
+			return
+		}
+		if !dealMatchesItem(competitorProduct, itemBrand, itemName) {
 			writeBadRequest(w, "Deal no longer available")
 			return
 		}
@@ -108,12 +121,9 @@ func (s *Server) handleSwapAction(w http.ResponseWriter, req ParseAndAddRequest,
 			return
 		}
 
-		// Every offer-time gate holds again at accept (REB-2). An allergen
-		// declared after the offer is honoured.
-		if dealBlockedByAllergens(householdAllergens, allergenNotes, offerProduct, offerBrand) {
-			writeBadRequest(w, "Deal no longer available")
-			return
-		}
+		// Every offer-time gate holds again at accept (REB-2): swapEligible,
+		// the rule offer and restore use, runs below. An allergen declared
+		// after the offer is honoured.
 		if dealType == "fully_free" {
 			// Serialise fully_free accepts per household and deal, so the
 			// one-per-household count below is read after any concurrent
@@ -127,10 +137,14 @@ func (s *Server) handleSwapAction(w http.ResponseWriter, req ParseAndAddRequest,
 				writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to process swap"})
 				return
 			}
-			if fullyFreeBlocked(tx, session.UserID, req.SwapDealID, requireVerifiedIdentity) {
-				writeBadRequest(w, "Deal no longer available")
-				return
-			}
+		}
+		if !swapEligible(tx, session.UserID, viewer, swapDealGate{
+			id: req.SwapDealID, dealType: dealType, allergenNotes: allergenNotes,
+			offerProduct: offerProduct, offerBrand: offerBrand,
+			requireVerifiedIdentity: requireVerifiedIdentity,
+		}) {
+			writeBadRequest(w, "Deal no longer available")
+			return
 		}
 
 		// Claim the one accept this user gets for this campaign. This is the
@@ -223,13 +237,17 @@ func (s *Server) handleSwapAction(w http.ResponseWriter, req ParseAndAddRequest,
 					qty = 2
 				}
 				updateArgs := append([]interface{}{offerProduct, offerBrand, qty, req.SwapItemID}, whereArgs...)
-				_, err = tx.Exec(
-					"UPDATE list_items SET name = ?, brand = ?, quantity = ? WHERE id = ? AND "+whereClause,
+				res, err := tx.Exec(
+					"UPDATE list_items SET name = ?, brand = ?, quantity = ? WHERE id = ? AND checked = 0 AND "+whereClause,
 					updateArgs...,
 				)
 				if err != nil {
 					log.Printf("[swaps] bogo accept update error: %v", err)
 					writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to process swap"})
+					return // deferred tx.Rollback() discards every write above
+				}
+				if n, _ := res.RowsAffected(); n == 0 {
+					writeBadRequest(w, "Deal no longer available")
 					return // deferred tx.Rollback() discards every write above
 				}
 			case "trial":
@@ -257,13 +275,17 @@ func (s *Server) handleSwapAction(w http.ResponseWriter, req ParseAndAddRequest,
 				_ = freeResult
 			default:
 				updateArgs := append([]interface{}{offerProduct, offerBrand, req.SwapItemID}, whereArgs...)
-				_, err = tx.Exec(
-					"UPDATE list_items SET name = ?, brand = ? WHERE id = ? AND "+whereClause,
+				res, err := tx.Exec(
+					"UPDATE list_items SET name = ?, brand = ? WHERE id = ? AND checked = 0 AND "+whereClause,
 					updateArgs...,
 				)
 				if err != nil {
 					log.Printf("[swaps] accept update error: %v", err)
 					writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to process swap"})
+					return // deferred tx.Rollback() discards every write above
+				}
+				if n, _ := res.RowsAffected(); n == 0 {
+					writeBadRequest(w, "Deal no longer available")
 					return // deferred tx.Rollback() discards every write above
 				}
 			}

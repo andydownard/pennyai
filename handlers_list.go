@@ -208,7 +208,10 @@ func (s *Server) handleListGet(w http.ResponseWriter, r *http.Request) {
 // handleListSwaps returns pending (un-actioned) swap offers for the user's list items.
 // A swap is pending if it was offered but not yet accepted or declined, and its deal
 // is still active, inside its starts_at..ends_at window and not out of budget
-// (an offer the accept path would refuse is not shown).
+// (an offer the accept path would refuse is not shown). It applies swapEligible,
+// the rule the offer and accept paths use, so an allergen declared or "Show
+// sponsored deals" turned off after the offer withholds it, and it drops an
+// offer whose item has since changed or left the household list.
 func (s *Server) handleListSwaps(w http.ResponseWriter, r *http.Request) {
 	if !requireMethod(w, r, http.MethodGet) {
 		return
@@ -218,6 +221,14 @@ func (s *Server) handleListSwaps(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	viewer := loadSwapViewer(s.db, session.UserID)
+	if !viewer.ok || !viewer.optedIn {
+		writeJSON(w, http.StatusOK, []PendingSwap{})
+		return
+	}
+
+	whereClause, whereArgs := householdItemsWhereClause(s.db, session.UserID)
+	args := append([]interface{}{session.UserID}, whereArgs...)
 	rows, err := s.db.Query(`
 		SELECT se.item_id, se.deal_id,
 		       bd.offer_brand, bd.offer_product, COALESCE(bd.competitor_product,''), bd.discount_cents,
@@ -226,9 +237,11 @@ func (s *Server) handleListSwaps(w http.ResponseWriter, r *http.Request) {
 		       bd.offer_unit_price, bd.competitor_unit_price,
 		       bd.why_bullets, bd.allergen_notes,
 		       bd.deal_type, bd.quantity_offered, bd.trial_product_name, bd.trial_size, bd.campaign_tag,
-		       COALESCE(bd.ends_at,'')
+		       COALESCE(bd.ends_at,''), bd.require_verified_identity,
+		       li.name, COALESCE(li.brand, '')
 		FROM swap_events se
 		JOIN brand_deals bd ON bd.id = se.deal_id
+		JOIN list_items li ON li.id = se.item_id AND li.checked = 0
 		WHERE se.user_id = ? AND se.action = 'offered'
 		  AND bd.status = 'active'
 		  AND (bd.starts_at <= datetime('now') OR bd.starts_at IS NULL)
@@ -240,18 +253,22 @@ func (s *Server) handleListSwaps(w http.ResponseWriter, r *http.Request) {
 		      AND se2.action IN ('accepted', 'declined')
 		      AND se2.id > se.id
 		  )
-		  AND se.item_id IN (SELECT id FROM list_items WHERE checked = 0)
+		  AND li.`+whereClause+`
 		ORDER BY se.created_at DESC
-	`, session.UserID)
+	`, args...)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to load swaps"})
 		return
 	}
-	defer rows.Close()
-
-	swaps := []PendingSwap{}
+	type restored struct {
+		ps                      PendingSwap
+		requireVerifiedIdentity int
+		itemName, itemBrand     string
+	}
+	var found []restored
 	for rows.Next() {
-		var ps PendingSwap
+		var rs restored
+		ps := &rs.ps
 		var whyJSON, allergen string
 		if err := rows.Scan(&ps.ItemID, &ps.DealID,
 			&ps.OfferBrand, &ps.OfferProduct, &ps.CompetitorProduct, &ps.DiscountCents,
@@ -260,7 +277,7 @@ func (s *Server) handleListSwaps(w http.ResponseWriter, r *http.Request) {
 			&ps.OfferUnitPrice, &ps.OriginalUnitPrice,
 			&whyJSON, &allergen,
 			&ps.DealType, &ps.QuantityOffered, &ps.TrialProductName, &ps.TrialSize, &ps.CampaignTag,
-			&ps.EndsAt,
+			&ps.EndsAt, &rs.requireVerifiedIdentity, &rs.itemName, &rs.itemBrand,
 		); err != nil {
 			log.Printf("[swaps] scan error: %v", err)
 			continue
@@ -269,6 +286,24 @@ func (s *Server) handleListSwaps(w http.ResponseWriter, r *http.Request) {
 			json.Unmarshal([]byte(whyJSON), &ps.WhyBullets)
 		}
 		ps.AllergenWarning = allergen
+		found = append(found, rs)
+	}
+	rows.Close()
+
+	// The eligibility checks query too, so they run after the cursor closes.
+	swaps := []PendingSwap{}
+	for _, rs := range found {
+		ps := rs.ps
+		if !dealMatchesItem(ps.CompetitorProduct, rs.itemBrand, rs.itemName) {
+			continue
+		}
+		if !swapEligible(s.db, session.UserID, viewer, swapDealGate{
+			id: ps.DealID, dealType: ps.DealType, allergenNotes: ps.AllergenWarning,
+			offerProduct: ps.OfferProduct, offerBrand: ps.OfferBrand,
+			requireVerifiedIdentity: rs.requireVerifiedIdentity,
+		}) {
+			continue
+		}
 		// Prefer per-oz savings when sizes differ (honest metric)
 		if ps.OfferUnitPrice != "" && ps.OriginalUnitPrice != "" && ps.OfferSize != ps.OriginalSize {
 			offerUP := parseUnitPriceCents(ps.OfferUnitPrice)
@@ -445,6 +480,10 @@ func (s *Server) handleListToggle(w http.ResponseWriter, r *http.Request, id int
 	if changed && item.Checked && item.Department != "" {
 		go func(db dbExecer, userID string, department string) {
 			defer recoverBackground("departmentOrderEvent")
+			// Aisle history is learning.
+			if !learningOn(db, userID) {
+				return
+			}
 			// Determine store from active shopping trip (if any)
 			var storeName string
 			var storeID sql.NullInt64
@@ -762,6 +801,10 @@ func (s *Server) handleListDelete(w http.ResponseWriter, r *http.Request, id int
 // department list and true if enough data exists (>= 3 distinct trip dates),
 // otherwise returns nil and false.
 func getLearnedDepartmentOrder(db dbExecer, userID string, storeName string) ([]string, int, bool) {
+	// Aisle history is learning: unused while "Learn from my choices" is off.
+	if !learningOn(db, userID) {
+		return nil, 0, false
+	}
 	// Count distinct trip dates for this user+store
 	var tripCount int
 	err := db.QueryRow(
@@ -1376,9 +1419,6 @@ const (
 	// shareLinksPerUserPerDay caps POST /api/list/share per user per
 	// inviteLinkWindow.
 	shareLinksPerUserPerDay = 30
-	// shareDoubleTapWindow: a share this soon after the previous one reuses
-	// its invite instead of minting another.
-	shareDoubleTapWindow = 60 * time.Second
 )
 
 // handleShareList handles POST /api/list/share — creates a shared link for the user's list.
@@ -1415,29 +1455,29 @@ func (s *Server) handleShareList(w http.ResponseWriter, r *http.Request) {
 	defer tx.Rollback()
 
 	// Lock the sharer's row so concurrent shares by one user run one at a
-	// time: a double tap then reuses one invite instead of minting two.
+	// time, each copying the list as it stands.
 	var lockedID string
 	if err := tx.QueryRow("SELECT id FROM users WHERE id = ? FOR UPDATE", session.UserID).Scan(&lockedID); err != nil {
 		dbError(w, err, "Failed to create share link")
 		return
 	}
 
-	// The link carries a household invite, minted only under the inviter's
-	// daily cap; empty means a read-only link.
+	// The link is read-only: it never carries a household invite. Joining a
+	// household goes only through an explicit invite (POST /api/settings/invite).
+	// It shows a frozen copy of the list as it is now, so later edits and a
+	// later move to another household never reach it.
 	shareHID := getUserHouseholdID(tx, session.UserID)
-	var inviteCode string
-	if shareHID != 0 {
-		if inviteCode, err = s.shareInviteCode(tx, session.UserID, shareHID); err != nil {
-			dbError(w, err, "Failed to create share link")
-			return
-		}
+	snapshot, err := sharedListSnapshot(tx, session.UserID)
+	if err != nil {
+		dbError(w, err, "Failed to create share link")
+		return
 	}
 
 	// Insert shared link with 7-day expiry
 	expiresAt := time.Now().Add(7 * 24 * time.Hour)
 	if _, err := tx.Exec(
-		"INSERT INTO shared_links (code, user_id, household_id, invite_code, expires_at) VALUES (?, ?, ?, ?, ?)",
-		code, session.UserID, shareHID, inviteCode, expiresAt,
+		"INSERT INTO shared_links (code, user_id, household_id, invite_code, expires_at, snapshot_json) VALUES (?, ?, ?, '', ?, ?)",
+		code, session.UserID, shareHID, expiresAt, snapshot,
 	); err != nil {
 		dbError(w, err, "Failed to create share link")
 		return
@@ -1476,15 +1516,13 @@ func (s *Server) handleSharedView(w http.ResponseWriter, r *http.Request) {
 
 	// Look up the shared link
 	var userID string
-	var householdID sql.NullInt64
-	var inviteCode sql.NullString
-	var savedListID sql.NullInt64
+	var snapshot sql.NullString
+	var householdID, savedListID sql.NullInt64
 	var expiresAt string
-	var viewCount int
 	err := s.db.QueryRow(
-		"SELECT user_id, household_id, invite_code, expires_at, view_count, saved_list_id FROM shared_links WHERE code = ?",
+		"SELECT user_id, household_id, snapshot_json, expires_at, saved_list_id FROM shared_links WHERE code = ?",
 		code,
-	).Scan(&userID, &householdID, &inviteCode, &expiresAt, &viewCount, &savedListID)
+	).Scan(&userID, &householdID, &snapshot, &expiresAt, &savedListID)
 	if err != nil {
 		writeNotFound(w, "Share link not found")
 		return
@@ -1525,11 +1563,15 @@ func (s *Server) handleSharedView(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if !savedListID.Valid {
-		// The active-list response varies with the viewer's session.
 		w.Header().Set("Cache-Control", "no-store")
-		w.Header().Add("Vary", "Cookie")
-		// A link shows the household it was shared from, and only while
-		// the sharer still belongs to it.
+		// A list link shows only the frozen copy made at share time. A link
+		// made before copies existed has none, and shows nothing.
+		if !snapshot.Valid {
+			writeJSON(w, http.StatusGone, map[string]string{"error": "This share link has expired"})
+			return
+		}
+		// The copy holds housemates' items too, so it ends when the sharer
+		// leaves the household it was shared from.
 		if householdID.Valid && householdID.Int64 != 0 && householdID.Int64 != getUserHouseholdID(s.db, userID) {
 			writeJSON(w, http.StatusGone, map[string]string{"error": "This share link has expired"})
 			return
@@ -1570,51 +1612,67 @@ func (s *Server) handleSharedView(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Active list share (original behavior)
-	whereClause, whereArgs := householdItemsWhereClause(s.db, userID)
-	rows, err := s.db.Query(
+	// Active list share: the frozen copy made at share time.
+	var snap sharedSnapshot
+	if err := json.Unmarshal([]byte(snapshot.String), &snap); err != nil {
+		writeJSON(w, http.StatusGone, map[string]string{"error": "This share link has expired"})
+		return
+	}
+	if snap.Items == nil {
+		snap.Items = []sharedItem{}
+	}
+	// Never an invite: joining a household is only through an explicit invite.
+	writeJSON(w, http.StatusOK, map[string]interface{}{
+		"items":       snap.Items,
+		"sharer_name": snap.SharerName,
+		"expires_at":  expiry.Format(time.RFC3339),
+	})
+}
+
+// sharedItem is one row of a list share's frozen copy.
+type sharedItem struct {
+	Name       string `json:"name"`
+	Brand      string `json:"brand,omitempty"`
+	Department string `json:"department,omitempty"`
+	Quantity   int    `json:"quantity"`
+	Checked    bool   `json:"checked"`
+}
+
+// sharedSnapshot is the frozen copy a list share stores in
+// shared_links.snapshot_json.
+type sharedSnapshot struct {
+	SharerName string       `json:"sharer_name"`
+	Items      []sharedItem `json:"items"`
+}
+
+// sharedListSnapshot copies the items userID sees on the household list now,
+// and the sharer's name, as the JSON a list share stores.
+func sharedListSnapshot(q dbExecer, userID string) (string, error) {
+	snap := sharedSnapshot{Items: []sharedItem{}}
+	if err := q.QueryRow("SELECT COALESCE(name, '') FROM users WHERE id = ?", userID).Scan(&snap.SharerName); err != nil {
+		return "", err
+	}
+	whereClause, whereArgs := householdItemsWhereClause(q, userID)
+	rows, err := q.Query(
 		"SELECT name, COALESCE(brand, ''), COALESCE(department, ''), COALESCE(quantity, 1), checked FROM list_items WHERE "+whereClause+" ORDER BY name",
 		whereArgs...,
 	)
 	if err != nil {
-		dbError(w, err, "Failed to load shared list")
-		return
+		return "", err
 	}
 	defer rows.Close()
-
-	type sharedItem struct {
-		Name       string `json:"name"`
-		Brand      string `json:"brand,omitempty"`
-		Department string `json:"department,omitempty"`
-		Quantity   int    `json:"quantity"`
-		Checked    bool   `json:"checked"`
-	}
-	items := []sharedItem{}
 	for rows.Next() {
 		var item sharedItem
-		if rows.Scan(&item.Name, &item.Brand, &item.Department, &item.Quantity, &item.Checked) == nil {
-			items = append(items, item)
+		if err := rows.Scan(&item.Name, &item.Brand, &item.Department, &item.Quantity, &item.Checked); err != nil {
+			return "", err
 		}
+		snap.Items = append(snap.Items, item)
 	}
-
-	resp := map[string]interface{}{
-		"items":       items,
-		"sharer_name": sharerName,
-		"expires_at":  expiry.Format(time.RFC3339),
+	if err := rows.Err(); err != nil {
+		return "", err
 	}
-	// Offer a join only while the invite can be used. Anyone may learn that
-	// an invitation exists (can_join); only a signed-in viewer gets the code.
-	// A missing, stale or bad cookie is an anonymous viewer, never a 401.
-	if inviteCode.Valid && inviteCode.String != "" && s.shareInviteLive(inviteCode.String) {
-		resp["can_join"] = true
-		if cookie, err := r.Cookie("session"); err == nil {
-			if _, ok := s.sessions.GetSession(cookie.Value); ok {
-				resp["invite_code"] = inviteCode.String
-			}
-		}
-	}
-
-	writeJSON(w, http.StatusOK, resp)
+	b, err := json.Marshal(snap)
+	return string(b), err
 }
 
 // =============================================================================

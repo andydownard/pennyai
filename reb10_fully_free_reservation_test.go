@@ -33,7 +33,7 @@ func reb10Shoppers(t *testing.T, server *Server, dealID, n int) []reb10Shopper {
 		reb10ItemSeq++
 		id := fmt.Sprintf("r10-%d-%d", dealID, reb10ItemSeq)
 		if _, err := server.db.Exec(
-			"INSERT INTO users (id, clerk_user_id, created_at) VALUES (?, ?, datetime('now', '-4 days'))",
+			"INSERT INTO users (id, clerk_user_id, created_at, penny_deals) VALUES (?, ?, datetime('now', '-4 days'), 1)",
 			id, "clerk-"+id,
 		); err != nil {
 			t.Fatalf("insert user %s: %v", id, err)
@@ -689,7 +689,7 @@ func TestREB10_OtherDealsAndUnlimitedBudget(t *testing.T) {
 
 	var skuID int
 	server.db.QueryRow(`INSERT INTO brand_deals (competitor_product, offer_brand, offer_product, discount_cents, total_budget_cents, status, deal_type)
-		VALUES ('bread', 'Loaf', 'Loaf Bread', 100, 1000, 'active', 'sku_swap') RETURNING id`).Scan(&skuID)
+		VALUES ('milk', 'Loaf', 'Loaf Oat Milk', 100, 1000, 'active', 'sku_swap') RETURNING id`).Scan(&skuID)
 	sku := reb10Shoppers(t, server, skuID, 1)[0]
 	if code, body := reb10Accept(server, skuID, sku); code != 201 {
 		t.Fatalf("sku accept: %d %v", code, body)
@@ -706,7 +706,7 @@ func TestREB10_OfferNeedsRoomForOneReservation(t *testing.T) {
 	dealID := createFullyFreeDeal(t, server, "Acme", "Acme Organic Milk", "milk", 500, 1200)
 	offered := func(id string) bool {
 		if _, err := server.db.Exec(
-			"INSERT INTO users (id, clerk_user_id, penny_slider, created_at) VALUES (?, ?, 0, datetime('now', '-4 days'))",
+			"INSERT INTO users (id, clerk_user_id, penny_slider, created_at, penny_deals) VALUES (?, ?, 0, datetime('now', '-4 days'), 1)",
 			id, "clerk-"+id,
 		); err != nil {
 			t.Fatalf("insert user %s: %v", id, err)
