@@ -875,8 +875,8 @@ func (s *Server) dealResults(brandID, dealID, spentCents int) (accepted, proven,
 // handleBrandStatement is GET /brand/statement?deal_id=N: one deal's ledger
 // entries and the totals they add up to, plus what the portal's deal page
 // shows: the swap fee and the rebate cap one swap holds now, whether new swaps
-// are paused for funds, the statement lines and the results. Another brand's
-// deal is not found.
+// are paused for funds or the deal's budget is used up, the statement lines
+// and the results. Another brand's deal is not found.
 func (s *Server) handleBrandStatement(w http.ResponseWriter, r *http.Request) {
 	if !requireMethod(w, r, http.MethodGet) {
 		return
@@ -891,10 +891,10 @@ func (s *Server) handleBrandStatement(w http.ResponseWriter, r *http.Request) {
 		writeBadRequest(w, "deal_id is required")
 		return
 	}
-	var funded bool
+	var funded, hasRoom bool
 	var holdCap int
-	if err := s.db.QueryRow("SELECT "+dealFundedSQL+", "+dealHoldCapSQL("brand_deals")+" FROM brand_deals WHERE id = ? AND brand_user_id = ?",
-		dealID, brandID).Scan(&funded, &holdCap); err != nil {
+	if err := s.db.QueryRow("SELECT "+dealFundedSQL+", "+dealHasRoomSQL("brand_deals")+", "+dealHoldCapSQL("brand_deals")+
+		" FROM brand_deals WHERE id = ? AND brand_user_id = ?", dealID, brandID).Scan(&funded, &hasRoom, &holdCap); err != nil {
 		writeNotFound(w, "Deal not found")
 		return
 	}
@@ -952,6 +952,7 @@ func (s *Server) handleBrandStatement(w http.ResponseWriter, r *http.Request) {
 		"swap_fee_cents":     swapAcceptFeeCents,
 		"hold_cap_cents":     holdCap,
 		"paused_for_funds":   s.config.BrandFundsRequired && !funded,
+		"out_of_budget":      !hasRoom, // the deal's budget has no room for one more swap: it is not offered
 		"lines":              lines,
 		// nil (null) when under minAggregateShoppers: withheld.
 		"accepted":              accepted,

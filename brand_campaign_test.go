@@ -35,6 +35,7 @@ type campaignStatement struct {
 	HoldCapCents       int            `json:"hold_cap_cents"`
 	Funded             bool           `json:"funded"`
 	PausedForFunds     bool           `json:"paused_for_funds"`
+	OutOfBudget        bool           `json:"out_of_budget"`
 	Accepted           *int           `json:"accepted"`
 	Proven             *int           `json:"proven"`
 	CostPerProvenCents *int           `json:"cost_per_proven_cents"`
@@ -260,6 +261,32 @@ func TestCampaign_PausedForFundsOnlyWithTheGate(t *testing.T) {
 	otherDeal := mlSkuDeal(t, server, otherID, 200, 0)
 	if st, _ := campaignGet(t, server, other, otherDeal); st.Funded || st.PausedForFunds {
 		t.Errorf("gate off: funded %v, paused %v; want false, false", st.Funded, st.PausedForFunds)
+	}
+}
+
+// A deal whose budget has no room for one more swap says so, whatever its
+// status: the accept that used it up pauses it, and Resume alone (allowed)
+// would not restart it. Raising the budget does.
+func TestCampaign_OutOfBudgetUntilTheBudgetIsRaised(t *testing.T) {
+	server := newTestServer(t)
+	cookie, brandID := mlFundedBrand(t, server, "budget@camp.com", 5000)
+	dealID := mlSkuDeal(t, server, brandID, 200, 350) // room for one swap: fee 150 + hold 200
+	if st, _ := campaignGet(t, server, cookie, dealID); st.OutOfBudget {
+		t.Error("out of budget before any swap")
+	}
+	campaignAccept(t, server, dealID, reb10Shoppers(t, server, dealID, 1))
+	if st, _ := campaignGet(t, server, cookie, dealID); !st.OutOfBudget {
+		t.Error("budget used up, but not out of budget")
+	}
+	if rr := doRequest(server.handleBrandDeals, "PUT", fmt.Sprintf("/brand/deals/%d", dealID), map[string]string{"status": "active"}, []*http.Cookie{cookie}); rr.Code != http.StatusOK {
+		t.Fatalf("resume: %d %s", rr.Code, rr.Body.String())
+	}
+	if st, _ := campaignGet(t, server, cookie, dealID); !st.OutOfBudget {
+		t.Error("resumed with no budget left, but not out of budget")
+	}
+	server.db.Exec("UPDATE brand_deals SET total_budget_cents = 1000 WHERE id = ?", dealID)
+	if st, _ := campaignGet(t, server, cookie, dealID); st.OutOfBudget {
+		t.Error("budget raised, still out of budget")
 	}
 }
 
