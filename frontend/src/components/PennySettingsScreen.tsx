@@ -3,6 +3,7 @@ import { PennyAvatar } from './PennyAvatar'
 import { PennyInsightsCard } from './PennyInsightsCard'
 import { ToggleSwitch } from './ToggleSwitch'
 import { DietarySheet } from './DietarySheet'
+import { HouseholdNudges } from './HouseholdNudges'
 import { fetchAPI } from '../api'
 import { FONT, FONT_2XS, FONT_XS, FONT_SM, FONT_MD, pageStyles } from '../styles'
 
@@ -98,6 +99,9 @@ export function PennySettings({
             </div>
             <ToggleSwitch value={pennyDeals} onChange={onDealsToggle} label="Show sponsored deals" />
           </div>
+
+          {/* Household nudges (web push): off by default, two nudges only */}
+          <HouseholdNudges showToast={showToast} />
 
           {/* Allergies and diets (G30): the same sheet as Penny's onboarding question */}
           <button

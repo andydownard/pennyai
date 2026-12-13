@@ -287,6 +287,36 @@ func initDB(db *sql.DB) error {
 	}
 	addColumnIfNotExists(db, "invites", "notified", "INTEGER NOT NULL DEFAULT 0")
 
+	// Household nudges (household_push.go). push_subscriptions: one row per
+	// device that turned the switch on, its endpoint a push service URL.
+	// household_nudges: when a nudge of each kind from one member last
+	// reached another, so each is sent once per window (claimNudge).
+	_, err = db.Exec(`
+		CREATE TABLE IF NOT EXISTS push_subscriptions (
+			endpoint      TEXT PRIMARY KEY,
+			user_id       TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+			p256dh        TEXT NOT NULL,
+			auth          TEXT NOT NULL,
+			registered_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+		)
+	`)
+	if err != nil {
+		return fmt.Errorf("creating push_subscriptions table: %w", err)
+	}
+	db.Exec("CREATE INDEX IF NOT EXISTS idx_push_subscriptions_user_id ON push_subscriptions(user_id)")
+	_, err = db.Exec(`
+		CREATE TABLE IF NOT EXISTS household_nudges (
+			kind         TEXT NOT NULL,
+			sender_id    TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+			recipient_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+			sent_at      TIMESTAMPTZ NOT NULL,
+			PRIMARY KEY (kind, sender_id, recipient_id)
+		)
+	`)
+	if err != nil {
+		return fmt.Errorf("creating household_nudges table: %w", err)
+	}
+
 	// =========================================================================
 	// ITEM MODIFICATIONS
 	// =========================================================================

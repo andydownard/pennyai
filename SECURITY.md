@@ -94,6 +94,9 @@ Duplicate email is a trust-destroying event. Every outbound path MUST be idempot
 
 **Notification Types:**
 - Brand deal available → Email to all household members (dedup: one per deal per household per day)
+- Household nudges → Web push, opt-in per device, to other members of the sender's household only (`household_push.go`, DEPLOYMENT.md "Household nudges"). Two kinds and no others: "Someone in your household is at the store" (one per member per recipient per 2 hours) and "Someone in your household added N items" (one per member per recipient per 30 minutes). Dedup: `claimNudge` records each send in `household_nudges` before it goes out, in one statement that also checks the sender and the recipient still share the household and the recipient still has a device, so concurrent requests, retries, restarts and a second server cannot repeat it. A nudge that fails is not retried.
+
+**Web push safety:** the VAPID private key lives only in `VAPID_PRIVATE_KEY` and is never logged; with the `VAPID_*` settings unset, nothing is sent. A subscription is accepted only for an https endpoint on a known push service (FCM, Mozilla, Apple, Windows), with a path and no fragment, a valid P-256 key and a 16-byte auth secret, and the push client never follows a redirect, so a client cannot make the server post to an internal address. An endpoint is a capability URL: it never goes to the log or into a URL (the app names its device by the endpoint's SHA-256), and a device registered to one account cannot be moved to another (409). Sign-out deletes the device that signs out (the endpoint the app sends, only if it is the caller's), failing closed (500, session kept) if it cannot, and the app drops the browser's subscription; a push service's 404 or 410 deletes that device; at most 10 devices per user, under a per-user lock. Each push is checked again right before it goes: same household, device still registered. `POST /api/household/at-store` takes a JSON body, so another site cannot fire it with a form post. A nudge carries no name and no list content.
 
 **Adversarial test required:** `test/adversarial/no-duplicate-email.test.js` calls a handler twice with identical input and asserts only one email sent.
 
@@ -266,6 +269,7 @@ User input reaches Claude in shopping list items, household notes, and feedback.
 | API requests (authenticated) | 600 per minute | per session |
 | List share link (`POST /api/list/share`) | 30 per rolling 24 hours | per user |
 | Join, leave household, referral claim, referral redeem | 20 per hour each | per user |
+| Household nudges on (`PUT /api/household/nudges`), off (`DELETE`), at-store (`POST /api/household/at-store`) | 20 per hour each, separately | per user |
 | Address lookup (autocomplete + detail) | 60 per minute, 500 per day | per user |
 | Brand resolve (`POST /api/list/brand-resolve`) | 60 per hour | per user |
 | Receipt confirm (`POST /api/receipts/{id}/confirm`) | 30 per hour | per user |
