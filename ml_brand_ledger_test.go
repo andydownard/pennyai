@@ -722,14 +722,14 @@ func TestLedger_DepositAttributedToDeal(t *testing.T) {
 // The Stripe deal id comes back in payment_intent metadata and is credited to
 // that deal only when the deal is the brand's.
 func TestLedger_StripeDepositCarriesDeal(t *testing.T) {
-	form := buildDepositCheckoutForm("7", 5000, "https://groflo.rallytasks.com", 42)
+	form := buildDepositCheckoutForm("7", 5000, "https://groflo.rallytasks.com", 42, "")
 	if form.Get("payment_intent_data[metadata][deal_id]") != "42" {
 		t.Errorf("deal_id metadata %q", form.Get("payment_intent_data[metadata][deal_id]"))
 	}
 	if form.Get("payment_intent_data[metadata][source]") != "pennyai" {
 		t.Error("source metadata missing")
 	}
-	if f := buildDepositCheckoutForm("7", 5000, "https://x.test", 0); f.Get("payment_intent_data[metadata][deal_id]") != "" {
+	if f := buildDepositCheckoutForm("7", 5000, "https://x.test", 0, ""); f.Get("payment_intent_data[metadata][deal_id]") != "" {
 		t.Error("deal_id set without a deal")
 	}
 }
@@ -742,7 +742,7 @@ func TestLedger_CheckoutReturnsToLiveHost(t *testing.T) {
 	if u != "https://live.example.test/brand/" {
 		t.Errorf("return URL %q", u)
 	}
-	form := buildDepositCheckoutForm("7", 5000, u, 0)
+	form := buildDepositCheckoutForm("7", 5000, u, 0, "")
 	for _, k := range []string{"success_url", "cancel_url"} {
 		got, err := url.Parse(form.Get(k))
 		if err != nil || got.Host != "live.example.test" {

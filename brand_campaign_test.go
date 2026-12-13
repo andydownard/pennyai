@@ -23,6 +23,7 @@ type campaignLine struct {
 	PaidCents     int    `json:"paid_cents"`
 	ReleasedCents int    `json:"released_cents"`
 	Late          bool   `json:"late"`
+	Owed          bool   `json:"owed"`
 	ChangeCents   int    `json:"change_cents"`
 }
 
@@ -345,14 +346,14 @@ func TestCampaign_StatementIsOneDealOfOneBrand(t *testing.T) {
 
 // Add funds on a deal's page returns from Stripe Checkout to that deal.
 func TestCampaign_CheckoutReturnsToTheDeal(t *testing.T) {
-	form := buildDepositCheckoutForm("7", 5000, "https://x.test/brand/", 42)
+	form := buildDepositCheckoutForm("7", 5000, "https://x.test/brand/", 42, "")
 	if got := form.Get("success_url"); got != "https://x.test/brand/?deposit=success&deal_id=42" {
 		t.Errorf("success_url %q", got)
 	}
 	if got := form.Get("cancel_url"); got != "https://x.test/brand/?deposit=cancel&deal_id=42" {
 		t.Errorf("cancel_url %q", got)
 	}
-	plain := buildDepositCheckoutForm("7", 5000, "https://x.test/brand/", 0)
+	plain := buildDepositCheckoutForm("7", 5000, "https://x.test/brand/", 0, "")
 	if got := plain.Get("success_url"); got != "https://x.test/brand/?deposit=success" {
 		t.Errorf("success_url without a deal %q", got)
 	}

@@ -227,6 +227,10 @@ func initBrandLedgerSchema(db dbExecer) {
 		created_at    TIMESTAMPTZ NOT NULL DEFAULT NOW(),
 		PRIMARY KEY (brand_user_id, idem_key)
 	)`)
+	// The deal an attempt is for (a replay must name the same one) and when
+	// Stripe's payment for it was credited (GET /brand/deposit-status).
+	addColumnIfNotExists(db, "brand_deposit_requests", "deal_id", "INTEGER NOT NULL DEFAULT 0")
+	addColumnIfNotExists(db, "brand_deposit_requests", "credited_at", "TIMESTAMPTZ DEFAULT NULL")
 }
 
 // brandLedgerLockClass namespaces the per-brand ledger advisory lock.
@@ -347,7 +351,7 @@ func ledgerSettle(tx *PGTx, swapEventID, provenCents int, enforce bool) (ledgerO
 		return 0, 0, fmt.Errorf("record release: %w", err)
 	}
 	if n, _ := res.RowsAffected(); n == 1 {
-		if err := returnSwapBudget(tx, swapEventID, dealID, capCents-paid); err != nil {
+		if err := moveSwapBudget(tx, swapEventID, dealID, -(capCents - paid)); err != nil {
 			return 0, 0, err
 		}
 		if _, err := tx.Exec("UPDATE brand_balance SET balance_cents = balance_cents + ? WHERE brand_user_id = ?", capCents-paid, brandUserID); err != nil {
@@ -370,6 +374,17 @@ func ledgerSettle(tx *PGTx, swapEventID, provenCents int, enforce bool) (ledgerO
 			return 0, 0, fmt.Errorf("undo rebate row: %w", err)
 		}
 		return ledgerRefused, 0, nil
+	}
+	// Expiry gave the hold back to the deal's budget; the late payment takes
+	// what it paid again, and the deal pauses if that leaves no room for one
+	// more swap (the deal row is locked above).
+	if err := moveSwapBudget(tx, swapEventID, dealID, paid); err != nil {
+		return 0, 0, err
+	}
+	if dealID > 0 {
+		if _, err := tx.Exec(autoPauseDealSQL, dealID); err != nil {
+			return 0, 0, fmt.Errorf("auto-pause deal %d: %w", dealID, err)
+		}
 	}
 	if err := markFundedRebates(tx, brandUserID); err != nil {
 		return 0, 0, err
@@ -396,19 +411,21 @@ func markFundedRebates(q dbExecer, brandUserID int) error {
 	return nil
 }
 
-// returnSwapBudget gives a released swap rebate amount back to the deal's
-// budget (a swap accept spent fee + rebate from it; the fee stays spent).
-// A fully_free acceptance is skipped: its budget holds the rebate as a
-// reservation (reserved_until set), which its own release returns. Runs
-// before the brand_balance update, keeping the deal-then-balance lock order.
-func returnSwapBudget(tx *PGTx, swapEventID, dealID, cents int) error {
-	if cents <= 0 || dealID <= 0 {
+// moveSwapBudget changes what a swap acceptance spent from its deal's budget
+// by delta: a released rebate amount gives it back (negative), a proof paid
+// after expiry takes it again (positive). A swap accept spent fee + rebate
+// from the budget; the fee stays spent. A fully_free acceptance is skipped:
+// its budget holds the rebate as a reservation (reserved_until set), which
+// its own release returns. Runs before the brand_balance update, keeping the
+// deal-then-balance lock order.
+func moveSwapBudget(tx *PGTx, swapEventID, dealID, delta int) error {
+	if delta == 0 || dealID <= 0 {
 		return nil
 	}
-	if _, err := tx.Exec(`UPDATE brand_deals SET budget_spent_cents = GREATEST(budget_spent_cents - ?, 0)
+	if _, err := tx.Exec(`UPDATE brand_deals SET budget_spent_cents = GREATEST(budget_spent_cents + ?, 0)
 		WHERE id = ? AND EXISTS (SELECT 1 FROM swap_rebates sr WHERE sr.swap_event_id = ? AND sr.reserved_until IS NULL)`,
-		cents, dealID, swapEventID); err != nil {
-		return fmt.Errorf("return deal budget: %w", err)
+		delta, dealID, swapEventID); err != nil {
+		return fmt.Errorf("move deal budget: %w", err)
 	}
 	return nil
 }
@@ -432,7 +449,7 @@ func ledgerReleaseHold(tx *PGTx, swapEventID int, onlyExpired bool) (bool, error
 	if err != nil {
 		return false, err
 	}
-	if err := returnSwapBudget(tx, swapEventID, dealID, capCents); err != nil {
+	if err := moveSwapBudget(tx, swapEventID, dealID, -capCents); err != nil {
 		return false, err
 	}
 	if _, err := tx.Exec("UPDATE brand_balance SET balance_cents = balance_cents + ? WHERE brand_user_id = ?", capCents, brandUserID); err != nil {
@@ -792,7 +809,10 @@ type statementLine struct {
 	PaidCents     int    `json:"paid_cents"`
 	ReleasedCents int    `json:"released_cents"`
 	Late          bool   `json:"late,omitempty"`
-	ChangeCents   int    `json:"change_cents"`
+	// Owed: a payment the brand's deposits do not cover yet (funded_at is
+	// unset); the shopper is paid once they do.
+	Owed        bool `json:"owed,omitempty"`
+	ChangeCents int  `json:"change_cents"`
 }
 
 // statementLines is the deal's statement, newest first, from its latest 500
@@ -800,7 +820,8 @@ type statementLine struct {
 func (s *Server) statementLines(brandID, dealID int) ([]statementLine, error) {
 	rows, err := s.db.Query(`SELECT t.type, t.amount_cents, COALESCE(t.swap_event_id, 0),
 		to_char(t.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'),
-		COALESCE(h.amount_cents, 0), COALESCE(p.amount_cents, -1), COALESCE(r.amount_cents, -1)
+		COALESCE(h.amount_cents, 0), COALESCE(p.amount_cents, -1), COALESCE(r.amount_cents, -1),
+		t.type = 'rebate_paid' AND t.funded_at IS NULL
 		FROM brand_transactions t
 		LEFT JOIN brand_transactions h ON h.swap_event_id = t.swap_event_id AND h.type = 'rebate_hold'
 		LEFT JOIN brand_transactions p ON p.swap_event_id = t.swap_event_id AND p.type = 'rebate_paid'
@@ -815,14 +836,15 @@ func (s *Server) statementLines(brandID, dealID int) ([]statementLine, error) {
 	for rows.Next() {
 		var typ, at string
 		var amount, ev, held, paid, released int // paid, released: -1 when none
-		if err := rows.Scan(&typ, &amount, &ev, &at, &held, &paid, &released); err != nil {
+		var owed bool
+		if err := rows.Scan(&typ, &amount, &ev, &at, &held, &paid, &released, &owed); err != nil {
 			return nil, err
 		}
 		// Expiry releases the whole hold and a proof releases only what it did
 		// not pay, so a payment beside a whole-hold release came after expiry,
 		// from the brand's funds.
 		late := paid > 0 && released == held
-		l := statementLine{AcceptanceID: ev, CreatedAt: at, HeldCents: held}
+		l := statementLine{AcceptanceID: ev, CreatedAt: at, HeldCents: held, Owed: owed}
 		switch {
 		case typ == "deposit":
 			l.Kind, l.ChangeCents = "deposit", amount
@@ -845,26 +867,43 @@ func (s *Server) statementLines(brandID, dealID int) ([]statementLine, error) {
 	return lines, rows.Err()
 }
 
-// dealResults reads what the deal's acceptances achieved from its ledger rows:
-// acceptances (one fee each, and one acceptance per shopper per deal),
-// purchases a receipt proved (one payment each), and the cost per proven
-// purchase (everything the deal spent over those purchases). A count under
-// minAggregateShoppers is withheld (nil), and so is what derives from it.
-func (s *Server) dealResults(brandID, dealID, spentCents int) (accepted, proven, costPerProven *int, err error) {
-	var a, p int
-	if err = s.db.QueryRow(`SELECT COUNT(CASE WHEN type = 'swap_fee' THEN 1 END), COUNT(CASE WHEN type = 'rebate_paid' THEN 1 END)
+// dealResultCounts is what a deal's acceptances achieved. Each count is nil
+// (null) when withheld under the five-shopper floor.
+type dealResultCounts struct {
+	Accepted, Proven, Paid, CostPerProven *int
+}
+
+// dealResults reads the deal's results: acceptances (one fee each, and one
+// acceptance per shopper per deal), purchases a receipt proved (a verified
+// claim on one of those acceptances, paid or not), rebates paid (payments the
+// brand's deposits cover), and the cost per proven purchase (everything the
+// deal spent over proven purchases). Proof and payment are counted apart: a
+// proof can wait for its payment, and a payment for the brand's funds. A
+// count under minAggregateShoppers is withheld, and so is what derives from it.
+func (s *Server) dealResults(brandID, dealID, spentCents int) (dealResultCounts, error) {
+	var a, p, pr int
+	if err := s.db.QueryRow(`SELECT COUNT(CASE WHEN type = 'swap_fee' THEN 1 END),
+		COUNT(CASE WHEN type = 'rebate_paid' AND funded_at IS NOT NULL THEN 1 END)
 		FROM brand_transactions WHERE brand_user_id = ? AND deal_id = ?`, brandID, dealID).Scan(&a, &p); err != nil {
-		return nil, nil, nil, err
+		return dealResultCounts{}, err
 	}
-	// Each acceptance and each payment is one shopper's.
-	if accepted = shownCount(a, a); accepted == nil {
-		return nil, nil, nil, nil
+	if err := s.db.QueryRow(`SELECT COUNT(DISTINCT sc.swap_event_id) FROM swap_claims sc
+		WHERE sc.deal_id = ? AND sc.status = 'verified' AND EXISTS (SELECT 1 FROM brand_transactions f
+		  WHERE f.swap_event_id = sc.swap_event_id AND f.type = 'swap_fee' AND f.brand_user_id = ?)`,
+		dealID, brandID).Scan(&pr); err != nil {
+		return dealResultCounts{}, err
 	}
-	if proven = shownCount(p, p); proven != nil && p > 0 {
-		cost := (spentCents + p/2) / p
-		costPerProven = &cost
+	// Each acceptance, proof and payment is one shopper's.
+	var r dealResultCounts
+	if r.Accepted = shownCount(a, a); r.Accepted == nil {
+		return dealResultCounts{}, nil
 	}
-	return accepted, proven, costPerProven, nil
+	r.Paid = shownCount(p, p)
+	if r.Proven = shownCount(pr, pr); r.Proven != nil && pr > 0 {
+		cost := (spentCents + pr/2) / pr
+		r.CostPerProven = &cost
+	}
+	return r, nil
 }
 
 // handleBrandStatement is GET /brand/statement?deal_id=N: one deal's ledger
@@ -905,7 +944,7 @@ func (s *Server) handleBrandStatement(w http.ResponseWriter, r *http.Request) {
 		dbError(w, err, "Failed to load statement")
 		return
 	}
-	accepted, proven, costPerProven, err := s.dealResults(brandID, dealID, f.SpentCents)
+	results, err := s.dealResults(brandID, dealID, f.SpentCents)
 	if err != nil {
 		dbError(w, err, "Failed to load statement")
 		return
@@ -955,9 +994,10 @@ func (s *Server) handleBrandStatement(w http.ResponseWriter, r *http.Request) {
 		"receipt_by": swapReceiptBy(time.Now().UTC(), dealType, graceDays, endsAt).Format(time.RFC3339),
 		"lines":      lines,
 		// nil (null) when under minAggregateShoppers: withheld.
-		"accepted":              accepted,
-		"proven":                proven,
-		"cost_per_proven_cents": costPerProven,
+		"accepted":              results.Accepted,
+		"proven":                results.Proven,
+		"paid":                  results.Paid,
+		"cost_per_proven_cents": results.CostPerProven,
 	})
 }
 

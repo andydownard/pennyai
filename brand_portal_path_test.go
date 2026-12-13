@@ -146,15 +146,18 @@ func TestBrandDeposit_StripeReturnsToBrandPath(t *testing.T) {
 		gotBody = string(b)
 		return stubResponse(200, `{"id":"cs_test_1","url":"https://checkout.stripe.com/c/pay/cs_test_1"}`), nil
 	})
-	rr := doRequest(server.handleBrandDeposit, "POST", "/brand/deposit", depositBody(12345), []*http.Cookie{cookie})
+	body := depositBody(12345)
+	rr := doRequest(server.handleBrandDeposit, "POST", "/brand/deposit", body, []*http.Cookie{cookie})
 	if rr.Code != http.StatusOK {
 		t.Fatalf("deposit: got %d: %s", rr.Code, rr.Body.String())
 	}
+	// Checkout returns with the attempt, so the portal can wait for that deposit.
+	attempt := "&attempt=" + url.QueryEscape(body["idempotency_key"].(string))
 	form, _ := url.ParseQuery(gotBody)
-	if got := form.Get("success_url"); got != "https://groflo.rallytasks.com/brand/?deposit=success" {
+	if got := form.Get("success_url"); got != "https://groflo.rallytasks.com/brand/?deposit=success"+attempt {
 		t.Errorf("success_url = %q", got)
 	}
-	if got := form.Get("cancel_url"); got != "https://groflo.rallytasks.com/brand/?deposit=cancel" {
+	if got := form.Get("cancel_url"); got != "https://groflo.rallytasks.com/brand/?deposit=cancel"+attempt {
 		t.Errorf("cancel_url = %q", got)
 	}
 }
