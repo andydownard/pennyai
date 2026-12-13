@@ -96,6 +96,9 @@ type ListItem struct {
 	// when the checker is no longer in the owner's household.
 	CheckedByID   *string `json:"checked_by_id"`
 	CheckedByName *string `json:"checked_by_name"`
+	// Version changes whenever the row changes. DELETE /api/list/{id}?version=
+	// deletes the item only while it is unchanged.
+	Version string `json:"version"`
 }
 
 // SkippedItem represents a parsed item that was not added. Reason indicates why:

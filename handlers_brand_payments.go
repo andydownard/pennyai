@@ -306,9 +306,9 @@ func (s *Server) handleBrandDeposit(w http.ResponseWriter, r *http.Request) {
 				s.db.Exec("DELETE FROM brand_deposit_requests WHERE brand_user_id = ? AND idem_key = ? AND checkout_url = ''", bs.BrandUserID, idemKey)
 			}
 		}
-		// Stripe returns to the live app host (FIX_LIST 42): brands.groflo.io
-		// has no host. The Origin header is not trusted for this.
-		baseURL := brandDepositReturnURL(s.config)
+		// Stripe returns to the brand portal, served at {APP_BASE_URL}/brand/
+		// (FIX_LIST 42). The Origin header is not trusted for this.
+		baseURL := s.brandPortalURL()
 		form := buildDepositCheckoutForm(bs.BrandUserID, req.AmountCents, baseURL, req.DealID)
 
 		httpReq, _ := http.NewRequest("POST", "https://api.stripe.com/v1/checkout/sessions", strings.NewReader(form.Encode()))
@@ -621,12 +621,6 @@ func verifyStripeSignature(payload []byte, sigHeader, secret string) bool {
 		}
 	}
 	return false
-}
-
-// brandDepositReturnURL is where Stripe Checkout sends a brand back: the
-// brand portal at /brand on the live app host (APP_BASE_URL).
-func brandDepositReturnURL(cfg Config) string {
-	return cfg.AppBaseURL + "/brand"
 }
 
 // brandOwnsDeal reports whether dealID belongs to brandUserID.

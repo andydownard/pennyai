@@ -94,8 +94,9 @@ func TestBrandPortal_Me(t *testing.T) {
 	if body["company_name"] != "MyCo Inc" {
 		t.Errorf("company_name: got %v, want MyCo Inc", body["company_name"])
 	}
-	if body["verified"] != true {
-		t.Errorf("verified: got %v, want true", body["verified"])
+	// A new account is unverified until the emailed link is opened (FIX_LIST 19).
+	if body["verified"] != false {
+		t.Errorf("verified: got %v, want false", body["verified"])
 	}
 	// balance_cents should be 0 for a new user
 	if body["balance_cents"].(float64) != 0 {
@@ -1175,6 +1176,7 @@ func TestBrandDigest_RecentDigestSkipped(t *testing.T) {
 
 	// An approved brand whose last digest went out 2 days ago.
 	cookie, id := brandRegister(t, server, "brand@test.com", "password1234", "Test Brand")
+	markBrandVerified(t, server, id)
 	createTestDeal(t, server, cookie)
 	server.db.Exec("UPDATE brand_users SET last_digest_at = datetime('now', '-2 days') WHERE id = ?", id)
 
@@ -1207,8 +1209,10 @@ func TestBrandUnsubscribe_RequiresLogin(t *testing.T) {
 	if rr.Code != http.StatusOK {
 		t.Errorf("Status: got %d, want 200 (login prompt)", rr.Code)
 	}
-	if !strings.Contains(rr.Body.String(), "log in") {
-		t.Error("Should contain login prompt")
+	// It points to the recap's signed link or a portal sign-in, never to the
+	// POST-only JSON login API it used to link (FIX_LIST 19).
+	if !strings.Contains(rr.Body.String(), "sign in") || strings.Contains(rr.Body.String(), `href="/brand/login"`) {
+		t.Errorf("Should explain how to unsubscribe without linking the login API: %s", rr.Body.String())
 	}
 }
 

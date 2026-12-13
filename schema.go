@@ -976,6 +976,16 @@ func initDB(db *sql.DB) error {
 	// Brand digest preferences
 	addColumnIfNotExists(db, "brand_users", "digest_opt_out", "INTEGER NOT NULL DEFAULT 0")
 	addColumnIfNotExists(db, "brand_users", "last_digest_at", "TIMESTAMPTZ DEFAULT NULL")
+	// When the verify email last went out; dedups "Resend email".
+	addColumnIfNotExists(db, "brand_users", "verify_sent_at", "TIMESTAMPTZ DEFAULT NULL")
+	// The recap's unsubscribe link is signed with verify_token, so a verified
+	// account without one gets a random token (gen_random_uuid is a strong
+	// random source, 32 hex characters without dashes). Only empty tokens are
+	// filled, so re-running changes nothing; no email is sent.
+	if _, err := db.Exec(`UPDATE brand_users SET verify_token = REPLACE(gen_random_uuid()::text, '-', '')
+		WHERE verified = 1 AND COALESCE(verify_token, '') = ''`); err != nil {
+		log.Printf("[schema] backfill brand verify_token: %v", err)
+	}
 
 	// =========================================================================
 	// LEARNING LOOP INFRASTRUCTURE (Sprint 11)
@@ -1033,6 +1043,9 @@ func initDB(db *sql.DB) error {
 		return fmt.Errorf("creating user_dietary_profiles table: %w", err)
 	}
 	db.Exec("CREATE INDEX IF NOT EXISTS idx_user_dietary_user ON user_dietary_profiles(user_id)")
+	// Bumped on every save; a PATCH that carries an older revision is refused
+	// so a stale form cannot erase what another tab saved (release review #3).
+	addColumnIfNotExists(db, "user_dietary_profiles", "revision", "INTEGER NOT NULL DEFAULT 0")
 
 	// penny_context_cache: pre-computed context for Penny prompts
 	_, err = db.Exec(`
@@ -1414,6 +1427,13 @@ func initDB(db *sql.DB) error {
 	}
 	db.Exec("CREATE INDEX IF NOT EXISTS idx_brand_feedback_status ON brand_feedback_requests(status)")
 	db.Exec("CREATE INDEX IF NOT EXISTS idx_brand_feedback_user ON brand_feedback_requests(brand_user_id)")
+
+	// One row per piece of feedback: the same text, type and urgency from the same sender is
+	// a replay (double tap, retried request), not a new item. Additive; old rows stay NULL.
+	addColumnIfNotExists(db, "feedback_requests", "dedupe_key", "TEXT")
+	addColumnIfNotExists(db, "brand_feedback_requests", "dedupe_key", "TEXT")
+	db.Exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_feedback_requests_dedupe ON feedback_requests(dedupe_key) WHERE dedupe_key IS NOT NULL")
+	db.Exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_brand_feedback_dedupe ON brand_feedback_requests(dedupe_key) WHERE dedupe_key IS NOT NULL")
 
 	// F3: Auto-Learn Store Department Order
 	_, err = db.Exec(`

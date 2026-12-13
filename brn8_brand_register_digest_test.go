@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -16,14 +18,18 @@ import (
 // five sign-ups per hour per IP, plain addresses only, a fresh account is not
 // due for seven days, and the digest goes only to brands with an approved deal.
 
-// countSendGrid stubs http.DefaultClient and counts requests to SendGrid.
+// countSendGrid stubs http.DefaultClient and counts weekly recap emails sent
+// through SendGrid (registration's verify email is not counted).
 // Tests using it must not run in parallel.
 func countSendGrid(t *testing.T) *int32 {
 	t.Helper()
 	var n int32
 	stubDefaultClient(t, func(r *http.Request) (*http.Response, error) {
 		if r.URL.Host == "api.sendgrid.com" {
-			atomic.AddInt32(&n, 1)
+			body, _ := io.ReadAll(r.Body)
+			if strings.Contains(string(body), "Weekly Recap") {
+				atomic.AddInt32(&n, 1)
+			}
 		}
 		return stubResponse(202, ""), nil
 	})
@@ -107,6 +113,7 @@ func TestBrandDigest_NewUnapprovedBrandGetsNoEmail(t *testing.T) {
 	sent := countSendGrid(t)
 
 	_, id := brandRegister(t, server, "fresh@brand.com", "password1234", "Fresh Co")
+	markBrandVerified(t, server, id) // only the missing approved deal may block it
 	server.db.Exec("UPDATE brand_users SET last_digest_at = NULL WHERE id = ?", id)
 
 	server.sendPendingBrandDigests()
@@ -121,6 +128,7 @@ func TestBrandDigest_UnapprovedDealGetsNoEmail(t *testing.T) {
 	sent := countSendGrid(t)
 
 	cookie, id := brandRegister(t, server, "pending@brand.com", "password1234", "Pending Co")
+	markBrandVerified(t, server, id)
 	dealID := createTestDeal(t, server, cookie)
 	server.db.Exec("UPDATE brand_deals SET review_status = 'pending' WHERE id = ?", dealID)
 	server.db.Exec("UPDATE brand_users SET last_digest_at = datetime('now', '-8 days') WHERE id = ?", id)
@@ -139,9 +147,11 @@ func TestBrandDigest_ApprovedBrandDueGetsExactlyOne(t *testing.T) {
 	cookie, id := brandRegister(t, server, "due@brand.com", "password1234", "Due Co")
 	createTestDeal(t, server, cookie)
 	server.db.Exec("UPDATE brand_users SET last_digest_at = datetime('now', '-8 days') WHERE id = ?", id)
+	markBrandVerified(t, server, id)
 
 	// Another approved brand that is not due must not be mailed.
-	cookieB, _ := brandRegister(t, server, "notdue@brand.com", "password1234", "NotDue Co")
+	cookieB, idB := brandRegister(t, server, "notdue@brand.com", "password1234", "NotDue Co")
+	markBrandVerified(t, server, idB)
 	createTestDeal(t, server, cookieB)
 
 	server.sendPendingBrandDigests()
@@ -168,7 +178,8 @@ func TestBrandDigest_FreshRegistrationNotDue(t *testing.T) {
 	server.config.SendGridAPIKey = "test-key"
 	sent := countSendGrid(t)
 
-	cookie, _ := brandRegister(t, server, "new@brand.com", "password1234", "New Co")
+	cookie, id := brandRegister(t, server, "new@brand.com", "password1234", "New Co")
+	markBrandVerified(t, server, id)
 	createTestDeal(t, server, cookie)
 
 	server.sendPendingBrandDigests()
@@ -183,6 +194,7 @@ func TestBrandDigest_OptOutStillRespected(t *testing.T) {
 	sent := countSendGrid(t)
 
 	cookie, id := brandRegister(t, server, "optout@brand.com", "password1234", "OptOut Co")
+	markBrandVerified(t, server, id)
 	createTestDeal(t, server, cookie)
 	server.db.Exec("UPDATE brand_users SET digest_opt_out = 1, last_digest_at = datetime('now', '-8 days') WHERE id = ?", id)
 
@@ -198,6 +210,7 @@ func TestBrandDigest_SendBrandDigestRefusesUnapprovedBrand(t *testing.T) {
 	sent := countSendGrid(t)
 
 	_, id := brandRegister(t, server, "direct@brand.com", "password1234", "Direct Co")
+	markBrandVerified(t, server, id)
 	server.db.Exec("UPDATE brand_users SET last_digest_at = datetime('now', '-8 days') WHERE id = ?", id)
 
 	if err := server.sendBrandDigest(fmt.Sprint(id), "direct@brand.com", "Direct Co"); err != nil {

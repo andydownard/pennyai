@@ -5,9 +5,12 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
+	"html"
 	"log"
 	"net/http"
 	"net/mail"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync"
@@ -89,11 +92,16 @@ func (s *Server) getBrandSession(token string) (BrandSession, bool) {
 	return bs, true
 }
 
+// brandCookiePath scopes the brand session to /brand: the portal and every
+// brand API route live there, and the consumer app on the same host never
+// receives the brand cookie (its own cookie is named "session").
+const brandCookiePath = "/brand"
+
 func setBrandSessionCookie(w http.ResponseWriter, cfg Config, token string) {
 	http.SetCookie(w, &http.Cookie{
 		Name:     "brand_session",
 		Value:    token,
-		Path:     "/",
+		Path:     brandCookiePath,
 		HttpOnly: true,
 		Secure:   cfg.SecureCookies,
 		SameSite: http.SameSiteLaxMode,
@@ -181,7 +189,9 @@ func (s *Server) handleBrandRegister(w http.ResponseWriter, r *http.Request) {
 	// The INSERT decides it in one statement while holding a transaction
 	// lock, so concurrent sign-ups cannot both read 9 and both win.
 	// last_digest_at starts now, so a new account is not due a weekly recap
-	// for seven days. The balance row is created in the same transaction.
+	// for seven days. The account starts unverified: no recap goes out until
+	// the address owner opens the verify link mailed below. The balance row
+	// is created in the same transaction.
 	tx, err := s.db.Begin()
 	if err != nil {
 		dbError(w, err, "Failed to create account")
@@ -196,7 +206,7 @@ func (s *Server) handleBrandRegister(w http.ResponseWriter, r *http.Request) {
 	var badge string
 	if err := tx.QueryRow(
 		`INSERT INTO brand_users (email, password_hash, company_name, verified, verify_token, badge, last_digest_at)
-		 VALUES (?, ?, ?, 1, ?, CASE WHEN (SELECT COUNT(*) FROM brand_users) < 10 THEN 'founding' ELSE '' END, CURRENT_TIMESTAMP)
+		 VALUES (?, ?, ?, 0, ?, CASE WHEN (SELECT COUNT(*) FROM brand_users) < 10 THEN 'founding' ELSE '' END, CURRENT_TIMESTAMP)
 		 RETURNING id, badge`,
 		req.Email, string(hash), req.CompanyName, verifyToken,
 	).Scan(&brandUserIDInt, &badge); err != nil {
@@ -223,11 +233,162 @@ func (s *Server) handleBrandRegister(w http.ResponseWriter, r *http.Request) {
 	setBrandSessionCookie(w, s.config, token)
 	log.Printf("[brand-auth] brand user %s registered (%s, %s)", brandUserID, req.Email, req.CompanyName)
 
+	// One verify email per account: this runs only after the INSERT that
+	// the UNIQUE email column lets succeed once, so it cannot repeat. A
+	// failure is logged and never fails the registration; the brand can use
+	// Resend email from the portal.
+	verifySent := false
+	if s.config.SendGridAPIKey == "" {
+		log.Printf("[brand-auth] verify email for brand user %s not sent: no SendGrid key", brandUserID)
+	} else if err := s.sendBrandVerifyEmail(req.Email, verifyToken); err != nil {
+		log.Printf("[brand-auth] verify email for brand user %s failed: %v", brandUserID, err)
+	} else {
+		verifySent = true
+		s.db.Exec("UPDATE brand_users SET verify_sent_at = NOW() WHERE id = ?", brandUserID)
+	}
+
 	writeJSON(w, http.StatusOK, map[string]interface{}{
-		"success":       true,
-		"brand_user_id": brandUserID,
-		"badge":         badge,
+		"success":           true,
+		"brand_user_id":     brandUserID,
+		"badge":             badge,
+		"verify_email_sent": verifySent,
 	})
+}
+
+// =============================================================================
+// BRAND EMAIL VERIFICATION
+// =============================================================================
+
+const (
+	brandVerifyWindow = time.Hour
+	brandVerifyMax    = 20
+	// Resend email: at most this many tries per account per hour, and never
+	// a second email within ten minutes of the last one.
+	brandVerifyResendMax = 3
+)
+
+// sendBrandVerifyEmail mails the verify link. Until the link's button is
+// pressed the account stays unverified and gets no weekly recap.
+func (s *Server) sendBrandVerifyEmail(email, verifyToken string) error {
+	link := s.config.AppBaseURL + "/brand/verify?token=" + url.QueryEscape(verifyToken)
+	body := fmt.Sprintf(`<!DOCTYPE html>
+<html><head><meta charset="utf-8"></head>
+<body style="margin:0;padding:24px;background:#f5f5f5;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;">
+<div style="max-width:520px;margin:0 auto;background:#fff;border-radius:12px;padding:28px;">
+  <div style="font-size:20px;font-weight:700;color:#35644F;">Groflo for Brands</div>
+  <p style="font-size:15px;color:#333;">Confirm this email address to finish setting up your brand account.</p>
+  <p style="text-align:center;margin:24px 0;"><a href="%s" style="display:inline-block;background:#35644F;color:#fff;text-decoration:none;padding:12px 28px;border-radius:8px;font-weight:600;">Confirm email</a></p>
+  <p style="font-size:12px;color:#888;">If you did not create a Groflo brand account, ignore this email. Nothing will be sent to this address unless it is confirmed.</p>
+</div>
+</body></html>`, html.EscapeString(link))
+	return s.sendTransactionalEmail(email, "Confirm your Groflo brand account", body)
+}
+
+// handleBrandVerifyResend handles POST /brand/verify/resend for a signed-in,
+// unverified brand. The claim on verify_sent_at is one conditional UPDATE, so
+// parallel clicks send one email.
+func (s *Server) handleBrandVerifyResend(w http.ResponseWriter, r *http.Request) {
+	if !requireMethod(w, r, http.MethodPost) {
+		return
+	}
+	bs, ok := s.requireBrandSession(w, r)
+	if !ok {
+		return
+	}
+	var email, verifyToken string
+	var verified int
+	if err := s.db.QueryRow("SELECT email, verified, COALESCE(verify_token, '') FROM brand_users WHERE id = ?", bs.BrandUserID).Scan(&email, &verified, &verifyToken); err != nil {
+		dbError(w, err, "Failed to load account")
+		return
+	}
+	if verified == 1 {
+		writeJSON(w, http.StatusOK, map[string]interface{}{"sent": false, "already_verified": true})
+		return
+	}
+	if s.config.SendGridAPIKey == "" || verifyToken == "" {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "Email is not available right now. Try again later."})
+		return
+	}
+	if checkRateLimitBucket(&s.parseLimiter, "brand-verify-resend:"+bs.BrandUserID, time.Hour, brandVerifyResendMax) {
+		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "Too many emails sent. Try again in an hour."})
+		return
+	}
+	res, err := s.db.Exec(`UPDATE brand_users SET verify_sent_at = NOW() WHERE id = ? AND verified = 0
+		AND (verify_sent_at IS NULL OR verify_sent_at < NOW() - INTERVAL '10 minutes')`, bs.BrandUserID)
+	if err != nil {
+		dbError(w, err, "Failed to send email")
+		return
+	}
+	if n, _ := res.RowsAffected(); n != 1 {
+		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "We sent one a few minutes ago. Check your inbox and spam folder."})
+		return
+	}
+	// Claimed before sending and never retried here: no email beats two. A
+	// failed send clears the claim so the portal does not say an email went
+	// out; the hourly cap still bounds retries.
+	if err := s.sendBrandVerifyEmail(email, verifyToken); err != nil {
+		log.Printf("[brand-auth] verify resend for brand user %s failed: %v", bs.BrandUserID, err)
+		s.db.Exec("UPDATE brand_users SET verify_sent_at = NULL WHERE id = ?", bs.BrandUserID)
+		writeJSON(w, http.StatusBadGateway, map[string]string{"error": "The email did not go out. Try again in a few minutes."})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]interface{}{"sent": true})
+}
+
+// handleBrandVerify handles /brand/verify?token=... from the verify email.
+// GET only shows a "Confirm my email" button, so a mail scanner that opens
+// the link confirms nothing; the button POSTs back to the same link and
+// confirms. Pressing it twice is harmless.
+func (s *Server) handleBrandVerify(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet && r.Method != http.MethodPost {
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	if checkRateLimitBucket(&s.parseLimiter, "brand-verify:"+getClientIP(r), brandVerifyWindow, brandVerifyMax) {
+		writeBrandPage(w, http.StatusTooManyRequests, "Too many tries", "Wait a while, then open the link again.")
+		return
+	}
+	token := r.URL.Query().Get("token")
+	if r.Method == http.MethodGet {
+		var n int
+		if len(token) == 32 {
+			s.db.QueryRow("SELECT COUNT(*) FROM brand_users WHERE verify_token = ?", token).Scan(&n)
+		}
+		if n != 1 {
+			writeBrandPage(w, http.StatusBadRequest, "This link does not work", "Open the newest link from your Groflo email.")
+			return
+		}
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		fmt.Fprint(w, `<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Confirm your email</title></head>
+<body style="font-family:sans-serif;text-align:center;padding:60px 20px;"><h2 style="color:#35644F;">Confirm your email</h2><p>Press the button to confirm this address for your Groflo brand account.</p>
+<form method="POST"><button type="submit" style="background:#35644F;color:#fff;border:none;padding:12px 32px;border-radius:8px;font-size:15px;cursor:pointer;">Confirm my email</button></form></body></html>`)
+		return
+	}
+	matched := false
+	if len(token) == 32 {
+		res, err := s.db.Exec("UPDATE brand_users SET verified = 1 WHERE verify_token = ?", token)
+		if err != nil {
+			log.Printf("[brand-auth] verify failed: %v", err)
+			writeBrandPage(w, http.StatusInternalServerError, "Something went wrong", "Open the link again in a minute.")
+			return
+		}
+		n, _ := res.RowsAffected()
+		matched = n == 1
+	}
+	if !matched {
+		writeBrandPage(w, http.StatusBadRequest, "This link does not work", "Open the newest link from your Groflo email.")
+		return
+	}
+	writeBrandPage(w, http.StatusOK, "Email confirmed", "Your Groflo brand account email is confirmed. You can close this page.")
+}
+
+// writeBrandPage writes a minimal HTML page for links opened from email.
+func writeBrandPage(w http.ResponseWriter, status int, title, message string) {
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.WriteHeader(status)
+	fmt.Fprintf(w, `<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>%s</title></head>
+<body style="font-family:sans-serif;text-align:center;padding:60px 20px;"><h2 style="color:#35644F;">%s</h2><p>%s</p></body></html>`,
+		html.EscapeString(title), html.EscapeString(title), html.EscapeString(message))
 }
 
 // =============================================================================
@@ -317,12 +478,12 @@ func (s *Server) handleBrandMe(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var email, companyName, badge, logoData string
-	var verified int
+	var verified, verifySent int
 	var createdAt string
 	err := s.db.QueryRow(
-		"SELECT email, company_name, verified, badge, created_at, COALESCE(logo_data,'') FROM brand_users WHERE id = ?",
+		"SELECT email, company_name, verified, badge, created_at, COALESCE(logo_data,''), CASE WHEN verify_sent_at IS NULL THEN 0 ELSE 1 END FROM brand_users WHERE id = ?",
 		bs.BrandUserID,
-	).Scan(&email, &companyName, &verified, &badge, &createdAt, &logoData)
+	).Scan(&email, &companyName, &verified, &badge, &createdAt, &logoData, &verifySent)
 	if err != nil {
 		dbError(w, err, "Failed to load profile")
 		return
@@ -336,6 +497,7 @@ func (s *Server) handleBrandMe(w http.ResponseWriter, r *http.Request) {
 		"email":               email,
 		"company_name":        companyName,
 		"verified":            verified == 1,
+		"verify_email_sent":   verifySent == 1, // a verify email has actually gone out
 		"badge":               badge,
 		"balance_cents":       balanceCents,
 		"created_at":          createdAt,
@@ -352,13 +514,18 @@ func (s *Server) handleBrandLogout(w http.ResponseWriter, r *http.Request) {
 	if err == nil {
 		s.db.Exec("DELETE FROM brand_sessions WHERE token = ?", cookie.Value)
 	}
-	http.SetCookie(w, &http.Cookie{
-		Name:     "brand_session",
-		Value:    "",
-		Path:     "/",
-		HttpOnly: true,
-		MaxAge:   -1,
-	})
+	// Clear the /brand cookie and any older one set at "/".
+	for _, p := range []string{brandCookiePath, "/"} {
+		http.SetCookie(w, &http.Cookie{
+			Name:     "brand_session",
+			Value:    "",
+			Path:     p,
+			HttpOnly: true,
+			Secure:   s.config.SecureCookies,
+			SameSite: http.SameSiteLaxMode,
+			MaxAge:   -1,
+		})
+	}
 	writeJSON(w, http.StatusOK, map[string]string{"success": "true"})
 }
 

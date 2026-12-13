@@ -736,8 +736,8 @@ func TestLedger_StripeDepositCarriesDeal(t *testing.T) {
 func TestLedger_CheckoutReturnsToLiveHost(t *testing.T) {
 	server := newTestServer(t)
 	server.config.AppBaseURL = "https://live.example.test"
-	u := brandDepositReturnURL(server.config)
-	if u != "https://live.example.test/brand" {
+	u := server.brandPortalURL()
+	if u != "https://live.example.test/brand/" {
 		t.Errorf("return URL %q", u)
 	}
 	form := buildDepositCheckoutForm("7", 5000, u, 0)

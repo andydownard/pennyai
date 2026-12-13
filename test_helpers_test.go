@@ -27,6 +27,32 @@ func openTestDB(t *testing.T) (*sql.DB, *PGDB) {
 	return openPostgresTestDB(t, postgresTestURL())
 }
 
+// failDBAfterSignIn makes every query the handler runs through server.db fail, while the
+// session store keeps its own live connection, so the request still signs in and the
+// fault reaches the handler. (Closing server.db outright also closed the session store's
+// connection, so those negative tests passed on sign-in's 401, never reaching the handler.)
+func failDBAfterSignIn(t *testing.T, server *Server) {
+	t.Helper()
+	closed, err := sql.Open("pgx", postgresTestURL())
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	closed.Close()
+	server.db = WrapPG(closed)
+}
+
+// wantDBFaultStatus checks a handler met an injected database fault with exactly the
+// status it should send. A 401 means the fault hit sign-in instead of the handler.
+func wantDBFaultStatus(t *testing.T, rr *httptest.ResponseRecorder, want int) {
+	t.Helper()
+	if rr.Code == http.StatusUnauthorized {
+		t.Fatalf("got 401: the fault hit sign-in, not the handler: %s", rr.Body.String())
+	}
+	if rr.Code != want {
+		t.Errorf("status %d, want %d: %s", rr.Code, want, rr.Body.String())
+	}
+}
+
 // =============================================================================
 // CONCURRENCY TEST HELPER
 // =============================================================================
@@ -362,6 +388,15 @@ func brandRegister(t *testing.T, server *Server, email, password, companyName st
 		fmt.Sscanf(v, "%d", &brandUserID)
 	}
 	return cookie, brandUserID
+}
+
+// markBrandVerified marks a brand account's email as confirmed, as the verify
+// link does, so the weekly recap may reach it.
+func markBrandVerified(t *testing.T, server *Server, brandUserID int) {
+	t.Helper()
+	if _, err := server.db.Exec("UPDATE brand_users SET verified = 1 WHERE id = ?", brandUserID); err != nil {
+		t.Fatalf("markBrandVerified: %v", err)
+	}
 }
 
 // createTestDeal is a helper that creates a brand deal and returns the deal ID.

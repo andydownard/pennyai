@@ -23,6 +23,7 @@ const (
 	maxDealDiscountCents = 10000     // $100.00
 	maxDealBudgetCents   = 100000000 // $1,000,000.00
 	minPlatformFeeCents  = swapAcceptFeeCents // Groflo's $1.50 fee (owner decision)
+	maxDealPriceCents    = 100000             // $1,000.00 shelf price, a sanity cap
 )
 
 // brandDealWriteLimiter caps deal creates and edits per brand user. Keyed by
@@ -298,6 +299,12 @@ func (s *Server) createBrandDeal(w http.ResponseWriter, r *http.Request, bs Bran
 	if req.CompetitorProduct == "" || req.OfferBrand == "" || req.OfferProduct == "" {
 		writeBadRequest(w, "competitor_product, offer_brand, and offer_product are required")
 		return
+	}
+	for _, p := range []int{req.OfferPriceCents, req.CompetitorPriceCents} {
+		if p < 0 || p > maxDealPriceCents {
+			writeBadRequest(w, "Prices must be between $0.00 and $1,000.00.")
+			return
+		}
 	}
 
 	// Fully free validation
@@ -1816,16 +1823,20 @@ func (s *Server) handleBrandFeedbackSubmit(w http.ResponseWriter, r *http.Reques
 		req.Urgency = "normal"
 	}
 
-	result, err := s.db.Exec(
-		"INSERT INTO brand_feedback_requests (brand_user_id, body, type, urgency) VALUES (?, ?, ?, ?)",
-		bs.BrandUserID, req.Body, req.Type, req.Urgency,
-	)
+	id, isNew, err := insertFeedbackOnce(s.db, "brand_feedback_requests", "brand_user_id", bs.BrandUserID, req.Body, req.Type, req.Urgency)
 	if err != nil {
 		dbError(w, err, "Failed to save feedback")
 		return
 	}
-
-	id, _ := result.LastInsertId()
+	if !isNew {
+		// A replay of feedback already saved: same row, no second issue.
+		writeJSON(w, http.StatusOK, map[string]interface{}{
+			"id":      id,
+			"success": true,
+			"message": fmt.Sprintf("Feedback #%d submitted.", id),
+		})
+		return
+	}
 	log.Printf("[brand-feedback] brand_user %s submitted %s (%s): %.60s...", bs.BrandUserID, req.Type, req.Urgency, req.Body)
 
 	// Create GitHub issue asynchronously (tagged as brand portal)

@@ -6,7 +6,6 @@ import (
 	"log"
 	"net/http"
 	"os"
-	"path"
 	"regexp"
 	"strconv"
 	"strings"
@@ -488,6 +487,8 @@ func main() {
 	http.HandleFunc("/brand/export", server.handleBrandExport)
 	http.HandleFunc("/brand/stripe-webhook", server.handleStripeWebhook)
 	http.HandleFunc("/brand/unsubscribe", server.handleBrandUnsubscribe)
+	http.HandleFunc("/brand/verify", server.handleBrandVerify)
+	http.HandleFunc("/brand/verify/resend", server.handleBrandVerifyResend)
 	http.HandleFunc("/brand/competitive-intel", server.handleCompetitiveIntel)
 	http.HandleFunc("/brand/category-alerts", server.handleCategoryAlerts)
 	http.HandleFunc("/brand/category-report/", server.handleCategoryReport)
@@ -529,11 +530,12 @@ func main() {
 
 	// Serve the React frontends. Two separate SPAs:
 	// - Consumer app (static/) at app.groflo.io
-	// - Brand portal (static-brand/) at brands.groflo.io
-	// Known files are served directly, everything else gets index.html for SPA routing.
+	// - Brand portal (static-brand/) at {APP_BASE_URL}/brand/ (registerBrandPortal)
+	//   and, if a brand(s).* host is ever attached, at that host's root
+	// Known files are served directly, probes get 404, app routes get index.html (serveSPA).
 	// /r/{code} referral links and /join/:code inject dynamic OG tags for social previews.
-	consumerFS := http.FileServer(http.Dir("static"))
-	brandFS := http.FileServer(http.Dir("static-brand"))
+	// The brand portal at {APP_BASE_URL}/brand/ (owner decision 2026-12-13).
+	registerBrandPortal(http.DefaultServeMux, "static-brand")
 	http.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		// Return 404 JSON for unknown /api/ paths (don't fall through to SPA)
 		if strings.HasPrefix(r.URL.Path, "/api/") {
@@ -552,37 +554,21 @@ func main() {
 				writeNotFound(w, "Not found")
 				return
 			}
-			cleanPath := path.Clean(r.URL.Path)
-			if _, err := os.Stat("static-brand" + cleanPath); err == nil && !strings.Contains(cleanPath, "..") {
-				if strings.HasPrefix(cleanPath, "/assets/") {
-					w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
-				}
-				brandFS.ServeHTTP(w, r)
-				return
-			}
-			http.ServeFile(w, r, "static-brand/index.html")
+			serveSPA(w, r, "static-brand", func(w http.ResponseWriter, r *http.Request) {
+				http.ServeFile(w, r, "static-brand/index.html")
+			})
 			return
 		}
 
-		// Consumer app: serve from static/
-		cleanPath := path.Clean(r.URL.Path)
-		if _, err := os.Stat("static" + cleanPath); err == nil && !strings.Contains(cleanPath, "..") {
-			// Hashed assets (Vite fingerprinted filenames) can be cached aggressively
-			if strings.HasPrefix(cleanPath, "/assets/") {
-				w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
-			} else if cleanPath == "/sw.js" {
-				// Service worker must not be cached — browser checks for updates on each page load
-				w.Header().Set("Cache-Control", "no-cache")
+		// Consumer app: serve from static/ (serveSPA answers 404 to probes like /.env).
+		serveSPA(w, r, "static", func(w http.ResponseWriter, r *http.Request) {
+			// B2: Inject dynamic OG tags for referral and invite links
+			if strings.HasPrefix(r.URL.Path, "/r/") || strings.HasPrefix(r.URL.Path, "/join/") || strings.HasPrefix(r.URL.Path, "/shared/") {
+				serveWithOGTags(w, r)
+				return
 			}
-			consumerFS.ServeHTTP(w, r)
-			return
-		}
-		// B2: Inject dynamic OG tags for referral and invite links
-		if strings.HasPrefix(r.URL.Path, "/r/") || strings.HasPrefix(r.URL.Path, "/join/") || strings.HasPrefix(r.URL.Path, "/shared/") {
-			serveWithOGTags(w, r)
-			return
-		}
-		http.ServeFile(w, r, "static/index.html")
+			http.ServeFile(w, r, "static/index.html")
+		})
 	})
 
 	// Wrap with panic recovery and request/response logging
