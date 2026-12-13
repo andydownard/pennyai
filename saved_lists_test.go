@@ -1211,6 +1211,27 @@ func TestSavedLists_InvalidIDFormat(t *testing.T) {
 	}
 }
 
+// An id beyond PostgreSQL's 32-bit integer range is a bad request, not a database error.
+func TestSavedLists_IDBeyondInt32Is400(t *testing.T) {
+	server := newTestServer(t)
+	cookie, _ := loginUser(t, server, "5551234567")
+	for _, c := range []struct{ method, path string }{
+		{"PUT", "/api/saved-lists/2147483648"},
+		{"POST", "/api/saved-lists/9999999999/load"},
+		{"DELETE", "/api/saved-lists/-2147483649"},
+	} {
+		rr := doRequest(server.handleSavedLists, c.method, c.path, nil, []*http.Cookie{cookie})
+		if rr.Code != http.StatusBadRequest {
+			t.Errorf("%s %s: got %d, want 400: %s", c.method, c.path, rr.Code, rr.Body.String())
+		}
+	}
+	// The largest 32-bit id is still a well-formed id: no such list, 404.
+	rr := doRequest(server.handleSavedLists, "PUT", "/api/saved-lists/2147483647", nil, []*http.Cookie{cookie})
+	if rr.Code != http.StatusNotFound {
+		t.Errorf("max int32: got %d, want 404", rr.Code)
+	}
+}
+
 // =============================================================================
 // SAVED LISTS METHOD VALIDATION TESTS
 // =============================================================================

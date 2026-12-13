@@ -47,11 +47,13 @@ func (s *Server) handleSavedLists(w http.ResponseWriter, r *http.Request) {
 	}
 
 	parts := strings.Split(tail, "/")
-	id, err := strconv.Atoi(parts[0])
+	// saved_lists.id is a 32-bit integer; a larger id is malformed, not a database error.
+	id64, err := strconv.ParseInt(parts[0], 10, 32)
 	if err != nil {
 		writeBadRequest(w, "Invalid ID")
 		return
 	}
+	id := int(id64)
 
 	if len(parts) == 2 && parts[1] == "load" && r.Method == http.MethodPost {
 		s.handleSavedListLoad(w, r, id)

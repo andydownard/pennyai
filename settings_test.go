@@ -843,6 +843,20 @@ func TestLeaveHousehold_DBError(t *testing.T) {
 	wantDBFaultStatus(t, rr, http.StatusInternalServerError)
 }
 
+// A code PostgreSQL cannot hold as text (a NUL byte) is a bad request, not a
+// database error.
+func TestJoin_UnstorableCodeIs400(t *testing.T) {
+	server := newTestServer(t)
+	cookie, _ := loginUser(t, server, "5551234567")
+	for _, code := range []string{"abc\x00def", "\x00"} {
+		rr := doRequest(server.handleJoin, "POST", "/api/join",
+			map[string]string{"code": code}, []*http.Cookie{cookie})
+		if rr.Code != http.StatusBadRequest {
+			t.Errorf("code %q: got %d, want 400: %s", code, rr.Code, rr.Body.String())
+		}
+	}
+}
+
 func TestJoin_DBError(t *testing.T) {
 	server := newTestServer(t)
 	cookie, _ := loginUser(t, server, "5551234567")

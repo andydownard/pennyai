@@ -8,7 +8,9 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // =============================================================================
@@ -261,6 +263,11 @@ func (s *Server) handleJoin(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.Code == "" {
 		writeBadRequest(w, "Code is required")
+		return
+	}
+	// PostgreSQL text cannot hold a NUL byte; such a code can never match.
+	if strings.ContainsRune(req.Code, 0) || !utf8.ValidString(req.Code) {
+		writeBadRequest(w, "That invite code doesn't look right. Please check and try again.")
 		return
 	}
 
