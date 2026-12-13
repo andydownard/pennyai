@@ -1,4 +1,4 @@
-import { useState, useRef, useCallback, memo } from 'react'
+import { useState, useRef, useCallback, useEffect, memo } from 'react'
 import { BrandLogo } from './BrandLogo'
 import { MoneyChip } from './MoneyChip'
 import { StatusBadge } from './StatusBadge'
@@ -116,6 +116,16 @@ const styles = {
 const DELETE_THRESHOLD = 80
 const CHECK_THRESHOLD = 60
 const REDUCED_MOTION = typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+// How long the check-off confirmation shows. iPhone ignores navigator.vibrate, so the
+// haptic alone confirms nothing there (FIX_LIST row 52).
+const CHECK_FLASH_MS = 700
+
+if (typeof document !== 'undefined' && !document.getElementById('groflo-check-pop-css')) {
+  const style = document.createElement('style')
+  style.id = 'groflo-check-pop-css'
+  style.textContent = `@keyframes grofloCheckPop { 0% { transform: scale(1); } 40% { transform: scale(1.35); } 100% { transform: scale(1); } }`
+  document.head.appendChild(style)
+}
 
 function ItemRowBase({ item, isNew, currentUserId, swap, onToggle, onTap, onDelete, onLongPress, onSwapAccept, onSwapDecline }: ItemRowProps) {
   const claim = claimInfo(item, currentUserId)
@@ -129,6 +139,19 @@ function ItemRowBase({ item, isNew, currentUserId, swap, onToggle, onTap, onDele
   // threshold, so we fire one pulse on crossing (and again if the user
   // backs off and re-crosses) rather than on every touchmove frame.
   const crossed = useRef({ check: false, delete: false })
+
+  // A visible check-off confirmation: the circle pops and the row flashes green once,
+  // whenever the item turns checked (not on first render, not on uncheck).
+  const [justChecked, setJustChecked] = useState(false)
+  const wasChecked = useRef(item.checked)
+  useEffect(() => {
+    const turnedOn = item.checked && !wasChecked.current
+    wasChecked.current = item.checked
+    if (!turnedOn) { setJustChecked(false); return }
+    setJustChecked(true)
+    const t = setTimeout(() => setJustChecked(false), CHECK_FLASH_MS)
+    return () => clearTimeout(t)
+  }, [item.checked])
 
   const onTouchStart = useCallback((e: React.TouchEvent) => {
     const t = e.touches[0]
@@ -253,9 +276,20 @@ function ItemRowBase({ item, isNew, currentUserId, swap, onToggle, onTap, onDele
             transition: 'background-color 1.5s ease',
           } : {}),
           ...(!item.checked && item.urgent ? { backgroundColor: 'var(--error-bg)' } : {}),
+          ...(justChecked ? { backgroundColor: 'var(--success-bg)', opacity: 1 } : {}),
         }}>
         <button onClick={() => onToggle(item.id)} style={styles.checkBtn} aria-label={`${item.checked ? 'Uncheck' : 'Check off'} ${item.brand && !item.name.toLowerCase().includes(item.brand.toLowerCase()) ? item.brand + ' ' : ''}${item.name}`}>
-          <span style={styles.check(item.checked)} aria-hidden="true">
+          <span
+            data-just-checked={justChecked || undefined}
+            style={{
+              ...styles.check(item.checked),
+              ...(justChecked ? {
+                boxShadow: '0 0 0 4px color-mix(in srgb, var(--brand) 25%, transparent)',
+                animation: REDUCED_MOTION ? undefined : `grofloCheckPop ${CHECK_FLASH_MS / 2}ms ease-out`,
+              } : {}),
+            }}
+            aria-hidden="true"
+          >
             {item.checked && <svg width="12" height="12" viewBox="0 0 12 12" fill="none"><path d="M2.5 6L5 8.5L9.5 3.5" stroke="#fff" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"/></svg>}
           </span>
         </button>
