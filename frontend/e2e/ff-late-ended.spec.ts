@@ -4,9 +4,9 @@ import { login, addItemViaAPI, getSessionCookie } from './helpers'
 /**
  * PANEL-C (owner decisions 7 and 8, 2026-12-05).
  *
- * C2: on a fully_free accept Penny types the server's 24-hour line, and on a
- * shopper's first swap the first-swap line does not overwrite it. Every other
- * accept still says "Nice swap!".
+ * C2, revised by FIX_LIST 46 (lane swap-ux): on any accept Penny says what
+ * comes next, "Swapped to Brand. Take a photo of your receipt to get up to $X
+ * back." Nothing is celebrated: no first-swap line, no share card.
  *
  * A8: an Earnings row whose swap ended shows "Ended" and the caption, which
  * wraps and is not cut off at 375 px wide with a 20 px root font.
@@ -19,6 +19,7 @@ import { login, addItemViaAPI, getSessionCookie } from './helpers'
 test.use({ serviceWorkers: 'block' })
 
 const FF_LINE = 'Nice swap! Snap your receipt within 24 hours to get your rebate.'
+const ACCEPT_LINE = 'Swapped to Acme. Take a photo of your receipt to get up to $5.00 back.'
 const CAPTION = "This swap ended before your receipt came in, so there's no rebate this time. Next time, snap your receipt within 24 hours of accepting the swap."
 
 const penny = (page: Page) => page.getByRole('region', { name: 'Penny' })
@@ -38,15 +39,19 @@ async function offerSwapOnMilk(page: Page, dealType: string, acceptBody: Record<
     status: 201, json: { items: [], skipped: [], added: 0, action: 'swap_accepted', ...acceptBody },
   }))
   await page.reload({ waitUntil: 'domcontentloaded' })
-  const accept = page.getByRole('button', { name: /^(Swap|Add Free Trial|Get BOGO): Acme Organic Milk/ })
-  await expect(accept).toBeVisible({ timeout: 15_000 })
+  // "Sponsored · Acme" shows first; the card opens on tap (FIX_LIST 13).
+  const chip = page.getByRole('button', { name: 'Show the sponsored swap from Acme' })
+  await expect(chip).toBeVisible({ timeout: 15_000 })
+  await chip.click()
+  const accept = page.getByRole('button', { name: 'Swap to Acme Organic Milk' })
+  await expect(accept).toBeVisible({ timeout: 5_000 })
   return accept
 }
 
-test.describe('fully_free accept line', () => {
+test.describe('swap accept line', () => {
   test.beforeEach(async ({ page }) => { await login(page) })
 
-  test('first fully_free swap: the 24-hour line is typed last', async ({ page }) => {
+  test('first fully_free swap: the server 24-hour line is typed last and nothing celebrates', async ({ page }) => {
     const accept = await offerSwapOnMilk(page, 'fully_free', { message: FF_LINE, penny_line: FF_LINE })
     await accept.click()
     await expect(penny(page)).toContainText(FF_LINE, { timeout: 10_000 })
@@ -56,13 +61,12 @@ test.describe('fully_free accept line', () => {
     await expect(penny(page)).not.toContainText('Your first swap')
   })
 
-  test('other deal types still say Nice swap!', async ({ page }) => {
-    await page.evaluate(() => localStorage.setItem('groflo_first_swap', '1'))
+  test('other deal types say the same receipt line, never the server\'s savings text', async ({ page }) => {
     const accept = await offerSwapOnMilk(page, 'sku_swap', { message: 'Swapped! You save $5.00. ($5.00 total saved!)', swap_credits_cents: 500 })
     await accept.click()
-    await expect(penny(page)).toContainText('Nice swap!', { timeout: 10_000 })
+    await expect(penny(page)).toContainText(ACCEPT_LINE, { timeout: 10_000 })
     await expect(penny(page)).not.toContainText('Swapped!')
-    await expect(penny(page)).not.toContainText('24 hours')
+    await expect(penny(page)).not.toContainText('saved')
   })
 })
 

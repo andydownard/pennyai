@@ -3,16 +3,20 @@ import { render, screen, fireEvent } from '@testing-library/react'
 import { MoneyChip } from './MoneyChip'
 
 describe('MoneyChip', () => {
-  it('shows a taken swap as plain text', () => {
+  // A taken swap is money that may come back after the receipt, not money saved.
+  it('shows a taken swap as plain text: up to the amount back', () => {
     render(<MoneyChip kind="taken" cents={50} />)
-    expect(screen.getByText('Saving $0.50')).toBeInTheDocument()
+    expect(screen.getByText('Up to $0.50 back')).toBeInTheDocument()
+    expect(screen.queryByText(/sav/i)).toBeNull()
     expect(screen.queryByRole('button')).toBeNull()
   })
-  it('makes an offer chip a button that toggles', () => {
+  // FIX_LIST 13: before any tap the offer says it is sponsored, and by whom.
+  it('makes an offer chip a Sponsored · Brand button that toggles', () => {
     const onToggle = vi.fn()
-    render(<MoneyChip kind="offer" cents={40} expanded onToggle={onToggle} />)
-    const b = screen.getByRole('button', { name: 'Deal: save $0.40' })
-    expect(b).toHaveAttribute('aria-expanded', 'true')
+    render(<MoneyChip kind="offer" brand="Justin's" expanded={false} onToggle={onToggle} />)
+    const b = screen.getByRole('button', { name: "Show the sponsored swap from Justin's" })
+    expect(b).toHaveTextContent("Sponsored · Justin's")
+    expect(b).toHaveAttribute('aria-expanded', 'false')
     fireEvent.click(b)
     expect(onToggle).toHaveBeenCalledTimes(1)
   })
