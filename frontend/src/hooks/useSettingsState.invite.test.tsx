@@ -110,25 +110,40 @@ describe('invite sheet mints the join link once', () => {
     expect(inviteCalls()).toHaveLength(1)
   })
 
-  it('negative: a failed mint leaves no link, toasts once, and keeps the sheet open', async () => {
+  // PR 167 review #4: the open sheet covers Penny's toasts, so a failed mint says why inside the
+  // sheet (inviteError) rather than in a toast no one can see.
+  it('negative: a failed mint leaves no link, keeps the sheet open, and says why inside it', async () => {
     api.mockResolvedValue(null as never)
     const r = setup()
     await act(async () => { r.result.current.handleOpenInviteSheet() })
     await waitFor(() => expect(r.result.current.inviteLoading).toBe(false))
     expect(r.result.current.inviteLink).toBeNull()
     expect(r.result.current.showInviteSheet).toBe(true)
-    expect(r.opts.showToast).toHaveBeenCalledTimes(1)
-    expect(r.opts.showToast).toHaveBeenCalledWith("Couldn't create invite link — please try again", 'error')
+    expect(r.result.current.inviteError).toBe("Couldn't create invite link — please try again")
+    expect(r.opts.showToast).not.toHaveBeenCalled()
   })
 
-  it('negative: a thrown mint leaves no link and toasts the connection error', async () => {
+  it('negative: a thrown mint leaves no link and says the connection failed inside the sheet', async () => {
     api.mockRejectedValue(new Error('x'))
     const r = setup()
     await act(async () => { r.result.current.handleOpenInviteSheet() })
     await waitFor(() => expect(r.result.current.inviteLoading).toBe(false))
     expect(r.result.current.inviteLink).toBeNull()
     expect(r.result.current.showInviteSheet).toBe(true)
-    expect(r.opts.showToast).toHaveBeenCalledWith(expect.stringContaining("Couldn't connect"), 'error')
+    expect(r.result.current.inviteError).toContain("Couldn't connect")
+    expect(r.opts.showToast).not.toHaveBeenCalled()
+  })
+
+  it('trying again after a failed mint clears the reason and shows the link', async () => {
+    api.mockResolvedValueOnce(null as never)
+    const r = setup()
+    await act(async () => { r.result.current.handleOpenInviteSheet() })
+    await waitFor(() => expect(r.result.current.inviteError).not.toBeNull())
+    api.mockResolvedValueOnce({ link: LINK } as never)
+    await act(async () => { r.result.current.handleOpenInviteSheet() })
+    await waitFor(() => expect(r.result.current.inviteLink).toBe(LINK))
+    expect(r.result.current.inviteError).toBeNull()
+    expect(inviteCalls()).toHaveLength(2)
   })
   it('a second tap while the share sheet is up does not share or mint again', async () => {
     api.mockResolvedValue({ link: LINK } as never)

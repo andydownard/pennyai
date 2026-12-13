@@ -67,6 +67,28 @@ test.describe('after joining, the app follows the new household', () => {
       .toEqual(['Sam Sharer'])
   })
 
+  // Regression: QA pass 2026-12-13. Once the joiner had a list of her own, departments that
+  // arrived by a reload (the join, a housemate's add) started collapsed and hid their items.
+  test('items in departments new to the joiner show without a tap', async ({ browser }) => {
+    const sam = await signedIn(browser, 'Sam Sharer')
+    await addItemViaAPI(sam, { name: 'Milk', department: 'Dairy & Eggs' })
+    const code = await mintInvite(sam)
+    const bea = await signedIn(browser, 'Bea Joiner')
+    await addItemViaAPI(bea, { name: 'Bananas', department: 'Produce' })
+
+    await openInvite(bea, code)
+    await expect(bea.getByText('Bananas', { exact: true })).toBeVisible()
+    const reopened = bea.waitForResponse(res => isStream(res.url()), { timeout: 3_000 }).catch(() => null)
+    await joinButton(bea).click()
+    await expect(joinDialog(bea)).toHaveCount(0)
+    await expect(bea.getByText('Milk', { exact: true })).toBeVisible({ timeout: 5_000 })
+    await reopened
+    await bea.waitForTimeout(500) // the server registers a stream just after it answers
+
+    await addItemViaAPI(sam, { name: 'Coffee', department: 'Beverages' })
+    await expect(bea.getByText('Coffee', { exact: true })).toBeVisible({ timeout: 5_000 })
+  })
+
   test('what the household adds next arrives live, with no reload', async ({ browser }) => {
     const sam = await signedIn(browser, 'Sam Sharer')
     await addItemViaAPI(sam, { name: 'Milk', department: 'Dairy & Eggs' })
