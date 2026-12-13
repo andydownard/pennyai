@@ -25,7 +25,7 @@ const NETWORK_ERROR = { ok: false, status: 0, error: 'Network error' }
 const SESSION_EXPIRED = { ok: false, status: 401 }
 
 function setup() {
-  const opts = { screen: 'home', currentUserId: 1, showToast: vi.fn() }
+  const opts = { screen: 'home', currentUserId: 'u1', showToast: vi.fn() }
   const hook = renderHook(() => useSettingsState(opts as never))
   return { opts, ...hook }
 }

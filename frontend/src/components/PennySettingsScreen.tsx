@@ -2,6 +2,7 @@ import { useRef, useState } from 'react'
 import { PennyAvatar } from './PennyAvatar'
 import { PennyInsightsCard } from './PennyInsightsCard'
 import { ToggleSwitch } from './ToggleSwitch'
+import { DietarySheet } from './DietarySheet'
 import { fetchAPI } from '../api'
 import { FONT, FONT_2XS, FONT_XS, FONT_SM, FONT_MD, pageStyles } from '../styles'
 
@@ -13,16 +14,18 @@ interface PennySettingsProps {
   onAutotuneToggle: () => void
   onStoreOrderToggle: () => void
   track: (event: string, props?: Record<string, unknown>) => void
+  showToast?: (msg: string, type?: 'success' | 'error') => void
 }
 
 /** Penny's settings, a section of the Profile screen (no page chrome of its own). */
 export function PennySettings({
   pennySlider, pennyAutotune, storeOrderEnabled,
   onSliderChange, onAutotuneToggle, onStoreOrderToggle,
-  track,
+  track, showToast,
 }: PennySettingsProps) {
   const sliderSaveTimeout = useRef<ReturnType<typeof setTimeout> | null>(null)
   const [showInsights, setShowInsights] = useState(false)
+  const [showDietary, setShowDietary] = useState(false)
 
   const saveSlider = (val: number) => {
     onSliderChange(val)
@@ -80,6 +83,27 @@ export function PennySettings({
             </div>
             <ToggleSwitch value={storeOrderEnabled} onChange={onStoreOrderToggle} />
           </div>
+
+          {/* Allergies and diets (G30): the same sheet as Penny's onboarding question */}
+          <button
+            type="button"
+            onClick={() => setShowDietary(true)}
+            style={{ ...pageStyles.settingsCard, border: 'none', width: '100%', minHeight: '44px', textAlign: 'left' as const }}
+          >
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="var(--text)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+            </svg>
+            <div style={{ flex: 1 }}>
+              <div style={{ fontFamily: FONT, fontSize: FONT_SM, color: 'var(--text)' }}>Allergies and diets</div>
+              <div style={{ fontFamily: FONT, fontSize: '0.6875rem', color: 'var(--text-secondary)', marginTop: '1px' }}>Penny keeps these out of your swaps</div>
+            </div>
+          </button>
+          <DietarySheet
+            open={showDietary}
+            onClose={() => setShowDietary(false)}
+            onSaved={() => { setShowDietary(false); showToast?.("Got it. I'll remember that.") }}
+            onFailed={() => showToast?.('Something went wrong. Try again.', 'error')}
+          />
 
           {/* "What Penny Knows" — only visible when autotune is ON */}
           {pennyAutotune && (

@@ -158,15 +158,32 @@ func convertSQL(query string) string {
 }
 
 // convertPlaceholders replaces ? with $1, $2, $3, etc.
-// Skips ? inside single-quoted strings.
+// Skips ? inside single-quoted strings, double-quoted identifiers and
+// -- line comments.
 func convertPlaceholders(query string) string {
 	var result strings.Builder
 	result.Grow(len(query) + 32)
 	n := 1
 	inString := false
+	inIdent := false
+	inComment := false
 	for i := 0; i < len(query); i++ {
 		ch := query[i]
-		if ch == '\'' {
+		if inComment {
+			if ch == '\n' {
+				inComment = false
+			}
+			result.WriteByte(ch)
+		} else if ch == '"' && !inString {
+			// A doubled "" inside an identifier toggles twice, which is correct.
+			inIdent = !inIdent
+			result.WriteByte(ch)
+		} else if inIdent {
+			result.WriteByte(ch)
+		} else if ch == '-' && !inString && i+1 < len(query) && query[i+1] == '-' {
+			inComment = true
+			result.WriteByte(ch)
+		} else if ch == '\'' {
 			if inString && i+1 < len(query) && query[i+1] == '\'' {
 				// Escaped single quote inside string
 				result.WriteByte(ch)
@@ -254,7 +271,9 @@ func convertInsertOrIgnore(q string) string {
 	// Replace the INSERT OR IGNORE INTO with INSERT INTO
 	result := q[:idx] + "INSERT INTO" + q[idx+len("INSERT OR IGNORE INTO"):]
 
-	upperResult := strings.ToUpper(result)
+	// Search for keywords only outside string literals, so a literal such as
+	// 'RETURNING' is never mistaken for the clause.
+	upperResult := strings.ToUpper(maskSingleQuotedLiterals(result))
 	if strings.Contains(upperResult, "ON CONFLICT") {
 		return result
 	}
@@ -287,6 +306,29 @@ func convertInsertOrIgnore(q string) string {
 		result = result[:insertAt] + conflict + result[insertAt:]
 	}
 	return result
+}
+
+// maskSingleQuotedLiterals returns q with every byte inside a single-quoted
+// literal (quotes kept, doubled-quote escapes included) replaced by a space. The result has
+// the same length as q, so indexes found in it apply to q.
+func maskSingleQuotedLiterals(q string) string {
+	b := []byte(q)
+	inString := false
+	for i := 0; i < len(b); i++ {
+		if b[i] == '\'' {
+			if inString && i+1 < len(b) && b[i+1] == '\'' {
+				b[i], b[i+1] = ' ', ' '
+				i++
+				continue
+			}
+			inString = !inString
+			continue
+		}
+		if inString {
+			b[i] = ' '
+		}
+	}
+	return string(b)
 }
 
 // convertGroupConcat handles GROUP_CONCAT(expr) → STRING_AGG(expr::TEXT, ',')

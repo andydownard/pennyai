@@ -16,6 +16,7 @@ vi.mock('../haptics', () => ({
 
 import { haptic } from '../haptics'
 import { ItemRow, type ListItem } from './ItemRow'
+import { THEME_CSS, FONT_2XS } from '../styles'
 
 const base: ListItem = {
   id: 1, name: 'Milk', brand: '', department: 'Dairy', quantity: 1, size: '', notes: '', source: 'web',
@@ -25,7 +26,7 @@ const base: ListItem = {
 
 function setup(over: Partial<ListItem> = {}, extra: Record<string, unknown> = {}) {
   const props = {
-    isNew: false, currentUserId: 1 as number | null,
+    isNew: false, currentUserId: 'u1' as string | null,
     onToggle: vi.fn(), onTap: vi.fn(), onDelete: vi.fn(), onLongPress: vi.fn(),
     onSwapAccept: vi.fn(), onSwapDecline: vi.fn(), ...extra,
   }
@@ -98,19 +99,6 @@ describe('ItemRow state and badges', () => {
   it('shows the urgent badge', () => {
     setup({ urgent: true })
     expect(screen.getByText(/Urgent/)).toBeInTheDocument()
-  })
-
-  it('shows "Me" when the current user claimed it', () => {
-    setup({ claimed_by_id: 1, claimed_by_name: 'Andy' })
-    expect(screen.getByText('Me')).toBeInTheDocument()
-  })
-
-  it('shows the claimer initial for someone else, or ? with no name', () => {
-    const { unmount } = setup({ claimed_by_id: 2, claimed_by_name: 'Sam' })
-    expect(screen.getByText('S')).toBeInTheDocument()
-    unmount()
-    setup({ claimed_by_id: 2, claimed_by_name: '' })
-    expect(screen.getByText('?')).toBeInTheDocument()
   })
 
   it('shows no badge column for a plain item', () => {
@@ -278,5 +266,136 @@ describe('ItemRow gestures', () => {
     fireEvent.touchEnd(row)
     act(() => { vi.advanceTimersByTime(1000) })
     expect(props.onLongPress).not.toHaveBeenCalled()
+  })
+})
+
+// G31: who is getting an item, said plainly. A housemate's first name (not an
+// initial), "You" for your own claim, "Claimed" when the name is unknown. The
+// badge is decoration for sighted users; the Edit button carries the words.
+describe('ItemRow claimed-by badge', () => {
+  const badge = () => document.querySelector('[data-claim-badge]') as HTMLElement | null
+  const edit = () => screen.getByRole('button', { name: /^Edit / })
+
+  it('shows a housemate\'s first name, not an initial', () => {
+    setup({ claimed_by_id: 'u2', claimed_by_name: 'Jen Alvarez' })
+    expect(badge()).toHaveTextContent(/^Jen$/)
+    expect(screen.queryByText('J')).not.toBeInTheDocument()
+  })
+
+  it('cuts a long first name to 12 characters and an ellipsis', () => {
+    setup({ claimed_by_id: 'u2', claimed_by_name: 'Maximilianusz Smith' })
+    expect(badge()).toHaveTextContent(/^Maximilianus…$/)
+  })
+
+  it('leaves a 12-character first name whole', () => {
+    setup({ claimed_by_id: 'u2', claimed_by_name: 'Maximilianus' })
+    expect(badge()).toHaveTextContent(/^Maximilianus$/)
+  })
+
+  it('cuts by character, not by UTF-16 unit', () => {
+    setup({ claimed_by_id: 'u2', claimed_by_name: '😀😀😀😀😀😀😀😀😀😀😀😀😀' })
+    expect(badge()!.textContent).toBe('😀😀😀😀😀😀😀😀😀😀😀😀…')
+  })
+
+  it('says "You" for your own claim, found by id whatever the name says', () => {
+    const { unmount } = setup({ claimed_by_id: 'u1', claimed_by_name: 'Andy Downard' })
+    expect(badge()).toHaveTextContent(/^You$/)
+    unmount()
+    // The optimistic claim carries no name: the id alone decides.
+    const second = setup({ claimed_by_id: 'u1', claimed_by_name: '' })
+    expect(badge()).toHaveTextContent(/^You$/)
+    second.unmount()
+    // A housemate whose name happens to be "Me" is still a housemate.
+    setup({ claimed_by_id: 'u2', claimed_by_name: 'Me' })
+    expect(badge()).toHaveTextContent(/^Me$/)
+    expect(edit()).toHaveAccessibleName('Edit Milk, Me is getting this')
+  })
+
+  it('says "Claimed" when the claimer has no name', () => {
+    const { unmount } = setup({ claimed_by_id: 'u2', claimed_by_name: '' })
+    expect(badge()).toHaveTextContent(/^Claimed$/)
+    expect(screen.queryByText('?')).not.toBeInTheDocument()
+    unmount()
+    setup({ claimed_by_id: 'u2', claimed_by_name: '   ' })
+    expect(badge()).toHaveTextContent(/^Claimed$/)
+  })
+
+  it('shows no badge on an unclaimed item', () => {
+    setup()
+    expect(badge()).toBeNull()
+    expect(edit()).toHaveAccessibleName('Edit Milk')
+  })
+
+  it('shows no badge on a checked item, and the Edit label stops saying who is getting it', () => {
+    setup({ claimed_by_id: 'u2', claimed_by_name: 'Jen', checked: true })
+    expect(badge()).toBeNull()
+    expect(screen.queryByText('Jen')).not.toBeInTheDocument()
+    expect(edit()).toHaveAccessibleName('Edit Milk')
+  })
+
+  it('is hidden from screen readers; the Edit button says who is getting it', () => {
+    const { unmount } = setup({ claimed_by_id: 'u2', claimed_by_name: 'Maximilianusz Smith' })
+    expect(badge()).toHaveAttribute('aria-hidden', 'true')
+    // The spoken label uses the whole first name, not the cut one.
+    expect(edit()).toHaveAccessibleName('Edit Milk, Maximilianusz is getting this')
+    unmount()
+    const own = setup({ claimed_by_id: 'u1', claimed_by_name: 'Me' })
+    expect(edit()).toHaveAccessibleName("Edit Milk, you're getting this")
+    own.unmount()
+    setup({ claimed_by_id: 'u2', claimed_by_name: '' })
+    expect(edit()).toHaveAccessibleName('Edit Milk, someone is getting this')
+  })
+
+  it('keeps the brand in the Edit label ahead of the claim', () => {
+    setup({ brand: 'Horizon', claimed_by_id: 'u2', claimed_by_name: 'Jen' })
+    expect(edit()).toHaveAccessibleName('Edit Horizon Milk, Jen is getting this')
+  })
+
+  it('treats a signed-out viewer (no current user) as never the claimer', () => {
+    setup({ claimed_by_id: 'u1', claimed_by_name: 'Andy' }, { currentUserId: null })
+    expect(badge()).toHaveTextContent(/^Andy$/)
+  })
+
+  // WCAG AA: 4.5:1 for normal-size text. Resolve the badge's own colour tokens
+  // from the theme and compute the ratio. Groflo is light only (dark mode was
+  // removed), so the light theme is the only one to check.
+  const tokens = Object.fromEntries(
+    [...THEME_CSS.matchAll(/(--[a-z-]+):\s*(#[0-9A-Fa-f]{6})\s*;/g)].map(m => [m[1], m[2]]),
+  ) as Record<string, string>
+  const resolve = (v: string) => {
+    const m = /^var\((--[a-z-]+)\)$/.exec(v.trim())
+    expect(m, `colour ${v} is a theme token`).not.toBeNull()
+    const hex = tokens[m![1]]
+    expect(hex, `token ${m![1]} is in THEME_CSS`).toBeDefined()
+    return hex
+  }
+  const lum = (hex: string) => {
+    const [r, g, b] = [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16) / 255)
+      .map(c => (c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4))
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b
+  }
+  const ratio = (a: string, b: string) => {
+    const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p)
+    return (x + 0.05) / (y + 0.05)
+  }
+
+  it.each([
+    ['own claim', { claimed_by_id: 'u1', claimed_by_name: 'Andy' }],
+    ['housemate', { claimed_by_id: 'u2', claimed_by_name: 'Jen' }],
+    ['no name', { claimed_by_id: 'u2', claimed_by_name: '' }],
+  ] as const)('%s badge: text contrast >= 4.5:1, readable size, no opacity', (_label, over) => {
+    setup(over)
+    const el = badge()!
+    const fg = resolve(el.style.color)
+    const bg = resolve(el.style.backgroundColor)
+    expect(ratio(fg, bg)).toBeGreaterThanOrEqual(4.5)
+    expect(parseFloat(el.style.fontSize)).toBeGreaterThanOrEqual(parseFloat(FONT_2XS))
+    expect(el.style.fontSize.endsWith('rem')).toBe(true)
+    // Faintness comes from the border and background, never from opacity,
+    // on the badge or anything around it.
+    for (let n: HTMLElement | null = el; n; n = n.parentElement) {
+      expect(n.style.opacity === '' || n.style.opacity === '1', 'no opacity on the badge or its rows').toBe(true)
+    }
+    expect(el.style.border).not.toBe('')
   })
 })

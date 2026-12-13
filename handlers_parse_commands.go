@@ -1,13 +1,13 @@
 package main
 
 import (
-	"encoding/json"
 	"fmt"
 	"log"
 	"net/http"
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 )
 
 // containsPhrase reports whether phrase occurs in lower as a run of whole words.
@@ -167,6 +167,7 @@ func (s *Server) handleTextCommand(w http.ResponseWriter, r *http.Request, sessi
 			// Record learning signals async
 			if len(added) > 0 {
 				go func(uid string, items []ListItem) {
+					defer recoverBackground("recordItemSignals")
 					for _, item := range items {
 						s.recordSignal(uid, "item_added", item.Department, item.Brand, map[string]interface{}{
 							"name": item.Name, "source": item.Source,
@@ -181,13 +182,13 @@ func (s *Server) handleTextCommand(w http.ResponseWriter, r *http.Request, sessi
 			if resp.Skipped == nil {
 				resp.Skipped = []SkippedItem{}
 			}
-			log.Printf("[parse] fast-path add for user %s: %q → %d items in %v", session.UserID, text, len(added), time.Since(start))
+			log.Printf("[parse] fast-path add for user %s: %d characters → %d items in %v", session.UserID, utf8.RuneCountInString(text), len(added), time.Since(start))
 			writeJSON(w, http.StatusCreated, resp)
-			go s.broadcastListUpdate(getUserHouseholdID(s.db, session.UserID), session.UserID)
+			s.goBroadcastListUpdate(getUserHouseholdID(s.db, session.UserID), session.UserID)
 			return
 		}
 		// Fast path failed — fall through to full parser
-		log.Printf("[parse] fast-path failed for %q, falling back to full parser: %v", text, err)
+		log.Printf("[parse] fast-path failed for user %s (%d characters), falling back to full parser: %v", session.UserID, utf8.RuneCountInString(text), err)
 	}
 
 	// --- FULL PATH: commands, searches, updates, etc. ---
@@ -203,14 +204,14 @@ func (s *Server) handleTextCommand(w http.ResponseWriter, r *http.Request, sessi
 			Items:   []ListItem{},
 			Skipped: []SkippedItem{},
 		})
-		go s.executeSlowPathCommand(session, text, hhIDs, start)
+		safeGo("executeSlowPathCommand", func() { s.executeSlowPathCommand(session, text, hhIDs, start) })
 		return
 	}
 
 	// Synchronous path (tests, email webhook, clients without SSE)
 	resp := s.buildSlowPathResponse(session, text, hhIDs, start)
 	writeJSON(w, http.StatusCreated, resp)
-	go s.broadcastListUpdate(getUserHouseholdID(s.db, session.UserID), session.UserID)
+	s.goBroadcastListUpdate(getUserHouseholdID(s.db, session.UserID), session.UserID)
 }
 
 // executeSlowPathCommand runs the full Claude command parser in the background
@@ -316,7 +317,8 @@ func (s *Server) buildSlowPathResponse(session Session, text string, hhIDs []str
 			}
 			for _, existing := range currentItems {
 				if strings.EqualFold(existing.Name, p.Name) && !existing.Checked {
-					if _, err := s.db.Exec("UPDATE list_items SET checked = 1 WHERE id = ?", existing.ID); err != nil {
+					chkArgs := append([]interface{}{session.UserID, existing.ID}, whereArgs...)
+					if _, err := s.db.Exec("UPDATE list_items SET checked = 1, checked_by = ?, checked_at = CURRENT_TIMESTAMP WHERE id = ? AND checked = 0 AND "+whereClause, chkArgs...); err != nil {
 						log.Printf("[parse] check item error: %v", err)
 					}
 					existing.Checked = true
@@ -332,10 +334,12 @@ func (s *Server) buildSlowPathResponse(session Session, text string, hhIDs []str
 			}
 			for _, existing := range currentItems {
 				if strings.EqualFold(existing.Name, p.Name) && existing.Checked {
-					if _, err := s.db.Exec("UPDATE list_items SET checked = 0 WHERE id = ?", existing.ID); err != nil {
+					unchkArgs := append([]interface{}{existing.ID}, whereArgs...)
+					if _, err := s.db.Exec("UPDATE list_items SET checked = 0, checked_by = NULL, checked_at = NULL WHERE id = ? AND checked = 1 AND "+whereClause, unchkArgs...); err != nil {
 						log.Printf("[parse] uncheck item error: %v", err)
 					}
 					existing.Checked = false
+					existing.CheckedByID, existing.CheckedByName = nil, nil
 					resp.Checked = append(resp.Checked, existing)
 					break
 				}
@@ -413,20 +417,19 @@ func (s *Server) buildSlowPathResponse(session Session, text string, hhIDs []str
 	case "clear":
 		resp.Action = "clear"
 	case "restore":
-		var stashJSON string
-		if err := s.db.QueryRow("SELECT COALESCE(last_cleared_items,'[]') FROM users WHERE id = ?", session.UserID).Scan(&stashJSON); err == nil && stashJSON != "[]" {
-			var stashed []ParsedItem
-			if json.Unmarshal([]byte(stashJSON), &stashed) == nil && len(stashed) > 0 {
-				added, _ := addParsedItems(s.db, session.UserID, stashed, "app")
-				resp.Items = added
-				resp.Added = len(added)
-				s.db.Exec("UPDATE users SET last_cleared_items = '[]' WHERE id = ?", session.UserID)
-				resp.Message = cmd.Message
-			} else {
-				resp.Message = "I don't have anything to restore right now."
-			}
-		} else {
+		added, found, err := restoreClearedStash(s.db, session.UserID)
+		switch {
+		case err != nil:
+			// Nothing was restored and the stash is intact, so Undo can be
+			// tried again.
+			log.Printf("[parse] restore stash error for user %s: %v", session.UserID, err)
+			resp.Message = parseFailedMessage
+		case !found:
 			resp.Message = "I don't have anything to restore right now."
+		default:
+			resp.Items = added
+			resp.Added = len(added)
+			resp.Message = cmd.Message
 		}
 	case "share":
 		resp.Action = "share"
@@ -505,7 +508,7 @@ func (s *Server) buildSlowPathResponse(session Session, text string, hhIDs []str
 			for _, item := range added {
 				s.db.Exec("UPDATE list_items SET needs_enrichment = 1 WHERE id = ?", item.ID)
 			}
-			go s.retryEnrichItems(session.UserID)
+			safeGo("retryEnrichItems", func() { s.retryEnrichItems(session.UserID) })
 		}
 	}
 
@@ -521,7 +524,7 @@ func (s *Server) buildSlowPathResponse(session Session, text string, hhIDs []str
 	if resp.Skipped == nil {
 		resp.Skipped = []SkippedItem{}
 	}
-	log.Printf("[parse] full-path for user %s: %q → action=%s in %v", session.UserID, text, resp.Action, time.Since(start))
+	log.Printf("[parse] full-path for user %s: %d characters → action=%s in %v", session.UserID, utf8.RuneCountInString(text), resp.Action, time.Since(start))
 	return resp
 }
 
@@ -553,6 +556,7 @@ func (s *Server) handleImageParse(w http.ResponseWriter, session Session, text s
 	// Record learning signals for added items (async)
 	if len(added) > 0 {
 		go func(uid string, items []ListItem) {
+			defer recoverBackground("recordItemSignals")
 			for _, item := range items {
 				s.recordSignal(uid, "item_added", item.Department, item.Brand, map[string]interface{}{
 					"name": item.Name, "source": item.Source,
@@ -562,6 +566,6 @@ func (s *Server) handleImageParse(w http.ResponseWriter, session Session, text s
 	}
 
 	writeJSON(w, http.StatusCreated, resp)
-	go s.broadcastListUpdate(getUserHouseholdID(s.db, session.UserID), session.UserID)
+	s.goBroadcastListUpdate(getUserHouseholdID(s.db, session.UserID), session.UserID)
 }
 

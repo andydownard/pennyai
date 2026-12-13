@@ -10,12 +10,9 @@ import (
 )
 
 // handleFullyFreeReceiptVerify processes POST /api/receipt/verify for fully_free deals.
-// Proof of purchase is server-side only (REB-5): the shopper's own scanned
-// receipt must have produced a verified swap_claims row for this rebate's swap
-// event, with a priced line naming the deal's product or brand. The rebate is
-// that line's price capped at max_rebate_cents; the client's receipt_price_cents
-// and receipt_image are accepted for old callers and ignored. Then we debit the
-// brand's budget (rebate + platform fee) and update the rebate status.
+// The work is verifyFullyFreeRebate, which the receipt scan job also runs
+// (PANEL-C A0). The client's receipt_price_cents and receipt_image are accepted
+// for old callers and ignored (REB-5).
 func (s *Server) handleFullyFreeReceiptVerify(w http.ResponseWriter, r *http.Request) {
 	if !requireMethod(w, r, http.MethodPost) {
 		return
@@ -39,14 +36,12 @@ func (s *Server) handleFullyFreeReceiptVerify(w http.ResponseWriter, r *http.Req
 		return
 	}
 
-	// Load rebate and verify ownership + status
-	var rebateUserID string
-	var dealID, amountCents, swapEventID int
-	var rebateStatus string
+	// Ownership and status first, so the rate limit below is consumed only by
+	// a real attempt. verifyFullyFreeRebate checks both again.
+	var rebateUserID, rebateStatus string
 	err := s.db.QueryRow(
-		"SELECT user_id, deal_id, amount_cents, status, swap_event_id FROM swap_rebates WHERE id = ?",
-		req.RebateID,
-	).Scan(&rebateUserID, &dealID, &amountCents, &rebateStatus, &swapEventID)
+		"SELECT user_id, status FROM swap_rebates WHERE id = ?", req.RebateID,
+	).Scan(&rebateUserID, &rebateStatus)
 	if err != nil {
 		writeNotFound(w, "Rebate not found")
 		return
@@ -57,7 +52,7 @@ func (s *Server) handleFullyFreeReceiptVerify(w http.ResponseWriter, r *http.Req
 	}
 
 	// Only pending_purchase rebates can be verified. Fast path only: the
-	// authoritative guard is the conditional UPDATE inside the transaction below.
+	// authoritative guard is the locked, conditional write in verifyFullyFreeRebate.
 	if rebateStatus != "pending_purchase" {
 		writeConflict(w, "Rebate is not awaiting purchase verification")
 		return
@@ -86,140 +81,255 @@ func (s *Server) handleFullyFreeReceiptVerify(w http.ResponseWriter, r *http.Req
 	rb.times = append(recent, now)
 	rb.mu.Unlock()
 
-	// Load deal to get max_rebate, platform_fee, UPC, deal_type
-	var maxRebateCents, platformFeeCents, budgetTotal int
-	var dealType, upc, offerBrand, offerProduct string
-	err = s.db.QueryRow(
-		"SELECT deal_type, max_rebate_cents, platform_fee_cents, upc, total_budget_cents, offer_brand, offer_product FROM brand_deals WHERE id = ?",
-		dealID,
-	).Scan(&dealType, &maxRebateCents, &platformFeeCents, &upc, &budgetTotal, &offerBrand, &offerProduct)
+	res, err := s.verifyFullyFreeRebate(session.UserID, req.RebateID)
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to load deal"})
-		return
-	}
-	if dealType != "fully_free" {
-		writeBadRequest(w, "Deal is not a fully free trial")
-		return
-	}
-
-	// Server proof of purchase (REB-5): the cheapest qualifying line on a receipt
-	// this user scanned that produced a verified claim for this swap event.
-	receiptPrice, found, err := s.fullyFreeReceiptPrice(session.UserID, swapEventID, offerBrand, offerProduct)
-	if err != nil {
-		log.Printf("[fully_free] failed to load receipt proof for rebate %d: %v", req.RebateID, err)
+		log.Printf("[fully_free] verification of rebate %d failed: %v", req.RebateID, err)
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to process verification"})
 		return
 	}
-	if !found {
+	switch res.outcome {
+	case ffVerified:
+	case ffNotFound:
+		writeNotFound(w, "Rebate not found")
+		return
+	case ffNotOwner:
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "Not your rebate"})
+		return
+	case ffNotPending:
+		writeConflict(w, "Rebate is not awaiting purchase verification")
+		return
+	case ffNotFullyFree:
+		writeBadRequest(w, "Deal is not a fully free trial")
+		return
+	case ffNoProof:
 		writeConflict(w, "Scan your receipt first")
+		return
+	case ffBudgetRefused, ffEnded:
+		// The answer is unchanged; an 'ended' rebate shows on Earnings.
+		writeBadRequest(w, "Deal budget exhausted — rebate cannot be verified")
 		return
 	}
 
-	// Determine actual rebate: MIN(server receipt price, max_rebate_cents)
+	// 30-day hold: payout will be processed after 30 days (existing payout mechanism handles this)
+	payoutDate := time.Now().Add(rebateHoldDays * 24 * time.Hour).Format("January 2, 2006")
+	writeJSON(w, http.StatusOK, map[string]interface{}{
+		"success":              true,
+		"verified_amount_cents": res.amountCents,
+		"payout_date":          payoutDate,
+		"message":              fmt.Sprintf("Rebate confirmed! $%.2f will be credited on %s.", float64(res.amountCents)/100, payoutDate),
+	})
+}
+
+// rebateCountsTowardSavingsSQL keeps a swap_rebates row (unaliased) in a
+// shopper's savings sums: neither a 'duplicate' nor an 'ended' rebate (one
+// whose swap ended before the receipt came in) is money the shopper has.
+const rebateCountsTowardSavingsSQL = "status NOT IN ('duplicate', 'ended')"
+
+// ffOutcome is what one fully_free verification did.
+type ffOutcome int
+
+const (
+	ffVerified      ffOutcome = iota // paid: verified, budget debited, hold consumed
+	ffNotFound                       // no such rebate
+	ffNotOwner                       // the rebate belongs to another user
+	ffNotPending                     // not pending_purchase (verified, ended, ... or lost a race)
+	ffNotFullyFree                   // the deal is not fully_free
+	ffNoProof                        // no verified claim with a qualifying receipt line
+	ffBudgetRefused                  // no budget, but the rebate's own hold is live: left as it was
+	ffEnded                          // no budget after the hold lapsed: the rebate is now 'ended'
+)
+
+type ffVerifyResult struct {
+	outcome     ffOutcome
+	amountCents int
+}
+
+// verifyFullyFreeRebate verifies one of userID's pending_purchase fully_free
+// rebates. POST /api/receipt/verify and the receipt scan job
+// (verifySwapPurchases) both call it.
+//
+// Proof of purchase is server-side only (REB-5): userID's own scanned receipt
+// must have produced a verified swap_claims row for the rebate's swap event,
+// with a priced line naming the deal's product or brand. The rebate is that
+// line's price capped at max_rebate_cents. Then the brand's budget is debited
+// (rebate + platform fee), consuming the reservation the accept made (REB-10),
+// and the rebate is marked verified. Verifying moves no money to the shopper:
+// a verified rebate becomes payable only through the admin payout rules
+// (payableRebateSQL) after rebateHoldDays.
+//
+// When the debit is refused after the rebate's hold has lapsed (decision 8,
+// PANEL-C), the rebate is marked 'ended' in the same transaction and any stale
+// hold it still has is released. A refusal while its own hold is live leaves
+// it as it was. Nothing is sent to anyone.
+//
+// The rebate row is locked FOR UPDATE and every write is conditional on
+// status = 'pending_purchase', so concurrent callers verify or end it once.
+func (s *Server) verifyFullyFreeRebate(userID string, rebateID int) (ffVerifyResult, error) {
+	var rebateUserID, rebateStatus string
+	var dealID, swapEventID int
+	err := s.db.QueryRow(
+		"SELECT user_id, deal_id, status, swap_event_id FROM swap_rebates WHERE id = ?", rebateID,
+	).Scan(&rebateUserID, &dealID, &rebateStatus, &swapEventID)
+	if err == sql.ErrNoRows {
+		return ffVerifyResult{outcome: ffNotFound}, nil
+	}
+	if err != nil {
+		return ffVerifyResult{}, fmt.Errorf("load rebate: %w", err)
+	}
+	if rebateUserID != userID {
+		return ffVerifyResult{outcome: ffNotOwner}, nil
+	}
+	// Fast path only: the authoritative guard is the locked, conditional
+	// write below.
+	if rebateStatus != "pending_purchase" {
+		return ffVerifyResult{outcome: ffNotPending}, nil
+	}
+
+	var maxRebateCents, platformFeeCents, budgetTotal int
+	var dealType, offerBrand, offerProduct string
+	if err := s.db.QueryRow(
+		"SELECT deal_type, max_rebate_cents, platform_fee_cents, total_budget_cents, offer_brand, offer_product FROM brand_deals WHERE id = ?",
+		dealID,
+	).Scan(&dealType, &maxRebateCents, &platformFeeCents, &budgetTotal, &offerBrand, &offerProduct); err != nil {
+		return ffVerifyResult{}, fmt.Errorf("load deal: %w", err)
+	}
+	if dealType != "fully_free" {
+		return ffVerifyResult{outcome: ffNotFullyFree}, nil
+	}
+
+	// Server proof of purchase (REB-5): the cheapest qualifying line on a
+	// receipt this user scanned that produced a verified claim for this event.
+	receiptPrice, found, err := s.fullyFreeReceiptPrice(userID, swapEventID, offerBrand, offerProduct)
+	if err != nil {
+		return ffVerifyResult{}, fmt.Errorf("load receipt proof: %w", err)
+	}
+	if !found {
+		return ffVerifyResult{outcome: ffNoProof}, nil
+	}
 	actualRebate := receiptPrice
 	if actualRebate > maxRebateCents {
 		actualRebate = maxRebateCents
 	}
-
-	// Total cost to brand: rebate + platform fee
 	totalDebit := actualRebate + platformFeeCents
 
-	// Begin transaction for atomic budget debit + rebate update
 	tx, err := s.db.Begin()
 	if err != nil {
-		log.Printf("[fully_free] failed to begin tx: %v", err)
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to process verification"})
-		return
+		return ffVerifyResult{}, fmt.Errorf("begin: %w", err)
 	}
 	defer tx.Rollback()
 
-	// Claim the rebate FIRST, with status in the WHERE clause. This is the
-	// check-then-act fix (B11): the status read above happened before tx.Begin,
-	// so two concurrent verifications both passed it and each ran the budget
-	// debit below — individually atomic, so both succeeded, and the brand paid
-	// rebate + platform fee twice for one rebate. A loser affects zero rows and
-	// gets a 409 before any money moves.
+	// Lock the rebate row FIRST and read the reservation it still holds
+	// (REB-10). The row lock serialises this verification with any other
+	// verification of the same rebate and with the reservation sweep, so the
+	// hold read here is consumed or released exactly once. Lock order is the
+	// rebate row, then brand_deals, as in the sweep.
+	var heldCents int
+	var holdLive bool
+	err = tx.QueryRow(
+		`SELECT reserved_cents, (reserved_cents > 0 AND reserved_until > NOW())
+		 FROM swap_rebates WHERE id = ? AND user_id = ? AND status = 'pending_purchase' FOR UPDATE`,
+		rebateID, userID,
+	).Scan(&heldCents, &holdLive)
+	if err == sql.ErrNoRows {
+		return ffVerifyResult{outcome: ffNotPending}, nil
+	}
+	if err != nil {
+		return ffVerifyResult{}, fmt.Errorf("lock rebate: %w", err)
+	}
+
+	// Move the hold from reserved to spent, in one UPDATE. A live reservation
+	// that covers the cost pays unconditionally: the money was set aside at
+	// accept. Otherwise (no reservation, an expired one, or a cost above the
+	// hold) the debit needs free budget: spent + debit + every other live
+	// reservation must stay within the budget. An expired hold not yet swept is
+	// released here, which is the same arithmetic as a sweep followed by
+	// today's conditional debit.
+	debitSQL := `UPDATE brand_deals SET budget_reserved_cents = budget_reserved_cents - ?, budget_spent_cents = budget_spent_cents + ?
+		 WHERE id = ?`
+	debitArgs := []interface{}{heldCents, totalDebit, dealID}
+	if !holdLive || totalDebit > heldCents {
+		debitSQL += " AND (total_budget_cents = 0 OR budget_spent_cents + ? + budget_reserved_cents - ? <= total_budget_cents)"
+		debitArgs = append(debitArgs, totalDebit, heldCents)
+	}
+	result, err := tx.Exec(debitSQL, debitArgs...)
+	if err != nil {
+		return ffVerifyResult{}, fmt.Errorf("debit deal %d: %w", dealID, err)
+	}
+	if rows, _ := result.RowsAffected(); rows == 0 {
+		if holdLive {
+			// Its own hold is still live (A4): never ended. The deferred
+			// rollback leaves the rebate and its hold where they were.
+			return ffVerifyResult{outcome: ffBudgetRefused}, nil
+		}
+		return s.endFullyFreeRebate(tx, rebateID, userID, dealID, heldCents)
+	}
+
 	verifiedAt := time.Now().UTC().Format("2006-01-02 15:04:05")
 	claim, err := tx.Exec(
-		`UPDATE swap_rebates SET status = 'verified', amount_cents = ?, verified_amount_cents = ?, verified_at = ?, receipt_image_url = ?
+		`UPDATE swap_rebates SET status = 'verified', amount_cents = ?, verified_amount_cents = ?, verified_at = ?, receipt_image_url = ?,
+		        reserved_cents = 0
 		 WHERE id = ? AND user_id = ? AND status = 'pending_purchase'`,
-		actualRebate, actualRebate, verifiedAt, "", req.RebateID, session.UserID,
+		actualRebate, actualRebate, verifiedAt, "", rebateID, userID,
 	)
 	if err != nil {
-		log.Printf("[fully_free] failed to update rebate %d: %v", req.RebateID, err)
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to update rebate"})
-		return
+		return ffVerifyResult{}, fmt.Errorf("update rebate: %w", err)
 	}
-	claimed, err := claim.RowsAffected()
-	if err != nil {
-		log.Printf("[fully_free] failed to read rebate update result for %d: %v", req.RebateID, err)
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to update rebate"})
-		return
+	if claimed, err := claim.RowsAffected(); err != nil {
+		return ffVerifyResult{}, fmt.Errorf("read rebate update: %w", err)
+	} else if claimed != 1 {
+		return ffVerifyResult{outcome: ffNotPending}, nil // deferred rollback undoes the debit
 	}
-	if claimed != 1 {
-		writeConflict(w, "Rebate is not awaiting purchase verification")
-		return
-	}
-
-	// Atomic budget debit — conditional UPDATE prevents overspend
-	if budgetTotal > 0 {
-		result, err := tx.Exec(
-			"UPDATE brand_deals SET budget_spent_cents = budget_spent_cents + ? WHERE id = ? AND (total_budget_cents = 0 OR budget_spent_cents + ? <= total_budget_cents)",
-			totalDebit, dealID, totalDebit,
-		)
-		if err != nil {
-			log.Printf("[fully_free] failed to debit deal %d budget: %v", dealID, err)
-			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to process verification"})
-			return
-		}
-		rows, _ := result.RowsAffected()
-		if rows == 0 {
-			writeBadRequest(w, "Deal budget exhausted — rebate cannot be verified")
-			return
-		}
-	} else {
-		// Unlimited budget
-		if _, err := tx.Exec("UPDATE brand_deals SET budget_spent_cents = budget_spent_cents + ? WHERE id = ?",
-			totalDebit, dealID); err != nil {
-			log.Printf("[fully_free] failed to debit deal %d budget: %v", dealID, err)
-			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to process verification"})
-			return // deferred tx.Rollback() leaves the rebate pending
-		}
-	}
-
-	// The rebate was already marked verified by the guarded claim at the top of
-	// this transaction.
 
 	// Auto-pause deal if budget now exhausted
 	var newBudgetSpent int
 	tx.QueryRow("SELECT budget_spent_cents FROM brand_deals WHERE id = ?", dealID).Scan(&newBudgetSpent)
 	if budgetTotal > 0 && newBudgetSpent >= budgetTotal {
 		if _, err := tx.Exec("UPDATE brand_deals SET status = 'paused' WHERE id = ?", dealID); err != nil {
-			log.Printf("[fully_free] failed to auto-pause deal %d: %v", dealID, err)
-			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to process verification"})
-			return
+			return ffVerifyResult{}, fmt.Errorf("auto-pause deal %d: %w", dealID, err)
 		}
 		log.Printf("[fully_free] deal %d auto-paused: budget exhausted", dealID)
 	}
 
 	if err := tx.Commit(); err != nil {
-		log.Printf("[fully_free] failed to commit verification tx: %v", err)
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to process verification"})
-		return
+		return ffVerifyResult{}, fmt.Errorf("commit: %w", err)
 	}
-
-	// 30-day hold: payout will be processed after 30 days (existing payout mechanism handles this)
-	payoutDate := time.Now().Add(rebateHoldDays * 24 * time.Hour).Format("January 2, 2006")
-
 	log.Printf("[fully_free] verified rebate %d for user %s: actual_rebate=%d, platform_fee=%d, total_debit=%d",
-		req.RebateID, session.UserID, actualRebate, platformFeeCents, totalDebit)
+		rebateID, userID, actualRebate, platformFeeCents, totalDebit)
+	return ffVerifyResult{outcome: ffVerified, amountCents: actualRebate}, nil
+}
 
-	writeJSON(w, http.StatusOK, map[string]interface{}{
-		"success":              true,
-		"verified_amount_cents": actualRebate,
-		"payout_date":          payoutDate,
-		"message":              fmt.Sprintf("Rebate confirmed! $%.2f will be credited on %s.", float64(actualRebate)/100, payoutDate),
-	})
+// endFullyFreeRebate marks a late rebate 'ended' (terminal) inside tx, which
+// holds its row lock, and releases the stale hold it still has: the deal's
+// counter goes down by exactly that hold, so budget_reserved_cents keeps
+// equal to SUM(swap_rebates.reserved_cents). The UPDATE is conditional on
+// pending_purchase and on the hold having lapsed, so the row flips once and
+// never while its own hold is live.
+func (s *Server) endFullyFreeRebate(tx *PGTx, rebateID int, userID string, dealID, heldCents int) (ffVerifyResult, error) {
+	res, err := tx.Exec(
+		`UPDATE swap_rebates SET status = 'ended', reserved_cents = 0,
+		        reservation_released_at = CASE WHEN reserved_cents > 0 THEN NOW() ELSE reservation_released_at END
+		 WHERE id = ? AND user_id = ? AND status = 'pending_purchase'
+		   AND (reserved_cents = 0 OR reserved_until IS NULL OR reserved_until <= NOW())`,
+		rebateID, userID,
+	)
+	if err != nil {
+		return ffVerifyResult{}, fmt.Errorf("end rebate %d: %w", rebateID, err)
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return ffVerifyResult{}, fmt.Errorf("read end result: %w", err)
+	} else if n != 1 {
+		return ffVerifyResult{outcome: ffBudgetRefused}, nil
+	}
+	if heldCents > 0 {
+		if _, err := tx.Exec("UPDATE brand_deals SET budget_reserved_cents = budget_reserved_cents - ? WHERE id = ?", heldCents, dealID); err != nil {
+			return ffVerifyResult{}, fmt.Errorf("release stale hold on deal %d: %w", dealID, err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return ffVerifyResult{}, fmt.Errorf("commit end: %w", err)
+	}
+	log.Printf("[fully_free] rebate %d ended: deal %d budget exhausted after its hold lapsed (released %d cents)", rebateID, dealID, heldCents)
+	return ffVerifyResult{outcome: ffEnded}, nil
 }
 
 // fullyFreeReceiptPrice returns the smallest price on a receipt line that proves
@@ -282,7 +392,7 @@ func (s *Server) handleFullyFreeRebates(w http.ResponseWriter, r *http.Request) 
 		       bd.receipt_grace_days, bd.max_rebate_cents
 		FROM swap_rebates sr
 		JOIN brand_deals bd ON bd.id = sr.deal_id
-		WHERE sr.user_id = ? AND bd.deal_type = 'fully_free'
+		WHERE sr.user_id = ? AND bd.deal_type = 'fully_free' AND sr.status <> 'duplicate'
 		ORDER BY sr.created_at DESC LIMIT 50`,
 		session.UserID,
 	)

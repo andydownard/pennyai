@@ -320,7 +320,7 @@ func TestTrackABEvent_ResolvedTestRecordsNothing(t *testing.T) {
 	mux := hyg15Mux(server)
 	hyg15CreateTest(t, server, "stop_counting", `["control","b"]`, 100)
 
-	if err := trackABEvent(server.db, "stop_counting", "user-1", "click", 1); err != nil {
+	if err := trackABEvent(server.db, "stop_counting", "user-1", "conversion", 1); err != nil {
 		t.Fatalf("trackABEvent while active: %v", err)
 	}
 	if n := hyg15EventCount(t, server, "stop_counting"); n != 1 {
@@ -330,7 +330,7 @@ func TestTrackABEvent_ResolvedTestRecordsNothing(t *testing.T) {
 	if rr := hyg15Resolve(mux, cookie, "stop_counting", "b"); rr.Code != http.StatusOK {
 		t.Fatalf("resolve: got %d, want 200: %s", rr.Code, rr.Body.String())
 	}
-	if err := trackABEvent(server.db, "stop_counting", "user-1", "click", 1); err != nil {
+	if err := trackABEvent(server.db, "stop_counting", "user-1", "conversion", 1); err != nil {
 		t.Errorf("trackABEvent after resolve returned %v, want nil (a silent skip)", err)
 	}
 	if n := hyg15EventCount(t, server, "stop_counting"); n != 1 {
@@ -339,7 +339,7 @@ func TestTrackABEvent_ResolvedTestRecordsNothing(t *testing.T) {
 
 	// The HTTP path answers 200 as before and records nothing.
 	userCookie, _ := loginUser(t, server, "5550321003")
-	rr := doRequestMux(mux, "POST", "/api/ab/event", map[string]interface{}{"test": "stop_counting", "event": "click", "value": 1.0}, []*http.Cookie{userCookie})
+	rr := doRequestMux(mux, "POST", "/api/ab/event", map[string]interface{}{"test": "stop_counting", "event": "conversion", "value": 1.0}, []*http.Cookie{userCookie})
 	if rr.Code != http.StatusOK {
 		t.Errorf("POST /api/ab/event for a resolved test: got %d, want 200", rr.Code)
 	}

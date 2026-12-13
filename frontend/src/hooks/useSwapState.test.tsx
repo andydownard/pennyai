@@ -119,6 +119,38 @@ describe('brand swap accept', () => {
     expect(opts.setShowFireworks).not.toHaveBeenCalled()
   })
 
+  // PANEL-C C: the server's penny_line (fully_free accepts only) is typed in
+  // place of "Nice swap!", and is the last line typed, after the first-swap
+  // celebration.
+  const FF_LINE = 'Nice swap! Snap your receipt within 24 hours to get your rebate.'
+
+  it('types the server penny_line instead of Nice swap!', async () => {
+    localStorage.setItem('groflo_first_swap', '1')
+    fetchMock.mockResolvedValue(jsonRes(201, { message: FF_LINE, penny_line: FF_LINE }))
+    const { result, opts } = setup()
+    await act(async () => { await result.current.handleSwapAccept(7, 2) })
+    expect(opts.typePennyHome).toHaveBeenCalledWith(FF_LINE)
+    expect(opts.typePennyHome).not.toHaveBeenCalledWith('Nice swap!')
+    expect(opts.typePennyHome).toHaveBeenLastCalledWith(FF_LINE)
+  })
+
+  it('keeps the penny_line last on a first swap', async () => {
+    fetchMock.mockResolvedValue(jsonRes(201, { message: FF_LINE, penny_line: FF_LINE }))
+    const { result, opts } = setup()
+    await act(async () => { await result.current.handleSwapAccept(7, 2) })
+    expect(opts.setShowFireworks).toHaveBeenCalledWith(true)
+    expect(opts.typePennyHome).toHaveBeenLastCalledWith(FF_LINE)
+  })
+
+  it('still types Nice swap! when the server message is not a penny_line', async () => {
+    localStorage.setItem('groflo_first_swap', '1')
+    fetchMock.mockResolvedValue(jsonRes(201, { message: 'Swapped! You save $1.50. ($1.50 total saved!)' }))
+    const { result, opts } = setup()
+    await act(async () => { await result.current.handleSwapAccept(7, 2) })
+    expect(opts.typePennyHome).toHaveBeenCalledTimes(1)
+    expect(opts.typePennyHome).toHaveBeenCalledWith('Nice swap!')
+  })
+
   it('does not celebrate again when the legacy first-swap key exists', async () => {
     localStorage.setItem('thriftly_first_swap', '1')
     fetchMock.mockResolvedValue(jsonRes(200, {}))
@@ -160,7 +192,7 @@ describe('brand swap accept', () => {
   })
 
   it('keeps the card and shows the server error on failure', async () => {
-    fetchMock.mockResolvedValue(jsonRes(409, { error: 'Deal expired' }))
+    fetchMock.mockResolvedValue(jsonRes(400, { error: 'Deal expired' }))
     const { result, opts } = setup()
     act(() => result.current.setSwapsByItemId({ 2: swap }))
     await act(async () => { await result.current.handleSwapAccept(7, 2) })
@@ -198,6 +230,49 @@ describe('brand swap accept', () => {
     await act(async () => { await result.current.handleSwapAccept(7, 2) })
     expect(result.current.swapsByItemId[2]).toBeUndefined()
     expect(opts.typePennyHome).toHaveBeenCalledWith('Nice swap!')
+  })
+})
+
+describe('brand swap accept in flight', () => {
+  it('sends exactly one request for two overlapping accepts of the same offer', async () => {
+    let finish: (r: Response) => void = () => {}
+    fetchMock.mockImplementation(() => new Promise<Response>(r => { finish = r }))
+    const { result } = setup()
+    act(() => result.current.setSwapsByItemId({ 2: swap }))
+
+    let first: Promise<void> = Promise.resolve()
+    let second: Promise<void> = Promise.resolve()
+    act(() => {
+      first = result.current.handleSwapAccept(7, 2)
+      second = result.current.handleSwapAccept(7, 2)
+    })
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    await act(async () => { finish(jsonRes(200, {})); await first; await second })
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+  })
+
+  it('allows another accept once the first has settled with a failure', async () => {
+    fetchMock.mockResolvedValueOnce(jsonRes(500, { error: 'boom' })).mockResolvedValueOnce(jsonRes(200, {}))
+    const { result } = setup()
+    act(() => result.current.setSwapsByItemId({ 2: swap }))
+    await act(async () => { await result.current.handleSwapAccept(7, 2) })
+    await act(async () => { await result.current.handleSwapAccept(7, 2) })
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+  })
+
+  it('on a 409 shows the generic toast, never the server text, and keeps the card tappable', async () => {
+    fetchMock.mockResolvedValue(jsonRes(409, { error: 'Swap already accepted' }))
+    const { result, opts } = setup()
+    act(() => result.current.setSwapsByItemId({ 2: swap }))
+    await act(async () => { await result.current.handleSwapAccept(7, 2) })
+    expect(opts.showToast).toHaveBeenCalledTimes(1)
+    expect(opts.showToast).toHaveBeenCalledWith('Something went wrong. Try again.', 'error')
+    expect(opts.showToast).not.toHaveBeenCalledWith('Swap already accepted', 'error')
+    expect(result.current.swapsByItemId[2]).toBeDefined()
+    // the in-flight guard was released
+    fetchMock.mockResolvedValue(jsonRes(200, {}))
+    await act(async () => { await result.current.handleSwapAccept(7, 2) })
+    expect(fetchMock).toHaveBeenCalledTimes(2)
   })
 })
 

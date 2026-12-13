@@ -69,7 +69,7 @@ func (s *Server) checkDealsForItems(userID string, addedItems []ListItem) *Pendi
 	// Load active deals with price comparison & why data
 	rows, err := s.db.Query(`
 		SELECT id, competitor_product, offer_brand, offer_product, discount_cents,
-		       total_budget_cents, budget_spent_cents,
+		       total_budget_cents, budget_spent_cents, budget_reserved_cents,
 		       offer_price_cents, competitor_price_cents,
 		       offer_size, competitor_size,
 		       offer_unit_price, competitor_unit_price,
@@ -127,9 +127,9 @@ func (s *Server) checkDealsForItems(userID string, addedItems []ListItem) *Pendi
 	var deals []activeDeal
 	for rows.Next() {
 		var d activeDeal
-		var budgetTotal, budgetSpent int
+		var budgetTotal, budgetSpent, budgetReserved int
 		if err := rows.Scan(&d.ID, &d.CompetitorProduct, &d.OfferBrand, &d.OfferProduct,
-			&d.DiscountCents, &budgetTotal, &budgetSpent,
+			&d.DiscountCents, &budgetTotal, &budgetSpent, &budgetReserved,
 			&d.OfferPriceCents, &d.CompetitorPriceCents,
 			&d.OfferSize, &d.CompetitorSize,
 			&d.OfferUnitPrice, &d.CompetitorUnitPrice,
@@ -141,8 +141,18 @@ func (s *Server) checkDealsForItems(userID string, addedItems []ListItem) *Pendi
 			&d.ReceiptGraceDays, &d.UPC); err != nil {
 			continue
 		}
-		d.BudgetRemaining = budgetTotal - budgetSpent
-		if d.BudgetRemaining > 0 || budgetTotal == 0 { // 0 budget = unlimited
+		// Reserved money (fully_free accepts awaiting a receipt, REB-10) is not
+		// available. A fully_free offer needs room for one more reservation, or
+		// the shopper's tap would only meet "Deal budget exhausted".
+		d.BudgetRemaining = budgetTotal - budgetSpent - budgetReserved
+		need := 1
+		if d.DealType == "fully_free" {
+			need = d.MaxRebateCents + d.PlatformFeeCents
+		}
+		if need < 1 {
+			need = 1
+		}
+		if d.BudgetRemaining >= need || budgetTotal == 0 { // 0 budget = unlimited
 			deals = append(deals, d)
 		}
 	}

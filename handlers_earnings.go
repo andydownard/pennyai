@@ -52,7 +52,7 @@ func (s *Server) handleEarnings(w http.ResponseWriter, r *http.Request) {
 		JOIN brand_deals bd ON bd.id = sr.deal_id
 		LEFT JOIN swap_events se ON se.id = sr.swap_event_id
 		LEFT JOIN list_items li ON li.id = se.item_id AND li.` + householdClause + `
-		WHERE sr.user_id = ?
+		WHERE sr.user_id = ? AND sr.status <> 'duplicate'
 	`
 	// The join placeholders come first in the SQL, so their args come first.
 	args := append(householdArgs, session.UserID)
@@ -83,6 +83,11 @@ func (s *Server) handleEarnings(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		transactions = append(transactions, t)
+		if t.Status == "ended" {
+			// Listed, but worth nothing: the swap ended before the receipt
+			// came in (PANEL-C). Not in total or pending.
+			continue
+		}
 		totalCents += t.AmountCents
 		switch t.Status {
 		case "pending", "pending_purchase":

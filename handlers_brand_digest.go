@@ -30,9 +30,7 @@ type brandDigestData struct {
 func (s *Server) runBrandDigestLoop() {
 	ticker := time.NewTicker(1 * time.Hour)
 	defer ticker.Stop()
-	for range ticker.C {
-		s.sendPendingBrandDigests()
-	}
+	tickLoop("sendPendingBrandDigests", ticker.C, s.sendPendingBrandDigests)
 }
 
 // sendPendingBrandDigests finds all brand users who haven't received

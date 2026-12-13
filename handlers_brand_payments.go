@@ -17,6 +17,12 @@ import (
 	"time"
 )
 
+// stripeHTTPClient makes the Stripe Checkout call. The timeout keeps a stalled
+// Stripe from holding the deposit request open forever. It sends through the
+// same transport as http.DefaultClient (see defaultClientTransport), so the
+// call behaves as before apart from the timeout.
+var stripeHTTPClient = &http.Client{Timeout: 15 * time.Second, Transport: defaultClientTransport{}}
+
 // =============================================================================
 // BRAND TRANSACTIONS
 // =============================================================================
@@ -252,7 +258,7 @@ func (s *Server) handleBrandDeposit(w http.ResponseWriter, r *http.Request) {
 		httpReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 		httpReq.SetBasicAuth(s.config.StripeSecretKey, "")
 
-		resp, err := http.DefaultClient.Do(httpReq)
+		resp, err := stripeHTTPClient.Do(httpReq)
 		if err != nil {
 			log.Printf("[stripe] checkout session request failed: %v", err)
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Payment service unavailable"})

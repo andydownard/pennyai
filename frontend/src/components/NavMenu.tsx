@@ -13,7 +13,7 @@ interface NavMenuProps {
   open: boolean
   active: NavScreen
   isAdmin?: boolean
-  userId: number | null
+  userId: string | null
   initials: string
   displayName: string
   email?: string
@@ -176,7 +176,7 @@ export function NavMenu({ open, active, isAdmin, userId, initials, displayName, 
 
 /** Header menu trigger: the signed-in user's avatar. */
 export function AvatarMenuButton({ onClick, expanded, userId, initials }: {
-  onClick: () => void; expanded: boolean; userId: number | null; initials: string
+  onClick: () => void; expanded: boolean; userId: string | null; initials: string
 }) {
   return (
     <button

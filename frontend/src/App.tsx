@@ -23,7 +23,8 @@ import { useKeyboardOpen } from './hooks/useKeyboardOpen'
 import { useAuthState, type MeResponse } from './hooks/useAuthState'
 import { useSettingsState } from './hooks/useSettingsState'
 import { useSwapState, type SkippedItem } from './hooks/useSwapState'
-import { useListState } from './hooks/useListState'
+import { useListState, checkedIds } from './hooks/useListState'
+import { pennyAwaitsAnswer } from './pennyBar'
 import { useChatState } from './hooks/useChatState'
 import { useListStream } from './hooks/useListStream'
 
@@ -38,6 +39,7 @@ import { PennyBar } from './components/PennyBar'
 import { NPSSurveyModal } from './components/NPSSurveyModal'
 import { track, identify } from './analytics'
 import { TripPlannerSheet, type ShoppingTrip } from './components/TripPlannerSheet'
+import { DietarySheet } from './components/DietarySheet'
 import { ItemEditSheet } from './components/ItemEditSheet'
 import { SettingsScreen } from './components/SettingsScreen'
 import { PageIcon } from './components/PageIcon'
@@ -331,7 +333,7 @@ function AppInner() {
   const isPulling = useRef(false)
 
   // --- Toast state ---
-  const { toast, showToast: _showToast, clearToast } = useToast()
+  const { toast, showToast: _showToast, clearToast, clearToastIf } = useToast()
 
   // --- Photo state ---
   const [pendingImages, setPendingImages] = useState<string[]>([])
@@ -392,7 +394,7 @@ function AppInner() {
   // --- Admin state ---
   const [isAdmin, setIsAdmin] = useState(false)
   const [canSubmitFeedback, setCanSubmitFeedback] = useState(false)
-  const [currentUserId, setCurrentUserId] = useState<number | null>(null)
+  const [currentUserId, setCurrentUserId] = useState<string | null>(null)
 
   // --- NPS state ---
   const [showNPS, setShowNPS] = useState(false)
@@ -442,6 +444,7 @@ function AppInner() {
     editingListName, setEditingListName,
     listNameDraft, setListNameDraft,
     inviteLoading,
+    inviteLink,
     showInviteSheet, setShowInviteSheet,
     referralCode,
     referralFriends,
@@ -470,6 +473,7 @@ function AppInner() {
   const typePennyHomeRef = useRef<(msg: string, btns?: { label: string; onClick: () => void }[]) => void>(() => {})
   const handleSessionExpiredRef = useRef<() => void>(() => {})
   const showChimeInRef = useRef<(msg: string, duration?: number) => void>(() => {})
+  const hideUndoRef = useRef<(msg: string, undone: boolean) => void>(() => {})
   // Refs for swap state (useListState needs swap setters, useSwapState needs list setters)
   const setSwapsByItemIdRef = useRef<React.Dispatch<React.SetStateAction<Record<number, SwapOffer>>>>(() => {})
   const lastAddedRef = useRef<ListItem[]>([])
@@ -497,12 +501,16 @@ function AppInner() {
     reloadList, openDetail, openDetailFromReview, closeEditSheet,
     handleEditSave, handleEditDelete,
     handleToggle, handleUrgentToggle, handleClaim,
-    handleSwipeDelete, handleClearList, handleDeptClick,
+    handleSwipeDelete, commitPendingDelete, pendingUndoMessage,
+    handleClearList, handleDeptClick,
   } = useListState({
     currentUserId,
     showToast: (msg, type) => { if (type === 'error') haptic.error(); _showToast(msg, type) },
     showChimeIn: (...args) => showChimeInRef.current(...args),
     typePennyHome: (...args) => typePennyHomeRef.current(...args),
+    // G28: "Removed {item}." with Undo in Penny's bar for the undo window.
+    showUndo: (msg, onUndo) => _showToast(msg, 'success', { label: 'Undo', onClick: onUndo }),
+    hideUndo: (...args) => hideUndoRef.current(...args),
     setSwapsByItemId: (...args) => setSwapsByItemIdRef.current(...args),
     lastAdded: lastAddedRef.current,
     setLastAdded: (...args) => setLastAddedRef.current(...args),
@@ -589,7 +597,8 @@ function AppInner() {
     chatInputRef,
     homePennyText,
     homePennyTyping,
-    homePennyBtns,
+    homePennyBtns, setHomePennyBtns,
+    homePennySource,
     homePennyInterval,
     idleTimer,
     hasGreetedEmpty, hasGreetedWithItems,
@@ -597,6 +606,8 @@ function AppInner() {
     onboardingNameAsked, onboardingShareMentioned,
     onboardingSwapsMentioned,
     onboardingLinkEmailMentioned,
+    onboardingDietAsked,
+    dietarySheetOpen, closeDietarySheet, handleDietarySaved, handleDietaryFailed,
     nameInputMode,
     typePennyHome,
     handleSendChat,
@@ -636,11 +647,40 @@ function AppInner() {
 
   // Wire refs for chat state
   typePennyHomeRef.current = typePennyHome
+  // The buttons in Penny's bar now, for showChimeIn: an ambient chime that arrives later (the
+  // quote fetch) must see the bar as it is then.
+  const homePennyBtnsRef = useRef(homePennyBtns)
+  homePennyBtnsRef.current = homePennyBtns
+  // True while the chime in pennyChimeIn is ambient (a check-off or department chime).
+  const chimeAmbientRef = useRef(false)
+  // G28: the undo window ended. Take the offer out of Penny's bar if it is still there; after an
+  // Undo the words "Removed ..." are no longer true, so they go too.
+  hideUndoRef.current = (msg, undone) => {
+    clearToastIf(msg)
+    if (homePennySource.current !== msg) return
+    if (undone) typePennyHome('')
+    else setHomePennyBtns([])
+  }
+  // Anything else Penny says replaces the undo message, and ends the window at once. Only a new
+  // message counts: taking the buttons off the message already there (hideUndo) is not one.
+  const lastPennySourceRef = useRef('')
+  useEffect(() => {
+    const source = homePennySource.current
+    const changed = source !== lastPennySourceRef.current
+    lastPennySourceRef.current = source
+    const undoMsg = pendingUndoMessage()
+    if (changed && undoMsg && source !== undoMsg) commitPendingDelete(false)
+  }, [homePennyBtns]) // eslint-disable-line react-hooks/exhaustive-deps
+  // Leaving the home screen ends the window at once.
+  useEffect(() => {
+    if (screen !== 'home') commitPendingDelete(true)
+  }, [screen, commitPendingDelete])
   updateOnboardingFlagsRef.current = (flags) => {
     if (flags.ob_name) { onboardingNameAsked.current = true; localStorage.setItem('ob_name', '1') }
     if (flags.ob_share) { onboardingShareMentioned.current = true; localStorage.setItem('ob_share', '1') }
     if (flags.ob_swaps) { onboardingSwapsMentioned.current = true; localStorage.setItem('ob_swaps', '1') }
     if (flags.ob_link_email) { onboardingLinkEmailMentioned.current = true; localStorage.setItem('ob_link_email', '1') }
+    if (flags.ob_diet) { onboardingDietAsked.current = true; localStorage.setItem('ob_diet', '1') }
   }
 
   const [showWrapped, setShowWrapped] = useState(false)
@@ -734,12 +774,12 @@ function AppInner() {
           }
         }, 600)
         // Skip dept chime-in when entire list is done — the done celebration handles it
-        if (!allChecked) showChimeIn(pickRandom(DEPT_DONE_MESSAGES).replace('{dept}', newlyDone[0]), 3750)
+        if (!allChecked) showChimeIn(pickRandom(DEPT_DONE_MESSAGES).replace('{dept}', newlyDone[0]), 3750, { ambient: true })
       } else if (!allChecked && Math.random() < 0.3) {
         fetch(`/api/penny/quote?context=chime${settingsFirstName ? '&name=' + encodeURIComponent(settingsFirstName) : ''}`)
           .then(r => r.ok ? r.json() : null)
-          .then(data => showChimeIn(data?.quote || pickRandom(CHIME_IN_MESSAGES), 5000))
-          .catch(() => showChimeIn(pickRandom(CHIME_IN_MESSAGES), 5000))
+          .then(data => showChimeIn(data?.quote || pickRandom(CHIME_IN_MESSAGES), 5000, { ambient: true }))
+          .catch(() => showChimeIn(pickRandom(CHIME_IN_MESSAGES), 5000, { ambient: true }))
       }
     }
     // Auto-expand departments that were done but now have unchecked items (user unchecked something)
@@ -1058,7 +1098,12 @@ function AppInner() {
   // updateItem, reloadList — extracted to useListState hook
 
   // Show a Penny chime-in message with auto-clear
-  const showChimeIn = (msg: string, duration = 4000) => {
+  // An ambient chime (check-off, department done) is dropped while Penny's bar holds a question
+  // (asQuestion): it would wipe the answers. Confirmations and the trip chime always show.
+  const showChimeIn = (msg: string, duration = 4000, opts: { ambient?: boolean } = {}) => {
+    const ambient = !!opts.ambient
+    if (ambient && pennyAwaitsAnswer(homePennyBtnsRef.current)) return
+    chimeAmbientRef.current = ambient
     if (chimeInTimer.current) clearTimeout(chimeInTimer.current)
     setPennyChimeIn(msg)
     chimeInTimer.current = setTimeout(() => setPennyChimeIn(null), duration)
@@ -1407,16 +1452,19 @@ function AppInner() {
   // Watch for penny messages on home page and type them out
   useEffect(() => {
     if (screen !== 'home') return
-    const allDone = showDoneToast && items.length > 0 && items.every(i => i.checked)
+    // A pending swipe-undo outranks the done message: its Undo must stay in the bar (G28).
+    const allDone = showDoneToast && items.length > 0 && items.every(i => i.checked) && !pendingUndoMessage()
     if (allDone && !pennyStatus) {
       // Clear any chime-in so the done message takes priority
       if (pennyChimeIn) { setPennyChimeIn(null); if (chimeInTimer.current) { clearTimeout(chimeInTimer.current); chimeInTimer.current = null } }
+      const shownChecked = checkedIds(items)
       const doneBtns = [
         { label: 'Save List', onClick: () => { setShowDoneToast(false); setShowFireworks(false); setSaveNameInput(''); pushModalState(); setShowSaveSheet(true) } },
         // Checked items only. These buttons stay in Penny's bar after a housemate adds an item,
         // and "clear all" would delete that item too. In the done state every item is checked, so
-        // clearing the checked ones is the same list.
-        { label: 'Clear checked items', onClick: () => { setShowDoneToast(false); setShowFireworks(false); handleClearList() } },
+        // clearing the checked ones is the same list. Only the items checked when Penny said so are
+        // sent: one a housemate checks off later is not deleted unseen.
+        { label: 'Clear checked items', onClick: () => { setShowDoneToast(false); setShowFireworks(false); handleClearList(false, shownChecked) } },
       ]
       fetch(`/api/penny/quote?context=done${settingsFirstName ? '&name=' + encodeURIComponent(settingsFirstName) : ''}`)
         .then(r => r.ok ? r.json() : null)
@@ -1430,8 +1478,8 @@ function AppInner() {
       else if ((lastAdded.length > 0 || lastSkipped.length > 0) && toast.type !== 'error' && !hasReviewedRef.current) btns.push({ label: 'Review', onClick: () => { hasReviewedRef.current = true; pushModalState(); setShowReviewSheet(true); clearToast() } })
       typePennyHome(toast.message, btns)
     } else if (pennyChimeIn) {
-      // Don't let chime-ins interrupt an actively typing message
-      if (!homePennyInterval.current) typePennyHome(pennyChimeIn)
+      // Don't let chime-ins interrupt an actively typing message, nor an ambient one a question
+      if (!homePennyInterval.current && !(chimeAmbientRef.current && pennyAwaitsAnswer(homePennyBtns))) typePennyHome(pennyChimeIn)
     } else if (items.length === 0 && !hasGreetedEmpty.current) {
       hasGreetedEmpty.current = true
       if (loginCount <= 1 && !settingsFirstName) {
@@ -1457,7 +1505,7 @@ function AppInner() {
       }
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [screen, pennyStatus, toast?.message, pennyChimeIn, showDoneToast, items.length])
+  }, [screen, pennyStatus, toast, pennyChimeIn, showDoneToast, items.length])
 
   // Reset empty greeting when items are cleared so it greets again next time
   // Also mark that the user has added items at least once (for first-time user detection)
@@ -1553,8 +1601,8 @@ function AppInner() {
       localStorage.setItem('penny_invite_prompt', String(Date.now()))
       localStorage.setItem('penny_invite_prompt_count', String(promptCount + 1))
       const messages = [
-        "Want your family on this list too? It only takes a sec.",
-        "Families that share lists never wonder 'did you get milk?' again.",
+        "Want your household on this list too? It takes a few seconds.",
+        "Households that share a list never ask \"Did you get milk?\" again.",
         "Quick thought — want to invite someone to shop with you?",
         "Last thought on this — sharing your list takes about 10 seconds.",
       ]
@@ -1895,6 +1943,8 @@ function AppInner() {
 
   const handleSaveList = async () => {
     if (!saveNameInput.trim()) return
+    // The checked items as the shopper sees them at the tap: only these are cleared after the save.
+    const shownChecked = checkedIds(items)
     try {
       const payload: { name: string; store_name?: string } = { name: saveNameInput.trim() }
       if (saveStoreInput.trim()) payload.store_name = saveStoreInput.trim()
@@ -1906,7 +1956,7 @@ function AppInner() {
       if (data) {
         setShowSaveSheet(false); setSaveNameInput(''); setSaveStoreInput('')
         loadStoreLists().catch(() => {})
-        handleClearList(); typePennyHome('List saved! You can load it anytime.')
+        handleClearList(false, shownChecked); typePennyHome('List saved! You can load it anytime.')
       }
       else showToast('Couldn\'t save your list — please try again', 'error')
     } catch { showToast('Couldn\'t save your list — please try again', 'error') }
@@ -2182,6 +2232,7 @@ function AppInner() {
           onAutotuneToggle={toggleAutotune}
           onStoreOrderToggle={toggleStoreOrder}
           track={track}
+          showToast={showToast}
         />
       </SettingsScreen>
       {renderNavMenu()}
@@ -2303,19 +2354,28 @@ function AppInner() {
             <p style={{ fontFamily: 'Avenir, Avenir Next, sans-serif', fontSize: '14px', color: 'var(--text-secondary)', margin: '0 0 8px' }}>
               Send the link, or have them scan this.
             </p>
-            <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', padding: '8px 0 16px' }}>
-              <QRCodeCanvas
-                value={referralLink(referralCode, 'qr')}
-                size={160}
-                level="M"
-                marginSize={2}
-                fgColor="#35644F"
-                bgColor="transparent"
-              />
-              <p style={{ fontFamily: 'Avenir, Avenir Next, sans-serif', fontSize: '11px', color: 'var(--text-secondary)', marginTop: '8px', textAlign: 'center' }}>
-                Scan with phone camera to join your list
+            {/* The QR carries the household join link minted when the sheet opened
+                (never a Share & Earn link); scanning it lands on the join prompt. */}
+            {inviteLink ? (
+              <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', padding: '8px 0 16px' }}>
+                <QRCodeCanvas
+                  value={inviteLink}
+                  size={160}
+                  level="M"
+                  marginSize={2}
+                  fgColor="#35644F"
+                  bgColor="transparent"
+                  data-testid="invite-qr"
+                />
+                <p style={{ fontFamily: 'Avenir, Avenir Next, sans-serif', fontSize: '11px', color: 'var(--text-secondary)', marginTop: '8px', textAlign: 'center' }}>
+                  Scan with phone camera to join your list
+                </p>
+              </div>
+            ) : inviteLoading ? (
+              <p style={{ fontFamily: 'Avenir, Avenir Next, sans-serif', fontSize: '14px', color: 'var(--text-secondary)', textAlign: 'center', padding: '8px 0 16px', margin: 0 }}>
+                Creating link…
               </p>
-            </div>
+            ) : null}
 
             {/* Share or copy the invite link */}
             <button
@@ -3164,6 +3224,14 @@ function AppInner() {
         />
       )}
 
+      {/* Allergies and diets: "Yes" on Penny's allergy question (G30) */}
+      <DietarySheet
+        open={dietarySheetOpen}
+        onClose={closeDietarySheet}
+        onSaved={handleDietarySaved}
+        onFailed={handleDietaryFailed}
+      />
+
       {/* NPS Survey Modal — Penny asks */}
       {showNPS && (
         <NPSSurveyModal onClose={closeNPS} onSubmit={handleNPSSubmit} />
@@ -3185,7 +3253,9 @@ function AppInner() {
       {/* Item detail sheet */}
       {selectedItem && (
         <ItemEditSheet
-          item={selectedItem}
+          // The sheet shows the list's copy of the item, so a claim or urgent
+          // change the list rolls back after a failed request rolls back here too.
+          item={items.find(i => i.id === selectedItem.id) ?? selectedItem}
           editForm={editForm}
           setEditForm={setEditForm}
           displayBrand={displayBrand}
@@ -3198,7 +3268,6 @@ function AppInner() {
           onClose={() => closeEditSheet()}
           onUrgentToggle={handleUrgentToggle}
           onClaim={handleClaim}
-          setSelectedItem={setSelectedItem}
           openConfirmModal={openConfirmModal}
           listStyles={listStyles}
           ToggleSwitch={ToggleSwitch}

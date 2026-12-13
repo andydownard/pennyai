@@ -102,6 +102,7 @@ func (s *Server) handleLogoProxy(w http.ResponseWriter, r *http.Request) {
 		// Store in the database if brand exists (async)
 		if brandID > 0 {
 			go func(id int, data []byte, ct string) {
+				defer recoverBackground("storeBrandLogo")
 				s.db.Exec(
 					`INSERT INTO brand_logos (brand_id, logo_data, content_type, fetched_at, source) VALUES (?, ?, ?, CURRENT_TIMESTAMP, 'logodev')
 					ON CONFLICT(brand_id) DO UPDATE SET logo_data = excluded.logo_data, content_type = excluded.content_type, fetched_at = excluded.fetched_at, source = excluded.source`,

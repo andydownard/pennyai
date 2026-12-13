@@ -282,6 +282,34 @@ describe('OverviewTab', () => {
       expect(screen.getByText('Deal Type')).toBeInTheDocument()
     })
 
+    // PANEL-C B7: the server's refusal is shown as given.
+    const FLOOR = 'Budget must be at least $40.00: $34.00 already spent plus $6.00 held for swaps awaiting a receipt.'
+
+    it('a refused Update toasts the server error text', async () => {
+      stubFetch((_u, init) => (init?.method === 'PUT' ? { ok: false, body: { error: FLOOR } } : { ok: true, body: [] }))
+      const p = setup({ deals: [deal({ id: 3 })] })
+      fireEvent.click(screen.getByRole('button', { name: 'Edit' }))
+      fireEvent.click(screen.getByRole('button', { name: 'Update' }))
+      await waitFor(() => expect(p.showToast).toHaveBeenCalledWith(FLOOR, 'error'))
+      expect(p.showToast).not.toHaveBeenCalledWith('Failed to save deal', 'error')
+      expect(screen.getByText('Deal Type')).toBeInTheDocument()
+    })
+
+    it('a refused Pause toasts the server error text and keeps the list', async () => {
+      stubFetch((_u, init) => (init?.method === 'PUT' ? { ok: false, body: { error: FLOOR } } : { ok: true, body: [] }))
+      const p = setup({ deals: [deal()] })
+      fireEvent.click(screen.getByRole('button', { name: 'Pause' }))
+      await waitFor(() => expect(p.showToast).toHaveBeenCalledWith(FLOOR, 'error'))
+      expect(p.onDealsChange).not.toHaveBeenCalled()
+    })
+
+    it('a failed Pause with no error text falls back to Failed to save deal', async () => {
+      stubFetch((_u, init) => (init?.method === 'PUT' ? { ok: false } : { ok: true, body: [] }))
+      const p = setup({ deals: [deal()] })
+      fireEvent.click(screen.getByRole('button', { name: 'Pause' }))
+      await waitFor(() => expect(p.showToast).toHaveBeenCalledWith('Failed to save deal', 'error'))
+    })
+
     it('Edit pre-fills the form and Update sends a PUT with the id', async () => {
       const f = stubFetch(() => ({ ok: true, body: [] }))
       const p = setup({ deals: [deal({ id: 3, offer_brand: 'Aldi' })] })

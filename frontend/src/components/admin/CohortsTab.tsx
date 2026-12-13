@@ -6,6 +6,12 @@ interface CohortsTabProps {
   data: CohortData | null
 }
 
+// cohortWeekLabel shows the server's ISO week label ("2026-W49") as it is.
+// It is not a date, so it is never passed to new Date().
+export function cohortWeekLabel(cohortWeek: string): string {
+  return cohortWeek
+}
+
 export function CohortsTab({ loading, data }: CohortsTabProps) {
   if (loading) return <div style={{ fontFamily: FONT, fontSize: '15px', color: 'var(--text-secondary)', textAlign: 'center', padding: '40px 0' }}>Loading cohort data...</div>
   if (!data || data.cohorts.length === 0) return <div style={{ fontFamily: FONT, fontSize: '15px', color: 'var(--text-secondary)', textAlign: 'center', padding: '40px 0' }}>No cohort data available.</div>
@@ -29,10 +35,6 @@ export function CohortsTab({ loading, data }: CohortsTabProps) {
         const retentionRate = cohort.user_count > 0
           ? (cohort.retained_count / cohort.user_count) * 100
           : 0
-        const weekLabel = (() => {
-          const d = new Date(cohort.cohort_week)
-          return `${d.getMonth() + 1}/${d.getDate()}`
-        })()
 
         return (
           <div key={cohort.cohort_week} style={{
@@ -41,7 +43,7 @@ export function CohortsTab({ loading, data }: CohortsTabProps) {
             alignItems: 'center',
           }}>
             <div style={{ fontFamily: FONT, fontSize: '13px', color: 'var(--text)', fontWeight: 500 }}>
-              Wk {weekLabel}
+              {cohortWeekLabel(cohort.cohort_week)}
             </div>
             <div style={{ fontFamily: FONT, fontSize: '13px', color: 'var(--text)', textAlign: 'center' }}>
               {cohort.user_count}

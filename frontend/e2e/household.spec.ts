@@ -127,3 +127,52 @@ test.describe('after joining, the app follows the new household', () => {
     expect(await listNames(bea)).not.toContain('Milk')
   })
 })
+
+test.describe('who is getting what', () => {
+  test('a housemate\'s claim shows a first name, your own says "You", and both fit a small phone with large text', async ({ browser }) => {
+    const sam = await signedIn(browser, 'Maximilianusz Sharer')
+    await addItemViaAPI(sam, { name: 'Milk', department: 'Dairy & Eggs' })
+    await addItemViaAPI(sam, { name: 'Eggs', department: 'Dairy & Eggs' })
+    const code = await mintInvite(sam)
+    const bea = await signedIn(browser, 'Bea Joiner')
+    expect((await bea.request.post('/api/join', { data: { code } })).status()).toBe(200)
+
+    const items = (await (await sam.request.get('/api/list')).json()) as { id: number; name: string }[]
+    const idOf = (name: string) => items.find(item => item.name === name)!.id
+    expect((await sam.request.patch(`/api/list/${idOf('Milk')}/claim`)).status()).toBe(200)
+    expect((await bea.request.patch(`/api/list/${idOf('Eggs')}/claim`)).status()).toBe(200)
+
+    await bea.setViewportSize({ width: 375, height: 667 })
+    await bea.goto('/', { waitUntil: 'domcontentloaded' })
+    await bea.addStyleTag({ content: 'html { font-size: 20px !important; }' })
+
+    // The Edit button says who is getting each item; the badge is not read twice.
+    const milk = bea.getByRole('button', { name: 'Edit Milk, Maximilianusz is getting this' })
+    const eggs = bea.getByRole('button', { name: "Edit Eggs, you're getting this" })
+    await expect(milk).toBeVisible({ timeout: 10_000 })
+    await expect(eggs).toBeVisible()
+    const milkBadge = milk.locator('xpath=following-sibling::*[1]').locator('[data-claim-badge]')
+    const eggsBadge = eggs.locator('xpath=following-sibling::*[1]').locator('[data-claim-badge]')
+    await expect(milkBadge).toHaveText('Maximilianus…')
+    await expect(eggsBadge).toHaveText('You')
+    await expect(milkBadge).toHaveAttribute('aria-hidden', 'true')
+
+    // Nothing runs off a 375px screen at a 20px root, and the badge does not sit on the name.
+    expect(await bea.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true)
+    for (const [button, badge] of [[milk, milkBadge], [eggs, eggsBadge]] as const) {
+      const b = await badge.boundingBox()
+      const e = await button.boundingBox()
+      expect(b).not.toBeNull()
+      expect(e).not.toBeNull()
+      expect(b!.x + b!.width).toBeLessThanOrEqual(375)
+      expect(b!.x).toBeGreaterThanOrEqual(e!.x + e!.width - 1)
+      expect(e!.width).toBeGreaterThan(40)
+    }
+
+    // Checked off, the item no longer says who is getting it.
+    await bea.getByRole('button', { name: 'Check off Eggs' }).click()
+    await expect(bea.getByRole('button', { name: 'Edit Eggs' })).toBeVisible()
+    await expect(eggsBadge).toHaveCount(0)
+    await expect(bea.locator('[data-claim-badge]', { hasText: 'You' })).toHaveCount(0)
+  })
+})

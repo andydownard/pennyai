@@ -200,6 +200,12 @@ func (s *Server) handleLeaveHousehold(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	// The leaver and the members left behind each carried the others'
+	// allergens in Penny's cached context.
+	if err := clearHouseholdContextCache(tx, session.UserID); err != nil {
+		dbError(w, err, "Failed to leave household")
+		return
+	}
 	if _, err := tx.Exec("DELETE FROM household_members WHERE user_id = ?", session.UserID); err != nil {
 		dbError(w, err, "Failed to leave household")
 		return
@@ -326,6 +332,12 @@ func (s *Server) handleJoin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Penny's cached context carries household allergens: clear the joiner's
+	// and the old household's now, and the new household's after the move.
+	if err := clearHouseholdContextCache(tx, session.UserID); err != nil {
+		dbError(w, err, "We couldn't join you to this household. Please try again.")
+		return
+	}
 	_, err = tx.Exec("UPDATE users SET household_id = ? WHERE id = ?", householdID, session.UserID)
 	if err != nil {
 		dbError(w, err, "We couldn't join you to this household. Please try again.")
@@ -340,6 +352,10 @@ func (s *Server) handleJoin(w http.ResponseWriter, r *http.Request) {
 		householdID, session.UserID, createdBy,
 	)
 	if err != nil {
+		dbError(w, err, "We couldn't join you to this household. Please try again.")
+		return
+	}
+	if err := clearHouseholdContextCache(tx, session.UserID); err != nil {
 		dbError(w, err, "We couldn't join you to this household. Please try again.")
 		return
 	}

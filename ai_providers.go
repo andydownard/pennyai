@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -51,6 +52,190 @@ var openaiModels = map[Complexity]string{
 // aiHTTPClient is shared across all AI provider calls.
 // 90s stays under Cloudflare's 100s proxy limit in front of the app.
 var aiHTTPClient = &http.Client{Timeout: 90 * time.Second}
+
+// providerError is a failure reported by an AI provider: an HTTP status other
+// than 200, or a refusal to answer. Errors of any other type (transport
+// failures, undecodable bodies, empty answers) are not providerErrors.
+type providerError struct {
+	Status  int    // HTTP status, 0 when the provider answered 200
+	Refusal bool   // the model declined the request
+	Class   string // aiClassBilling, aiClassAuth, aiClassModel, or "" (see classify*Error)
+	Err     error
+}
+
+// Failure classes of the provider's account rather than the request (owner
+// decision 5, 2026-12-05). Each falls back to the next provider.
+const (
+	aiClassBilling = "billing" // out of credit, billing disabled or not active
+	aiClassAuth    = "auth"    // revoked, invalid or unpermitted key
+	aiClassModel   = "model"   // unknown or retired model
+)
+
+func (e *providerError) Error() string {
+	if e.Err != nil {
+		return e.Err.Error()
+	}
+	if e.Refusal {
+		return "provider declined the request"
+	}
+	return fmt.Sprintf("provider returned %d", e.Status)
+}
+
+func (e *providerError) Unwrap() error { return e.Err }
+
+// statusClass is the class a status implies when the body names none:
+// 401 and 403 are the key, 402 is billing, 404 is the model.
+func statusClass(status int) string {
+	switch status {
+	case http.StatusUnauthorized, http.StatusForbidden:
+		return aiClassAuth
+	case http.StatusPaymentRequired:
+		return aiClassBilling
+	case http.StatusNotFound:
+		return aiClassModel
+	}
+	return ""
+}
+
+// classifyAnthropicError reads the error type field of an Anthropic error
+// body. Anthropic sends a too-low credit balance as a 400 invalid_request_error,
+// the one billing failure without a type of its own, so only that case reads
+// the message, and only its fixed opening words.
+func classifyAnthropicError(status int, body []byte) string {
+	var e struct {
+		Error struct {
+			Type    string `json:"type"`
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	if json.Unmarshal(body, &e) == nil {
+		switch e.Error.Type {
+		case "billing_error":
+			return aiClassBilling
+		case "authentication_error", "permission_error":
+			return aiClassAuth
+		case "not_found_error":
+			return aiClassModel
+		case "invalid_request_error":
+			if status == http.StatusBadRequest && strings.HasPrefix(e.Error.Message, "Your credit balance is too low") {
+				return aiClassBilling
+			}
+		}
+	}
+	return statusClass(status)
+}
+
+// classifyGeminiError reads a Google API error's ErrorInfo reason and status.
+func classifyGeminiError(status int, body []byte) string {
+	var e struct {
+		Error struct {
+			Status  string `json:"status"`
+			Details []struct {
+				Reason string `json:"reason"`
+			} `json:"details"`
+		} `json:"error"`
+	}
+	if json.Unmarshal(body, &e) == nil {
+		for _, d := range e.Error.Details {
+			switch d.Reason {
+			case "API_KEY_INVALID", "API_KEY_EXPIRED", "API_KEY_SERVICE_BLOCKED":
+				return aiClassAuth
+			case "BILLING_DISABLED":
+				return aiClassBilling
+			}
+		}
+		switch e.Error.Status {
+		case "UNAUTHENTICATED", "PERMISSION_DENIED":
+			return aiClassAuth
+		case "NOT_FOUND":
+			return aiClassModel
+		}
+	}
+	return statusClass(status)
+}
+
+// classifyOpenAIError reads an OpenAI error's code and type.
+func classifyOpenAIError(status int, body []byte) string {
+	var e struct {
+		Error struct {
+			Type string `json:"type"`
+			Code string `json:"code"`
+		} `json:"error"`
+	}
+	if json.Unmarshal(body, &e) == nil {
+		switch e.Error.Code {
+		case "invalid_api_key", "invalid_organization":
+			return aiClassAuth
+		case "insufficient_quota", "billing_not_active", "billing_hard_limit_reached":
+			return aiClassBilling
+		case "model_not_found":
+			return aiClassModel
+		}
+		if e.Error.Type == "insufficient_quota" {
+			return aiClassBilling
+		}
+	}
+	return statusClass(status)
+}
+
+// newStatusError builds the providerError for a non-200 answer. A classified
+// failure keeps only provider, model, status and class: key errors can echo
+// the key back in the body, and that text must not reach a log.
+func newStatusError(provider, model string, status int, body []byte, class string) *providerError {
+	if class != "" {
+		return &providerError{Status: status, Class: class, Err: fmt.Errorf("%s %s returned %d (class=%s)", provider, model, status, class)}
+	}
+	return &providerError{Status: status, Err: fmt.Errorf("%s %s returned %d: %s", provider, model, status, string(body))}
+}
+
+// aiFailureClass names err's class for a log line: a provider class, or
+// "refusal", "transient" or "request".
+func aiFailureClass(err error) string {
+	var pe *providerError
+	switch {
+	case err == nil:
+		return ""
+	case !errors.As(err, &pe):
+		return "transient"
+	case pe.Refusal:
+		return "refusal"
+	case pe.Class != "":
+		return pe.Class
+	case retryable(err):
+		return "transient"
+	}
+	return "request"
+}
+
+// retryable reports whether another provider may be tried after err. A
+// failure of the provider itself qualifies: a transport error, or status 408,
+// 429, 5xx or 529. So does a failure of the account (owner decision 5): a
+// billing, key or model class, or a bare 401, 402, 403 or 404. A refusal, or
+// a 4xx caused by the request (400, 413, 422), is not: another model would
+// only be asked the same thing, and a user must not be able to push a request
+// onto a weaker model by writing content the first one rejects.
+func retryable(err error) bool {
+	if err == nil {
+		return false
+	}
+	var pe *providerError
+	if !errors.As(err, &pe) {
+		return true
+	}
+	if pe.Refusal {
+		return false
+	}
+	if pe.Class != "" || statusClass(pe.Status) != "" {
+		return true
+	}
+	switch {
+	case pe.Status == http.StatusRequestTimeout, pe.Status == http.StatusTooManyRequests:
+		return true
+	case pe.Status >= 500 && pe.Status <= 599:
+		return true
+	}
+	return false
+}
 
 // =============================================================================
 // ANTHROPIC (Claude)
@@ -106,7 +291,7 @@ type anthropicResponse struct {
 // first on current models, so the first block is not the answer.
 func anthropicText(model string, r anthropicResponse) (string, error) {
 	if r.StopReason == "refusal" {
-		return "", fmt.Errorf("claude %s declined the request", model)
+		return "", &providerError{Refusal: true, Err: fmt.Errorf("claude %s declined the request", model)}
 	}
 	var texts []string
 	for _, block := range r.Content {
@@ -146,7 +331,7 @@ func postAnthropic(apiKey, model string, body map[string]interface{}) (string, e
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		b, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		return "", fmt.Errorf("anthropic %s returned %d: %s", model, resp.StatusCode, string(b))
+		return "", newStatusError("anthropic", model, resp.StatusCode, b, classifyAnthropicError(resp.StatusCode, b))
 	}
 	var apiResp anthropicResponse
 	if err := json.NewDecoder(resp.Body).Decode(&apiResp); err != nil {
@@ -176,6 +361,9 @@ var geminiBaseURL = "https://generativelanguage.googleapis.com"
 func callGemini(apiKey, model, system string, content interface{}, maxTokens int) (string, error) {
 	// Convert content to Gemini format
 	parts := convertToGeminiParts(content)
+	if len(parts) == 0 {
+		return "", fmt.Errorf("gemini %s: no supported content blocks", model)
+	}
 
 	reqBody := map[string]interface{}{
 		"contents": []map[string]interface{}{
@@ -213,13 +401,17 @@ func callGemini(apiKey, model, system string, content interface{}, maxTokens int
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(resp.Body)
-		return "", fmt.Errorf("gemini %s returned %d: %s", model, resp.StatusCode, string(body))
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		return "", newStatusError("gemini", model, resp.StatusCode, body, classifyGeminiError(resp.StatusCode, body))
 	}
 
 	var apiResp struct {
+		PromptFeedback struct {
+			BlockReason string `json:"blockReason"`
+		} `json:"promptFeedback"`
 		Candidates []struct {
-			Content struct {
+			FinishReason string `json:"finishReason"`
+			Content      struct {
 				Parts []struct {
 					Text string `json:"text"`
 				} `json:"parts"`
@@ -229,48 +421,102 @@ func callGemini(apiKey, model, system string, content interface{}, maxTokens int
 	if err := json.NewDecoder(resp.Body).Decode(&apiResp); err != nil {
 		return "", fmt.Errorf("decoding Gemini response: %w", err)
 	}
+	if apiResp.PromptFeedback.BlockReason != "" {
+		return "", &providerError{Refusal: true, Err: fmt.Errorf("gemini %s blocked the request (%s)", model, apiResp.PromptFeedback.BlockReason)}
+	}
+	if len(apiResp.Candidates) > 0 && geminiRefusalReasons[apiResp.Candidates[0].FinishReason] {
+		return "", &providerError{Refusal: true, Err: fmt.Errorf("gemini %s declined the request (%s)", model, apiResp.Candidates[0].FinishReason)}
+	}
 	if len(apiResp.Candidates) == 0 || len(apiResp.Candidates[0].Content.Parts) == 0 {
 		return "", fmt.Errorf("empty response from Gemini %s", model)
 	}
 	return strings.TrimSpace(apiResp.Candidates[0].Content.Parts[0].Text), nil
 }
 
-// convertToGeminiParts converts Anthropic-style content to Gemini parts format.
+// geminiRefusalReasons are finish reasons that mean the model declined.
+var geminiRefusalReasons = map[string]bool{
+	"SAFETY": true, "RECITATION": true, "BLOCKLIST": true,
+	"PROHIBITED_CONTENT": true, "SPII": true, "IMAGE_SAFETY": true,
+}
+
+// normalizeContentBlocks turns Anthropic-style content into the generic shape
+// the converters read: a string stays a string; anything else is JSON
+// round-tripped, so []map[string]interface{} with a map[string]string source
+// (how penny.go builds image content) becomes []interface{} of
+// map[string]interface{}. Content that does not survive the round trip is nil.
+func normalizeContentBlocks(content interface{}) interface{} {
+	if s, ok := content.(string); ok {
+		return s
+	}
+	b, err := json.Marshal(content)
+	if err != nil {
+		return nil
+	}
+	var out interface{}
+	if err := json.Unmarshal(b, &out); err != nil {
+		return nil
+	}
+	return out
+}
+
+// imageSource returns the media type and base64 data of an image block, or
+// ok false when the block has no usable source.
+func imageSource(block map[string]interface{}) (mediaType, data string, ok bool) {
+	src, isMap := block["source"].(map[string]interface{})
+	if !isMap {
+		return "", "", false
+	}
+	mediaType, _ = src["media_type"].(string)
+	data, _ = src["data"].(string)
+	if mediaType == "" || data == "" {
+		return "", "", false
+	}
+	return mediaType, data, true
+}
+
+// convertToGeminiParts converts Anthropic-style content to Gemini parts.
+// Text and image blocks are kept; an image without a usable source and any
+// other block are dropped. Content is never sent as a text dump: if nothing
+// is usable the result is empty and callGemini returns an error.
 func convertToGeminiParts(content interface{}) []map[string]interface{} {
-	switch c := content.(type) {
+	switch c := normalizeContentBlocks(content).(type) {
 	case string:
 		return []map[string]interface{}{{"text": c}}
 	case []interface{}:
 		var parts []map[string]interface{}
 		for _, block := range c {
-			if m, ok := block.(map[string]interface{}); ok {
-				switch m["type"] {
-				case "text":
-					parts = append(parts, map[string]interface{}{"text": m["text"]})
-				case "image":
-					if src, ok := m["source"].(map[string]interface{}); ok {
-						parts = append(parts, map[string]interface{}{
-							"inline_data": map[string]interface{}{
-								"mime_type": src["media_type"],
-								"data":      src["data"],
-							},
-						})
-					}
+			m, ok := block.(map[string]interface{})
+			if !ok {
+				continue
+			}
+			switch m["type"] {
+			case "text":
+				if text, ok := m["text"].(string); ok {
+					parts = append(parts, map[string]interface{}{"text": text})
+				}
+			case "image":
+				if mediaType, data, ok := imageSource(m); ok {
+					parts = append(parts, map[string]interface{}{
+						"inline_data": map[string]interface{}{
+							"mime_type": mediaType,
+							"data":      data,
+						},
+					})
 				}
 			}
 		}
-		if len(parts) == 0 {
-			return []map[string]interface{}{{"text": fmt.Sprintf("%v", content)}}
-		}
 		return parts
 	default:
-		return []map[string]interface{}{{"text": fmt.Sprintf("%v", content)}}
+		return nil
 	}
 }
 
 // =============================================================================
 // OPENAI (GPT)
 // =============================================================================
+
+// openaiBaseURL is a variable so tests can point it at a local server.
+var openaiBaseURL = "https://api.openai.com"
 
 func callOpenAI(apiKey, model, system string, content interface{}, maxTokens int) (string, error) {
 	messages := []map[string]interface{}{}
@@ -280,6 +526,9 @@ func callOpenAI(apiKey, model, system string, content interface{}, maxTokens int
 
 	// Convert content to OpenAI format
 	openaiContent := convertToOpenAIContent(content)
+	if openaiContent == nil {
+		return "", fmt.Errorf("openai %s: no supported content blocks", model)
+	}
 	messages = append(messages, map[string]interface{}{"role": "user", "content": openaiContent})
 
 	reqBody := map[string]interface{}{
@@ -294,7 +543,7 @@ func callOpenAI(apiKey, model, system string, content interface{}, maxTokens int
 		return "", fmt.Errorf("marshaling OpenAI request: %w", err)
 	}
 
-	req, err := http.NewRequest("POST", "https://api.openai.com/v1/chat/completions", strings.NewReader(string(bodyBytes)))
+	req, err := http.NewRequest("POST", openaiBaseURL+"/v1/chat/completions", strings.NewReader(string(bodyBytes)))
 	if err != nil {
 		return "", fmt.Errorf("creating OpenAI request: %w", err)
 	}
@@ -308,19 +557,24 @@ func callOpenAI(apiKey, model, system string, content interface{}, maxTokens int
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		body, _ := io.ReadAll(resp.Body)
-		return "", fmt.Errorf("openai %s returned %d: %s", model, resp.StatusCode, string(body))
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		return "", newStatusError("openai", model, resp.StatusCode, body, classifyOpenAIError(resp.StatusCode, body))
 	}
 
 	var apiResp struct {
 		Choices []struct {
-			Message struct {
+			FinishReason string `json:"finish_reason"`
+			Message      struct {
 				Content string `json:"content"`
+				Refusal string `json:"refusal"`
 			} `json:"message"`
 		} `json:"choices"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&apiResp); err != nil {
 		return "", fmt.Errorf("decoding OpenAI response: %w", err)
+	}
+	if len(apiResp.Choices) > 0 && (apiResp.Choices[0].Message.Refusal != "" || apiResp.Choices[0].FinishReason == "content_filter") {
+		return "", &providerError{Refusal: true, Err: fmt.Errorf("openai %s declined the request", model)}
 	}
 	if len(apiResp.Choices) == 0 {
 		return "", fmt.Errorf("empty response from OpenAI %s", model)
@@ -328,40 +582,46 @@ func callOpenAI(apiKey, model, system string, content interface{}, maxTokens int
 	return strings.TrimSpace(apiResp.Choices[0].Message.Content), nil
 }
 
-// convertToOpenAIContent converts Anthropic-style content to OpenAI format.
+// convertToOpenAIContent converts Anthropic-style content to OpenAI format: a
+// string stays a string, blocks become a part list. Text and image blocks are
+// kept; an image without a usable source and any other block are dropped.
+// Content is never sent as a text dump: if nothing is usable the result is nil
+// and callOpenAI returns an error.
 func convertToOpenAIContent(content interface{}) interface{} {
-	switch c := content.(type) {
+	switch c := normalizeContentBlocks(content).(type) {
 	case string:
 		return c
 	case []interface{}:
 		var parts []map[string]interface{}
 		for _, block := range c {
-			if m, ok := block.(map[string]interface{}); ok {
-				switch m["type"] {
-				case "text":
+			m, ok := block.(map[string]interface{})
+			if !ok {
+				continue
+			}
+			switch m["type"] {
+			case "text":
+				if text, ok := m["text"].(string); ok {
 					parts = append(parts, map[string]interface{}{
 						"type": "text",
-						"text": m["text"],
+						"text": text,
 					})
-				case "image":
-					if src, ok := m["source"].(map[string]interface{}); ok {
-						mediaType, _ := src["media_type"].(string)
-						data, _ := src["data"].(string)
-						parts = append(parts, map[string]interface{}{
-							"type": "image_url",
-							"image_url": map[string]string{
-								"url": fmt.Sprintf("data:%s;base64,%s", mediaType, data),
-							},
-						})
-					}
+				}
+			case "image":
+				if mediaType, data, ok := imageSource(m); ok {
+					parts = append(parts, map[string]interface{}{
+						"type": "image_url",
+						"image_url": map[string]string{
+							"url": fmt.Sprintf("data:%s;base64,%s", mediaType, data),
+						},
+					})
 				}
 			}
 		}
 		if len(parts) == 0 {
-			return fmt.Sprintf("%v", content)
+			return nil
 		}
 		return parts
 	default:
-		return fmt.Sprintf("%v", content)
+		return nil
 	}
 }

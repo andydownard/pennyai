@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -1090,16 +1091,21 @@ func TestBrandDigest_NoPendingDigests(t *testing.T) {
 func TestBrandDigest_OptedOut(t *testing.T) {
 	server := newTestServer(t)
 	server.config.SendGridAPIKey = "test-key"
+	sent := countSendGrid(t) // B-R4: never reach the real SendGrid
 
-	// Create a brand user who opted out
-	server.db.Exec(`INSERT INTO brand_users (id, email, password_hash, company_name, digest_opt_out)
-		VALUES (1, 'brand@test.com', '$2a$10$test', 'Test Brand', 1)`)
+	// A brand that would be due (approved deal, never mailed) but opted out.
+	cookie, id := brandRegister(t, server, "brand@test.com", "password1234", "Test Brand")
+	createTestDeal(t, server, cookie)
+	server.db.Exec("UPDATE brand_users SET digest_opt_out = 1, last_digest_at = NULL WHERE id = ?", id)
 
 	server.sendPendingBrandDigests()
 
-	// Verify no digest was sent (last_digest_at should still be null)
+	if got := atomic.LoadInt32(sent); got != 0 {
+		t.Errorf("opted-out brand: %d SendGrid requests, want 0", got)
+	}
+	// Verify no digest was claimed (last_digest_at should still be null)
 	var lastDigest *string
-	server.db.QueryRow("SELECT last_digest_at FROM brand_users WHERE id = 1").Scan(&lastDigest)
+	server.db.QueryRow("SELECT last_digest_at FROM brand_users WHERE id = ?", id).Scan(&lastDigest)
 	if lastDigest != nil {
 		t.Errorf("Expected nil last_digest_at for opted-out user, got %v", *lastDigest)
 	}
@@ -1165,18 +1171,30 @@ func TestBrandDigest_HTMLGeneration(t *testing.T) {
 func TestBrandDigest_RecentDigestSkipped(t *testing.T) {
 	server := newTestServer(t)
 	server.config.SendGridAPIKey = "test-key"
+	sent := countSendGrid(t) // B-R4: never reach the real SendGrid
 
-	// Create a brand user with recent digest (2 days ago)
-	server.db.Exec(`INSERT INTO brand_users (id, email, password_hash, company_name, last_digest_at)
-		VALUES (1, 'brand@test.com', '$2a$10$test', 'Test Brand', datetime('now', '-2 days'))`)
+	// An approved brand whose last digest went out 2 days ago.
+	cookie, id := brandRegister(t, server, "brand@test.com", "password1234", "Test Brand")
+	createTestDeal(t, server, cookie)
+	server.db.Exec("UPDATE brand_users SET last_digest_at = datetime('now', '-2 days') WHERE id = ?", id)
 
 	server.sendPendingBrandDigests()
+	if err := server.sendBrandDigest(fmt.Sprint(id), "brand@test.com", "Test Brand"); err != nil {
+		t.Fatalf("sendBrandDigest: %v", err)
+	}
 
+	if got := atomic.LoadInt32(sent); got != 0 {
+		t.Errorf("brand mailed 2 days ago: %d SendGrid requests, want 0", got)
+	}
 	// The last_digest_at should NOT have been updated (still ~2 days ago, not now)
 	var lastDigest string
-	server.db.QueryRow("SELECT last_digest_at FROM brand_users WHERE id = 1").Scan(&lastDigest)
-	// Parse and check — it should be more than 1 day old
-	parsed, _ := time.Parse("2006-01-02 15:04:05", lastDigest)
+	if err := server.db.QueryRow("SELECT last_digest_at FROM brand_users WHERE id = ?", id).Scan(&lastDigest); err != nil {
+		t.Fatalf("read last_digest_at: %v", err)
+	}
+	parsed, err := parseDBTime(lastDigest)
+	if err != nil {
+		t.Fatalf("parse last_digest_at %q: %v", lastDigest, err)
+	}
 	if time.Since(parsed) < 1*24*time.Hour {
 		t.Errorf("Expected old last_digest_at (recent digest should be skipped), got %s", lastDigest)
 	}

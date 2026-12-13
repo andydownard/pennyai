@@ -14,7 +14,7 @@ describe('PageIcon', () => {
   it('nav Settings uses the same icon as the page title', () => {
     const title = render(<PageIcon name="settings" size={20} />).container.innerHTML
     const nav = render(
-      <NavMenu open active="home" isAdmin={false} userId={1} initials="AD" displayName="A D" onNavigate={() => {}} onLogout={() => {}} onClose={() => {}} />,
+      <NavMenu open active="home" isAdmin={false} userId="u1" initials="AD" displayName="A D" onNavigate={() => {}} onLogout={() => {}} onClose={() => {}} />,
     ).container
     const btn = Array.from(nav.querySelectorAll('button')).find(b => b.textContent === 'Settings')!
     expect(btn.querySelector('svg')!.outerHTML.replace(/ stroke="[^"]*"/, '')).toBe(title.replace(/ stroke="[^"]*"/, ''))

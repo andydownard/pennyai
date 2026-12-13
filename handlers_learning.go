@@ -154,13 +154,11 @@ func (s *Server) handlePennyInsights(w http.ResponseWriter, r *http.Request) {
 func (s *Server) runLearningLoop() {
 	// Initial run after 5 minutes (let server warm up)
 	time.Sleep(5 * time.Minute)
-	s.processLearnings()
+	safely("processLearnings", s.processLearnings)
 
 	ticker := time.NewTicker(6 * time.Hour)
 	defer ticker.Stop()
-	for range ticker.C {
-		s.processLearnings()
-	}
+	tickLoop("processLearnings", ticker.C, s.processLearnings)
 }
 
 // processLearnings derives insights from raw data and updates penny_learnings.

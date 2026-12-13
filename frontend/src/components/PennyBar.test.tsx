@@ -31,3 +31,24 @@ describe('PennyBar face', () => {
     expect(screen.getAllByText('What can I add?').length).toBeGreaterThan(0)
   })
 })
+
+describe('PennyBar action buttons (G28)', () => {
+  it('each button is a native, focusable button with a hit area of at least 44 x 44 px', () => {
+    const onClick = vi.fn()
+    renderBar({ pennyText: 'Removed Milk.', buttons: [{ label: 'Undo', onClick }] })
+    const btn = screen.getByRole('button', { name: 'Undo' })
+    expect(btn.tagName).toBe('BUTTON')
+    expect(btn.style.minHeight).toBe('44px')
+    expect(btn.style.minWidth).toBe('44px')
+    btn.focus()
+    expect(document.activeElement).toBe(btn)
+    btn.click()
+    expect(onClick).toHaveBeenCalledTimes(1)
+  })
+
+  it('announces the message through the existing polite live region', () => {
+    renderBar({ pennyText: 'Removed Milk.', buttons: [{ label: 'Undo', onClick: vi.fn() }] })
+    const live = document.querySelector('[aria-live="polite"]')
+    expect(live?.textContent).toBe('Removed Milk.')
+  })
+})

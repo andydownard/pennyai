@@ -18,7 +18,7 @@ function renderSheet(overrides: Partial<ListItem> = {}, handlers: Record<string,
   const props = {
     item: { ...item, ...overrides }, editForm: form, setEditForm: vi.fn(),
     displayBrand: 'Horizon', setDisplayBrand: vi.fn(), editLoading: false,
-    currentUserId: 1, itemHistory: [], onSave: vi.fn(), onDelete: vi.fn(), onClose: vi.fn(),
+    currentUserId: 'u1', itemHistory: [], onSave: vi.fn(), onDelete: vi.fn(), onClose: vi.fn(),
     onUrgentToggle: vi.fn(), onClaim: vi.fn(), setSelectedItem: vi.fn(), openConfirmModal: vi.fn(),
     listStyles: { overlay: {}, floatingInput: {}, floatingSelect: {}, sheetRow: {}, sheetButton: {}, sheetDeleteBtn: {} },
     ToggleSwitch: () => <button role="switch" aria-label="Claim this item" />,

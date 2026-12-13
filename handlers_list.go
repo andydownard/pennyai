@@ -233,7 +233,7 @@ func (s *Server) handleListSwaps(w http.ResponseWriter, r *http.Request) {
 		  AND bd.status = 'active'
 		  AND (bd.starts_at <= datetime('now') OR bd.starts_at IS NULL)
 		  AND (bd.ends_at IS NULL OR bd.ends_at >= datetime('now'))
-		  AND (bd.total_budget_cents = 0 OR bd.budget_spent_cents < bd.total_budget_cents)
+		  AND (bd.total_budget_cents = 0 OR bd.budget_spent_cents + bd.budget_reserved_cents < bd.total_budget_cents)
 		  AND NOT EXISTS (
 		    SELECT 1 FROM swap_events se2
 		    WHERE se2.user_id = se.user_id AND se2.deal_id = se.deal_id AND se2.item_id = se.item_id
@@ -321,7 +321,7 @@ func (s *Server) handleListAdd(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, http.StatusCreated, item)
-	go s.broadcastListUpdate(getUserHouseholdID(s.db, session.UserID), session.UserID)
+	s.goBroadcastListUpdate(getUserHouseholdID(s.db, session.UserID), session.UserID)
 }
 
 // listStateRequest is the optional body of PATCH /api/list/{id}/toggle,
@@ -373,6 +373,31 @@ func (s *Server) setListItemFlag(column string, target bool, id int, whereClause
 	return n > 0, nil
 }
 
+// setListItemChecked atomically sets checked on a household item and records
+// who checked it. A check sets checked_by to actorID; an uncheck clears it.
+// The UPDATE fires only when the state changes, so a repeat check keeps the
+// first checker (and checked_at) and returns changed=false.
+func (s *Server) setListItemChecked(target bool, actorID string, id int, whereClause string, whereArgs []interface{}) (bool, error) {
+	var query string
+	var args []interface{}
+	if target {
+		query = "UPDATE list_items SET checked = 1, checked_by = ?, checked_at = CURRENT_TIMESTAMP WHERE id = ? AND checked <> 1 AND " + whereClause
+		args = append([]interface{}{actorID, id}, whereArgs...)
+	} else {
+		query = "UPDATE list_items SET checked = 0, checked_by = NULL, checked_at = NULL WHERE id = ? AND checked <> 0 AND " + whereClause
+		args = append([]interface{}{id}, whereArgs...)
+	}
+	res, err := s.db.Exec(query, args...)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	return n > 0, nil
+}
+
 // handleListToggle handles PATCH /api/list/{id}/toggle
 // Optional body {"checked": true|false} sets the state; no body flips it.
 func (s *Server) handleListToggle(w http.ResponseWriter, r *http.Request, id int) {
@@ -388,11 +413,14 @@ func (s *Server) handleListToggle(w http.ResponseWriter, r *http.Request, id int
 	if req.Checked == nil {
 		toggleArgs := append([]interface{}{id}, whereArgs...)
 		_, err = s.db.Exec(
-			"UPDATE list_items SET checked = 1 - checked WHERE id = ? AND "+whereClause,
-			toggleArgs...,
+			"UPDATE list_items SET checked = 1 - checked, "+
+				"checked_by = CASE WHEN checked = 0 THEN ? ELSE NULL END, "+
+				"checked_at = CASE WHEN checked = 0 THEN CURRENT_TIMESTAMP ELSE NULL END "+
+				"WHERE id = ? AND "+whereClause,
+			append([]interface{}{session.UserID}, toggleArgs...)...,
 		)
 	} else {
-		changed, err = s.setListItemFlag("checked", *req.Checked, id, whereClause, whereArgs)
+		changed, err = s.setListItemChecked(*req.Checked, session.UserID, id, whereClause, whereArgs)
 	}
 	if err != nil {
 		dbError(w, err, "We couldn't save your item right now. Please try again.")
@@ -416,6 +444,7 @@ func (s *Server) handleListToggle(w http.ResponseWriter, r *http.Request, id int
 	// F3: Record department order event when item is checked (fire-and-forget)
 	if changed && item.Checked && item.Department != "" {
 		go func(db dbExecer, userID string, department string) {
+			defer recoverBackground("departmentOrderEvent")
 			// Determine store from active shopping trip (if any)
 			var storeName string
 			var storeID sql.NullInt64
@@ -439,7 +468,7 @@ func (s *Server) handleListToggle(w http.ResponseWriter, r *http.Request, id int
 	}
 
 	writeJSON(w, http.StatusOK, item)
-	go s.broadcastListUpdate(getUserHouseholdID(s.db, session.UserID), session.UserID)
+	s.goBroadcastListUpdate(getUserHouseholdID(s.db, session.UserID), session.UserID)
 }
 
 // handleListUrgent handles PATCH /api/list/{id}/urgent
@@ -483,7 +512,7 @@ func (s *Server) handleListUrgent(w http.ResponseWriter, r *http.Request, id int
 	}
 
 	writeJSON(w, http.StatusOK, item)
-	go s.broadcastListUpdate(getUserHouseholdID(s.db, session.UserID), session.UserID)
+	s.goBroadcastListUpdate(getUserHouseholdID(s.db, session.UserID), session.UserID)
 }
 
 // handleListClaim handles PATCH /api/list/{id}/claim
@@ -549,7 +578,7 @@ func (s *Server) handleListClaim(w http.ResponseWriter, r *http.Request, id int)
 		return
 	}
 	writeJSON(w, http.StatusOK, updated)
-	go s.broadcastListUpdate(getUserHouseholdID(s.db, session.UserID), session.UserID)
+	s.goBroadcastListUpdate(getUserHouseholdID(s.db, session.UserID), session.UserID)
 }
 
 // handleItemHistory handles GET /api/list/{id}/history
@@ -695,7 +724,7 @@ func (s *Server) handleListEdit(w http.ResponseWriter, r *http.Request, id int) 
 	}
 
 	writeJSON(w, http.StatusOK, item)
-	go s.broadcastListUpdate(getUserHouseholdID(s.db, session.UserID), session.UserID)
+	s.goBroadcastListUpdate(getUserHouseholdID(s.db, session.UserID), session.UserID)
 }
 
 // handleListDelete handles DELETE /api/list/{id}
@@ -708,20 +737,29 @@ func (s *Server) handleListDelete(w http.ResponseWriter, r *http.Request, id int
 	whereClause, whereArgs := householdItemsWhereClause(s.db, session.UserID)
 	// ON DELETE CASCADE handles item_modifications cleanup
 	args := append([]interface{}{id}, whereArgs...)
-	result, err := s.db.Exec(
-		"DELETE FROM list_items WHERE id = ? AND "+whereClause,
-		args...,
-	)
+	query := "DELETE FROM list_items WHERE id = ? AND " + whereClause
+	// A swipe delete is sent after the Undo window and carries the version the
+	// user saw. If a housemate changed the item meanwhile, it stays (409).
+	version := r.URL.Query().Get("version")
+	if version != "" {
+		query += " AND xmin::text = ?"
+		args = append(args, version)
+	}
+	result, err := s.db.Exec(query, args...)
 	if err != nil {
 		dbError(w, err, "We couldn't remove that item. Please try again.")
 		return
 	}
 	if rows, _ := result.RowsAffected(); rows == 0 {
+		if _, err := getItemByID(s.db, id, session.UserID); version != "" && err == nil {
+			writeJSON(w, http.StatusConflict, map[string]string{"error": "This item changed. Reload and try again."})
+			return
+		}
 		writeNotFound(w, "Item not found")
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]bool{"success": true})
-	go s.broadcastListUpdate(getUserHouseholdID(s.db, session.UserID), session.UserID)
+	s.goBroadcastListUpdate(getUserHouseholdID(s.db, session.UserID), session.UserID)
 }
 
 // =============================================================================
@@ -882,46 +920,196 @@ func (s *Server) handleListClear(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	whereClause, whereArgs := householdItemsWhereClause(s.db, session.UserID)
-
-	// Stash checked items before deleting so Penny can restore them
-	rows, err := s.db.Query("SELECT name, brand, department, quantity, size, notes FROM list_items WHERE checked = 1 AND "+whereClause, whereArgs...)
-	if err == nil {
-		type stashedItem struct {
-			Name       string `json:"name"`
-			Brand      string `json:"brand"`
-			Department string `json:"department"`
-			Quantity   int    `json:"quantity"`
-			Size       string `json:"size"`
-			Notes      string `json:"notes"`
-		}
-		var stashed []stashedItem
-		for rows.Next() {
-			var si stashedItem
-			if rows.Scan(&si.Name, &si.Brand, &si.Department, &si.Quantity, &si.Size, &si.Notes) == nil {
-				stashed = append(stashed, si)
-			}
-		}
-		rows.Close()
-		if stashJSON, e := json.Marshal(stashed); e == nil {
-			s.db.Exec("UPDATE users SET last_cleared_items = ? WHERE id = ?", string(stashJSON), session.UserID)
-		}
+	if checkRateLimitBucket(&s.parseLimiter, "list-clear:"+session.UserID, time.Hour, clearsPerHour) {
+		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "Too many requests — please wait a few minutes"})
+		return
 	}
 
 	// If ?all=true, clear entire list (used by Penny chat "clear list" command)
 	clearAll := r.URL.Query().Get("all") == "true"
-	if clearAll {
-		_, err = s.db.Exec("DELETE FROM list_items WHERE "+whereClause, whereArgs...)
-	} else {
-		_, err = s.db.Exec("DELETE FROM list_items WHERE checked = 1 AND "+whereClause, whereArgs...)
+
+	// An optional body {"ids": [...]} names the items the user saw when they
+	// chose to clear. Only those are deleted, so an item a housemate added (or
+	// unchecked) since then stays. No body, or no "ids", keeps the old
+	// behaviour of clearing everything that matches.
+	ids, hasIDs, ok := readClearIDs(w, r)
+	if !ok {
+		return
 	}
+
+	whereClause, whereArgs := householdItemsWhereClause(s.db, session.UserID)
+	query := "DELETE FROM list_items WHERE " + whereClause
+	args := append([]interface{}{}, whereArgs...)
+	if !clearAll {
+		query += " AND checked = 1"
+	}
+	if hasIDs {
+		if len(ids) == 0 {
+			writeJSON(w, http.StatusOK, map[string]bool{"success": true})
+			return
+		}
+		query += " AND id IN (" + strings.TrimSuffix(strings.Repeat("?,", len(ids)), ",") + ")"
+		for _, id := range ids {
+			args = append(args, id)
+		}
+	}
+	query += " RETURNING name, COALESCE(brand,''), COALESCE(department,''), COALESCE(quantity,1), COALESCE(size,''), COALESCE(notes,'')"
+
+	// Delete and stash in one transaction: the stash holds exactly the rows
+	// this request deleted. A concurrent clear by a housemate cannot delete
+	// the same row (the second DELETE skips rows the first removed), so no
+	// item lands in two stashes. A clear that deletes nothing leaves the
+	// previous stash in place, so a repeat clear cannot destroy Penny's undo.
+	tx, err := s.db.Begin()
 	if err != nil {
+		dbError(w, err, "We couldn't clear your list. Please try again.")
+		return
+	}
+	defer tx.Rollback()
+
+	rows, err := tx.Query(query, args...)
+	if err != nil {
+		dbError(w, err, "We couldn't clear your list. Please try again.")
+		return
+	}
+	var stashed []stashedItem
+	for rows.Next() {
+		var si stashedItem
+		if err := rows.Scan(&si.Name, &si.Brand, &si.Department, &si.Quantity, &si.Size, &si.Notes); err != nil {
+			rows.Close()
+			dbError(w, err, "We couldn't clear your list. Please try again.")
+			return
+		}
+		stashed = append(stashed, si)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		dbError(w, err, "We couldn't clear your list. Please try again.")
+		return
+	}
+
+	if len(stashed) > 0 {
+		stashJSON, err := json.Marshal(stashed)
+		if err == nil {
+			_, err = tx.Exec("UPDATE users SET last_cleared_items = ? WHERE id = ?", string(stashJSON), session.UserID)
+		}
+		if err != nil {
+			dbError(w, err, "We couldn't clear your list. Please try again.")
+			return
+		}
+	}
+	if err := tx.Commit(); err != nil {
 		dbError(w, err, "We couldn't clear your list. Please try again.")
 		return
 	}
 
 	writeJSON(w, http.StatusOK, map[string]bool{"success": true})
-	go s.broadcastListUpdate(getUserHouseholdID(s.db, session.UserID), session.UserID)
+	s.goBroadcastListUpdate(getUserHouseholdID(s.db, session.UserID), session.UserID)
+}
+
+// stashedItem is one entry of users.last_cleared_items: an item a clear
+// deleted, kept so Penny can restore it on "undo".
+type stashedItem struct {
+	Name       string `json:"name"`
+	Brand      string `json:"brand"`
+	Department string `json:"department"`
+	Quantity   int    `json:"quantity"`
+	Size       string `json:"size"`
+	Notes      string `json:"notes"`
+}
+
+// maxClearIDs caps the ids one clear request may name.
+const maxClearIDs = 2000
+
+// clearsPerHour is the per-user limit on POST /api/list/clear.
+const clearsPerHour = 60
+
+// readClearIDs reads the optional {"ids": [...]} body of POST /api/list/clear.
+// hasIDs is false when there is no body or the body has no "ids" key. On a
+// malformed body it writes 400 and returns ok=false.
+func readClearIDs(w http.ResponseWriter, r *http.Request) (ids []int64, hasIDs bool, ok bool) {
+	if r.Body == nil {
+		return nil, false, true
+	}
+	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 64*1024))
+	if err != nil {
+		writeBadRequest(w, "Request too large")
+		return nil, false, false
+	}
+	if len(bytes.TrimSpace(raw)) == 0 {
+		return nil, false, true
+	}
+	var body struct {
+		IDs *[]int64 `json:"ids"`
+	}
+	if err := json.Unmarshal(raw, &body); err != nil {
+		writeBadRequest(w, "Invalid request body")
+		return nil, false, false
+	}
+	if body.IDs == nil {
+		return nil, false, true
+	}
+	if len(*body.IDs) > maxClearIDs {
+		writeBadRequest(w, "Request too large")
+		return nil, false, false
+	}
+	return *body.IDs, true, true
+}
+
+// restoreClearedStash puts the user's undo stash back on the list and
+// empties the stash in one transaction, so the items and the stash land or
+// fail together: an undo that is interrupted or fails part way restores
+// nothing and keeps every item undoable. The row lock makes the take atomic:
+// of two undos at once, one gets the items and the other finds the stash
+// empty, so nothing is restored twice. A stash of '[]' or JSON null is
+// nothing to restore (found is false). It returns the items added; one
+// already on the list is merged and not counted.
+func restoreClearedStash(db *PGDB, userID string) (added []ListItem, found bool, err error) {
+	whereClause, whereArgs := householdItemsWhereClause(db, userID)
+	tx, err := db.Begin()
+	if err != nil {
+		return nil, false, err
+	}
+	defer tx.Rollback()
+	var raw string
+	if err := tx.QueryRow("SELECT COALESCE(last_cleared_items,'[]') FROM users WHERE id = ? FOR UPDATE", userID).Scan(&raw); err != nil {
+		return nil, false, err
+	}
+	var stashed []ParsedItem
+	if err := json.Unmarshal([]byte(raw), &stashed); err != nil || len(stashed) == 0 {
+		return nil, false, err
+	}
+	var addedIDs []int
+	for _, p := range stashed {
+		if strings.TrimSpace(p.Name) == "" {
+			continue
+		}
+		name := stripBrandFromName(p.Name, p.Brand)
+		emoji := p.Emoji
+		if emoji == "" {
+			emoji = inferItemEmoji(name, p.Department)
+		}
+		id, isNew, err := upsertListItemTx(tx, whereClause, whereArgs, userID, name, p.Brand, p.Department, p.Size, p.Quantity, "app", p.Notes, emoji, true)
+		if err != nil {
+			log.Printf("[restore] user %s item %q: %v", userID, p.Name, err)
+			return nil, true, err
+		}
+		if isNew {
+			addedIDs = append(addedIDs, id)
+		}
+	}
+	if _, err := tx.Exec("UPDATE users SET last_cleared_items = '[]' WHERE id = ?", userID); err != nil {
+		return nil, true, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, true, err
+	}
+	for _, id := range addedIDs {
+		if item, err := getItemByID(db, id, userID); err == nil {
+			added = append(added, item)
+		}
+	}
+	return added, true, nil
 }
 
 // handleListRestore handles POST /api/list/restore — bulk re-insert items (used by undo)
@@ -968,18 +1156,22 @@ func (s *Server) handleListRestore(w http.ResponseWriter, r *http.Request) {
 			dept = "Other"
 		}
 		checked := 0
+		// A restored checked item is credited to the user who restored it.
+		var checkedBy, checkedAt interface{}
 		if item.Checked {
 			checked = 1
+			checkedBy = session.UserID
+			checkedAt = time.Now().UTC()
 		}
 		urgent := 0
 		if item.Urgent {
 			urgent = 1
 		}
 		_, err := s.db.Exec(
-			`INSERT INTO list_items (user_id, name, brand, department, quantity, size, notes, checked, urgent, source)
-			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'app')`,
+			`INSERT INTO list_items (user_id, name, brand, department, quantity, size, notes, checked, urgent, source, checked_by, checked_at)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'app', ?, ?)`,
 			session.UserID, strings.TrimSpace(item.Name), strings.TrimSpace(item.Brand),
-			dept, qty, strings.TrimSpace(item.Size), strings.TrimSpace(item.Notes), checked, urgent,
+			dept, qty, strings.TrimSpace(item.Size), strings.TrimSpace(item.Notes), checked, urgent, checkedBy, checkedAt,
 		)
 		if err != nil {
 			dbError(w, err, "We couldn't restore your list. Please try again.")
@@ -988,7 +1180,7 @@ func (s *Server) handleListRestore(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, http.StatusOK, map[string]bool{"success": true})
-	go s.broadcastListUpdate(getUserHouseholdID(s.db, session.UserID), session.UserID)
+	s.goBroadcastListUpdate(getUserHouseholdID(s.db, session.UserID), session.UserID)
 }
 
 // =============================================================================

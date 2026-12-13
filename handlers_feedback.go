@@ -113,13 +113,17 @@ func (s *Server) handleFeedback(w http.ResponseWriter, r *http.Request) {
 	log.Printf("[feedback] user %s submitted %s (%s): %.60s...", session.UserID, req.Type, req.Urgency, req.Body)
 
 	// Create GitHub issue asynchronously
-	go s.createGitHubIssue(id, req.Type, req.Urgency, req.Body)
+	safeGo("createGitHubIssue", func() { s.createGitHubIssue(id, req.Type, req.Urgency, req.Body) })
 
 	// Write to repo markdown files so Claude Code sees it on next session
 	if req.Urgency == "critical" || req.Urgency == "high" {
-		go s.appendToRepoFile("MUST_HAVES.md", req.Body, req.Urgency, "Must-Have Requirements", ownerFeedbackRepoHeader)
+		safeGo("appendToRepoFile", func() {
+			s.appendToRepoFile("MUST_HAVES.md", req.Body, req.Urgency, "Must-Have Requirements", ownerFeedbackRepoHeader)
+		})
 	} else {
-		go s.appendToRepoFile("CONSIDER_FOR_ROADMAP.md", req.Body, req.Urgency, "Consider for Roadmap", ownerFeedbackRepoHeader)
+		safeGo("appendToRepoFile", func() {
+			s.appendToRepoFile("CONSIDER_FOR_ROADMAP.md", req.Body, req.Urgency, "Consider for Roadmap", ownerFeedbackRepoHeader)
+		})
 	}
 
 	writeJSON(w, http.StatusCreated, map[string]interface{}{

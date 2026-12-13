@@ -5,6 +5,13 @@ import { AdminData, AnalyticsData, Deal, Payout, EMPTY_FORM, metricCard, inputSt
 // GET /api/admin/payouts also returns the ids of the rebates behind each total.
 type PayoutRow = Payout & { rebate_ids?: number[] }
 
+// saveError is the server's own refusal text (for example the budget floor),
+// shown as given, or the generic line when the body carries none.
+async function saveError(res: Response): Promise<string> {
+  const body = await res.json().catch(() => null) as { error?: unknown } | null
+  return typeof body?.error === 'string' && body.error ? body.error : 'Failed to save deal'
+}
+
 interface OverviewTabProps {
   adminData: AdminData | null
   analyticsData: AnalyticsData | null
@@ -223,7 +230,7 @@ export function OverviewTab({
                   if (dealsRes.ok) onDealsChange(await dealsRes.json())
                   setShowDealForm(false)
                   showToast(editingDealId ? 'Deal updated' : 'Deal created')
-                } else { showToast('Failed to save deal', 'error') }
+                } else { showToast(await saveError(res), 'error') }
               }}
               style={{ flex: 1, backgroundColor: 'var(--brand)', color: '#fff', border: 'none', borderRadius: '8px', padding: '10px', fontFamily: FONT, fontSize: '15px', fontWeight: 600, cursor: 'pointer' }}
             >{editingDealId ? 'Update' : 'Create'}</button>
@@ -253,7 +260,8 @@ export function OverviewTab({
             <button
               onClick={async () => {
                 const newStatus = deal.status === 'active' ? 'paused' : 'active'
-                await fetch('/api/admin/deals', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...deal, status: newStatus }) })
+                const put = await fetch('/api/admin/deals', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...deal, status: newStatus }) })
+                if (!put.ok) { showToast(await saveError(put), 'error'); return }
                 const res = await fetch('/api/admin/deals')
                 if (res.ok) onDealsChange(await res.json())
               }}

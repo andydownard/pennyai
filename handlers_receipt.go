@@ -2,8 +2,10 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"strconv"
 	"strings"
@@ -11,10 +13,25 @@ import (
 	"time"
 )
 
-// Receipt rate limiters: 3/day and 10/week per user
+// Receipt rate limiters, per user. A slot is a scan that used the verdict:
+// receiptSlotsPerDay a day and receiptSlotsPerWeek a week. A scan whose
+// verdict failed on the provider's side (receipt_unverified) gives its slot
+// back, so the attempt limiters bound the AI calls themselves: at most
+// receiptAttemptsPerDay verdict calls a day and receiptAttemptsPerWeek a week,
+// whatever their outcome, so a burst of scans that each fail verification
+// still stops.
 var (
-	receiptDayLimiter  sync.Map
-	receiptWeekLimiter sync.Map
+	receiptDayLimiter         sync.Map
+	receiptWeekLimiter        sync.Map
+	receiptAttemptLimiter     sync.Map
+	receiptAttemptWeekLimiter sync.Map
+)
+
+const (
+	receiptSlotsPerDay     = 3
+	receiptSlotsPerWeek    = 10
+	receiptAttemptsPerDay  = 10
+	receiptAttemptsPerWeek = 20
 )
 
 // =============================================================================
@@ -263,6 +280,12 @@ func (s *Server) handleReceiptConfirm(w http.ResponseWriter, r *http.Request) {
 // SWAP PURCHASE VERIFICATION
 // =============================================================================
 
+// verifySwapPurchases writes a verified swap claim for each of userID's
+// accepted, unverified swaps that a confirmed line on userID's own receipt
+// names, and returns how many claims it wrote. Storage picks the winner (REB-6):
+// idx_swap_claims_one_verified allows one verified claim per swap event and
+// idx_swap_claims_one_per_line one per receipt line, so a replay, a second
+// receipt, or a concurrent auto-verify and confirm write nothing more.
 func (s *Server) verifySwapPurchases(userID string, receiptID int) int {
 	// Find accepted swaps for this user that haven't been verified yet
 	rows, err := s.db.Query(`
@@ -270,7 +293,8 @@ func (s *Server) verifySwapPurchases(userID string, receiptID int) int {
 		FROM swap_events se
 		JOIN brand_deals bd ON se.deal_id = bd.id
 		WHERE se.user_id = ? AND se.action = 'accepted'
-		AND NOT EXISTS (SELECT 1 FROM swap_claims sc WHERE sc.swap_event_id = se.id AND sc.status = 'verified')`,
+		AND NOT EXISTS (SELECT 1 FROM swap_claims sc WHERE sc.swap_event_id = se.id AND sc.status = 'verified')
+		ORDER BY se.id`,
 		userID)
 	if err != nil {
 		return 0
@@ -286,55 +310,129 @@ func (s *Server) verifySwapPurchases(userID string, receiptID int) int {
 	var pending []pendingSwap
 	for rows.Next() {
 		var ps pendingSwap
-		rows.Scan(&ps.eventID, &ps.dealID, &ps.offerBrand, &ps.offerProduct)
+		if err := rows.Scan(&ps.eventID, &ps.dealID, &ps.offerBrand, &ps.offerProduct); err != nil {
+			return 0
+		}
 		pending = append(pending, ps)
 	}
-
-	if len(pending) == 0 {
+	if rows.Err() != nil || len(pending) == 0 {
 		return 0
 	}
 
-	// Load receipt line items that were confirmed
+	// Confirmed lines on this user's own receipt that no verified claim has
+	// used yet.
 	lineRows, err := s.db.Query(`
-		SELECT matched_name FROM receipt_line_items
-		WHERE receipt_id = ? AND confidence IN ('high', 'medium') AND matched_name != ''`,
-		receiptID)
+		SELECT rli.id, rli.matched_name FROM receipt_line_items rli
+		JOIN receipts r ON r.id = rli.receipt_id AND r.user_id = ?
+		WHERE rli.receipt_id = ? AND rli.confidence IN ('high', 'medium') AND rli.matched_name != ''
+		  AND NOT EXISTS (SELECT 1 FROM swap_claims sc WHERE sc.line_item_id = rli.id AND sc.status = 'verified')
+		ORDER BY rli.id`,
+		userID, receiptID)
 	if err != nil {
 		return 0
 	}
 	defer lineRows.Close()
 
-	var matchedNames []string
+	type receiptLine struct {
+		id   int
+		name string
+	}
+	var lines []receiptLine
 	for lineRows.Next() {
-		var name string
-		lineRows.Scan(&name)
-		matchedNames = append(matchedNames, strings.ToLower(name))
+		var l receiptLine
+		if err := lineRows.Scan(&l.id, &l.name); err != nil {
+			return 0
+		}
+		l.name = strings.ToLower(l.name)
+		lines = append(lines, l)
+	}
+	if lineRows.Err() != nil {
+		return 0
 	}
 
+	used := map[int]bool{}
 	verified := 0
+	var claimedEvents []int
 	for _, ps := range pending {
-		// Check if the swapped product appears in the receipt
-		productLower := strings.ToLower(ps.offerProduct)
-		brandLower := strings.ToLower(ps.offerBrand)
-		for _, name := range matchedNames {
-			if strings.Contains(name, productLower) || strings.Contains(name, brandLower) {
-				// Create a swap claim with 30-day payout hold
-				payoutHeldUntil := time.Now().Add(30 * 24 * time.Hour).UTC().Format("2006-01-02 15:04:05")
-				s.db.Exec(`INSERT INTO swap_claims (receipt_id, swap_event_id, deal_id, user_id, status, verified_at, payout_held_until)
-					VALUES (?, ?, ?, ?, 'verified', CURRENT_TIMESTAMP, ?)`,
-					receiptID, ps.eventID, ps.dealID, userID, payoutHeldUntil)
-				verified++
+		// An empty brand or product matches nothing: strings.Contains(x, "")
+		// is true for every line.
+		productLower := strings.ToLower(strings.TrimSpace(ps.offerProduct))
+		brandLower := strings.ToLower(strings.TrimSpace(ps.offerBrand))
+		for _, line := range lines {
+			if used[line.id] {
+				continue
+			}
+			if !(productLower != "" && strings.Contains(line.name, productLower)) &&
+				!(brandLower != "" && strings.Contains(line.name, brandLower)) {
+				continue
+			}
+			// Create a swap claim with 30-day payout hold. A conflict means a
+			// concurrent verify already claimed this swap or this line.
+			payoutHeldUntil := time.Now().Add(30 * 24 * time.Hour).UTC().Format("2006-01-02 15:04:05")
+			res, err := s.db.Exec(`INSERT INTO swap_claims (receipt_id, swap_event_id, deal_id, user_id, status, verified_at, payout_held_until, line_item_id)
+				VALUES (?, ?, ?, ?, 'verified', CURRENT_TIMESTAMP, ?, ?) ON CONFLICT DO NOTHING`,
+				receiptID, ps.eventID, ps.dealID, userID, payoutHeldUntil, line.id)
+			if err != nil {
+				log.Printf("[receipt] swap claim insert failed for receipt %d: %v", receiptID, err)
 				break
 			}
+			if n, err := res.RowsAffected(); err != nil || n != 1 {
+				// Either this swap is now verified elsewhere (every further
+				// line conflicts too) or this line was taken: try the next.
+				continue
+			}
+			used[line.id] = true
+			verified++
+			claimedEvents = append(claimedEvents, ps.eventID)
+			break
 		}
 	}
 
 	if verified > 0 {
-		s.db.Exec("UPDATE receipts SET swaps_verified = ? WHERE id = ?", verified, receiptID)
+		// Count every verified claim on the receipt, not just this run's.
+		s.db.Exec(`UPDATE receipts SET swaps_verified = (SELECT COUNT(*) FROM swap_claims WHERE receipt_id = ? AND status = 'verified')
+			WHERE id = ?`, receiptID, receiptID)
 		log.Printf("[receipt] verified %d swap purchases for user %s via receipt %d", verified, userID, receiptID)
 	}
 
+	// PANEL-C A0: a claim just written for a fully_free swap verifies that
+	// swap's pending rebate here, in the same job; the client triggers
+	// nothing. Only userID's own rebate for the claimed event is touched.
+	for _, eventID := range claimedEvents {
+		s.verifyFullyFreeRebatesForEvent(userID, eventID)
+	}
+
 	return verified
+}
+
+// verifyFullyFreeRebatesForEvent runs the fully_free verification for userID's
+// pending_purchase rebate on swapEventID, if there is one. Verifying makes the
+// rebate payable only through the admin payout rules; it sends nothing.
+func (s *Server) verifyFullyFreeRebatesForEvent(userID string, swapEventID int) {
+	rows, err := s.db.Query(
+		`SELECT sr.id FROM swap_rebates sr JOIN brand_deals bd ON bd.id = sr.deal_id
+		 WHERE sr.swap_event_id = ? AND sr.user_id = ? AND sr.status = 'pending_purchase' AND bd.deal_type = 'fully_free'`,
+		swapEventID, userID)
+	if err != nil {
+		log.Printf("[receipt] fully_free rebate lookup for swap event %d failed: %v", swapEventID, err)
+		return
+	}
+	var ids []int
+	for rows.Next() {
+		var id int
+		if rows.Scan(&id) == nil {
+			ids = append(ids, id)
+		}
+	}
+	rows.Close()
+	for _, id := range ids {
+		res, err := s.verifyFullyFreeRebate(userID, id)
+		if err != nil {
+			log.Printf("[receipt] fully_free verification of rebate %d failed: %v", id, err)
+			continue
+		}
+		log.Printf("[receipt] fully_free rebate %d: outcome %d", id, res.outcome)
+	}
 }
 
 // =============================================================================
@@ -356,7 +454,7 @@ func (s *Server) handleSwapClaims(w http.ResponseWriter, r *http.Request) {
 			   bd.offer_brand, bd.offer_product, bd.discount_cents
 		FROM swap_claims sc
 		JOIN brand_deals bd ON sc.deal_id = bd.id
-		WHERE sc.user_id = ?
+		WHERE sc.user_id = ? AND sc.status <> 'duplicate'
 		ORDER BY sc.created_at DESC LIMIT 50`, session.UserID)
 	if err != nil {
 		dbError(w, err, "Failed to load claims")
@@ -506,9 +604,21 @@ Rules:
 		"text": "Extract all structured data from this receipt.",
 	})
 
-	text, err := callClaudeHard(s.config.AnthropicAPIKey, systemPrompt, contentBlocks, 4096)
+	// Anthropic only, like the verdict: these line items decide swap money,
+	// so no fallback provider reads the receipt. A failure leaves the receipt
+	// without line items, as an Anthropic outage always has. The logs carry
+	// the failure class and sizes, never receipt text.
+	if s.config.AnthropicAPIKey == "" {
+		return nil
+	}
+	text, err := callAnthropic(s.config.AnthropicAPIKey, anthropicModels[Hard], systemPrompt, contentBlocks, 4096)
 	if err != nil {
-		log.Printf("[receipt] structured extraction failed: %v", err)
+		var pe *providerError
+		status := 0
+		if errors.As(err, &pe) {
+			status = pe.Status
+		}
+		log.Printf("[receipt] structured extraction failed (class=%s status=%d)", aiFailureClass(err), status)
 		return nil
 	}
 	text = stripCodeFence(text)
@@ -516,7 +626,7 @@ Rules:
 
 	var result receiptStructure
 	if err := json.Unmarshal([]byte(text), &result); err != nil {
-		log.Printf("[receipt] failed to parse structured extraction: %v (text: %.200s)", err, text)
+		log.Printf("[receipt] structured extraction reply is not the expected JSON (%d bytes)", len(text))
 		return nil
 	}
 	// Sanitize extracted string fields
@@ -558,14 +668,96 @@ func (s *Server) handleReceiptRouting(w http.ResponseWriter, r *http.Request) {
 	writeNotFound(w, "Not found")
 }
 
-// checkReceiptRateLimit enforces 3/day and 10/week per user.
-func checkReceiptRateLimit(userID string) bool {
+// receiptSlot is one reserved scan; releaseReceiptSlot gives it back once.
+type receiptSlot struct {
+	at       time.Time
+	released bool
+}
+
+// recentTimes returns key's entries in store younger than window.
+func recentTimes(store *sync.Map, key string, window time.Duration, now time.Time) []time.Time {
+	raw, ok := store.Load(key)
+	if !ok {
+		return nil
+	}
+	times := raw.([]time.Time)
+	recent := make([]time.Time, 0, len(times))
+	for _, t := range times {
+		if now.Sub(t) < window {
+			recent = append(recent, t)
+		}
+	}
+	return recent
+}
+
+// reserveReceiptSlot checks the attempt and slot limits together and,
+// only when all three allow the scan, records it in each, under one lock, so
+// concurrent scans cannot pass a limit between check and record. It returns
+// the reservation, or blocked = true.
+func reserveReceiptSlot(userID string) (*receiptSlot, bool) {
 	key := fmt.Sprintf("receipt_%s", userID)
-	if checkRateLimit(&receiptDayLimiter, key, 24*time.Hour, 3) {
-		return true
+	rateLimitMu.Lock()
+	defer rateLimitMu.Unlock()
+	now := time.Now()
+	attempts := recentTimes(&receiptAttemptLimiter, key, 24*time.Hour, now)
+	weekAttempts := recentTimes(&receiptAttemptWeekLimiter, key, 7*24*time.Hour, now)
+	day := recentTimes(&receiptDayLimiter, key, 24*time.Hour, now)
+	week := recentTimes(&receiptWeekLimiter, key, 7*24*time.Hour, now)
+	if len(attempts) >= receiptAttemptsPerDay || len(weekAttempts) >= receiptAttemptsPerWeek ||
+		len(day) >= receiptSlotsPerDay || len(week) >= receiptSlotsPerWeek {
+		return nil, true
 	}
-	if checkRateLimit(&receiptWeekLimiter, key, 7*24*time.Hour, 10) {
-		return true
+	receiptAttemptLimiter.Store(key, append(attempts, now))
+	receiptAttemptWeekLimiter.Store(key, append(weekAttempts, now))
+	receiptDayLimiter.Store(key, append(day, now))
+	receiptWeekLimiter.Store(key, append(week, now))
+	return &receiptSlot{at: now}, false
+}
+
+// receiptFailureIsProviderSide reports whether a receipt_unverified error was
+// the provider's or its account's fault, not the image's: a transport error or
+// timeout, or a providerError that is not a refusal and is billing, auth,
+// model or transient. A refusal, a request-class 4xx, an unusable reply, or a
+// bare receipt_unverified is something the uploaded image can cause, so it
+// keeps its slot.
+func receiptFailureIsProviderSide(err error) bool {
+	var pe *providerError
+	if errors.As(err, &pe) {
+		switch aiFailureClass(err) {
+		case aiClassBilling, aiClassAuth, aiClassModel, "transient":
+			return true
+		}
+		return false
 	}
-	return false
+	var ne net.Error
+	return errors.As(err, &ne)
+}
+
+// releaseReceiptSlot gives back a day and week slot taken by
+// reserveReceiptSlot, once. The attempt stays counted.
+func releaseReceiptSlot(userID string, slot *receiptSlot) {
+	if slot == nil {
+		return
+	}
+	key := fmt.Sprintf("receipt_%s", userID)
+	rateLimitMu.Lock()
+	defer rateLimitMu.Unlock()
+	if slot.released {
+		return
+	}
+	slot.released = true
+	for _, store := range []*sync.Map{&receiptDayLimiter, &receiptWeekLimiter} {
+		raw, ok := store.Load(key)
+		if !ok {
+			continue
+		}
+		times := raw.([]time.Time)
+		for i, t := range times {
+			if t.Equal(slot.at) {
+				kept := append(append(make([]time.Time, 0, len(times)-1), times[:i]...), times[i+1:]...)
+				store.Store(key, kept)
+				break
+			}
+		}
+	}
 }

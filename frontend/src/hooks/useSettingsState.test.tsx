@@ -17,7 +17,7 @@ const FAILED = { ok: false, status: 500, error: 'Error 500' }
 const trackMock = vi.mocked(track)
 
 function setup(screen = 'home', extra: Record<string, unknown> = {}) {
-  const opts = { screen, currentUserId: 1, showToast: vi.fn(), onEarningsTotalCents: vi.fn(), onOnboardingFlags: vi.fn(), ...extra }
+  const opts = { screen, currentUserId: 'u1', showToast: vi.fn(), onEarningsTotalCents: vi.fn(), onOnboardingFlags: vi.fn(), ...extra }
   const hook = renderHook((p: { screen: string }) => useSettingsState({ ...opts, screen: p.screen } as never), { initialProps: { screen } })
   return { opts, ...hook }
 }

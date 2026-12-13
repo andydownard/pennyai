@@ -13,6 +13,7 @@ import (
 	"net/mail"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // =============================================================================
@@ -138,9 +139,12 @@ func (s *Server) handleEmailWebhook(w http.ResponseWriter, r *http.Request) {
 	}
 
 	from := extractEmail(r.FormValue("from"))
-	text := strings.TrimSpace(r.FormValue("text"))
+	// rawText names the message for redelivery dedup; the parser gets the
+	// cleaned text built below.
+	rawText := strings.TrimSpace(r.FormValue("text"))
 
-	log.Printf("[email] incoming from %s: %q", from, text)
+	// Logs name lengths and user ids, never the sender or the text.
+	log.Printf("[email] incoming: %d characters", utf8.RuneCountInString(rawText))
 
 	if from == "" {
 		log.Printf("[email] no from address")
@@ -161,22 +165,34 @@ func (s *Server) handleEmailWebhook(w http.ResponseWriter, r *http.Request) {
 	userID, matches, err := s.inboundEmailUser(from)
 	if err != nil || matches != 1 {
 		if matches > 1 {
-			log.Printf("[email] sender %s matches several users, ignoring", from)
+			log.Printf("[email] sender matches several users, ignoring")
 		} else {
-			log.Printf("[email] unknown sender %s, ignoring", from)
+			log.Printf("[email] unknown sender, ignoring")
 		}
 		writeJSON(w, http.StatusOK, map[string]bool{"success": true})
 		return
 	}
 
+	// A real email is not dropped for length (owner decision 2026-12-05).
+	// The cap (maxParseTextChars, as POST /api/list/parse) applies to the
+	// cleaned message: the plain part (else the HTML part as text) without
+	// reply history, forwarded header lines, quoted lines or a signature.
+	// Still over the cap, the first part, cut at a line, is processed, and
+	// the sender may get one reply saying so (prepareLongEmailReply).
+	text, textCut := cutInboundText(cleanInboundText(r.FormValue("text"), r.FormValue("html"), r.FormValue("subject")))
+	if textCut {
+		log.Printf("[email] long email for user %s: processing the first %d characters", userID, utf8.RuneCountInString(text))
+	}
+
 	// Collect all image attachments (max 5 MB each)
 	const maxImageSize = maxImageBytes
 	var images []string
+	oversized := 0
 	if r.MultipartForm != nil && r.MultipartForm.File != nil {
 		for _, headers := range r.MultipartForm.File {
 			for _, h := range headers {
 				if h.Size > maxImageSize {
-					log.Printf("[email] skipping oversized image %s (%d bytes)", h.Filename, h.Size)
+					oversized++
 					continue
 				}
 				f, err := h.Open()
@@ -199,8 +215,13 @@ func (s *Server) handleEmailWebhook(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	// A count, never a filename: attachment names are user text.
+	if oversized > 0 {
+		log.Printf("[email] skipped %d oversized attachment(s) for user %s", oversized, userID)
+	}
+
 	if text == "" && len(images) == 0 {
-		log.Printf("[email] empty email from %s, ignoring", from)
+		log.Printf("[email] empty email for user %s, ignoring", userID)
 		writeJSON(w, http.StatusOK, map[string]bool{"success": true})
 		return
 	}
@@ -215,7 +236,13 @@ func (s *Server) handleEmailWebhook(w http.ResponseWriter, r *http.Request) {
 
 	// Claim the message once per user (unique key, not check-then-act), so a
 	// SendGrid redelivery adds nothing. Fail closed: no claim, no processing.
-	messageKey := inboundMessageKey(r.FormValue("headers"), from, r.FormValue("subject"), text, time.Now())
+	// Without a Message-ID the key hashes the raw text; an HTML-only email
+	// hashes its HTML body instead, so two of them do not collide.
+	keyText := rawText
+	if keyText == "" {
+		keyText = strings.TrimSpace(r.FormValue("html"))
+	}
+	messageKey := inboundMessageKey(r.FormValue("headers"), from, r.FormValue("subject"), keyText, time.Now())
 	res, err := s.db.Exec("INSERT INTO inbound_emails (user_id, message_key) VALUES (?, ?) ON CONFLICT DO NOTHING", userID, messageKey)
 	if err != nil {
 		log.Printf("[email] error claiming message for user %s: %v", userID, err)
@@ -231,7 +258,7 @@ func (s *Server) handleEmailWebhook(w http.ResponseWriter, r *http.Request) {
 	// Parse items with Claude — all images in one shot
 	parsed, err := s.cachedParseItems(s.config.AnthropicAPIKey, text, images)
 	if err != nil {
-		log.Printf("[email] error parsing items for %s: %v", from, err)
+		log.Printf("[email] error parsing items for user %s: %v", userID, err)
 		// Release the claim so a later redelivery can be processed.
 		if _, derr := s.db.Exec("DELETE FROM inbound_emails WHERE user_id = ? AND message_key = ?", userID, messageKey); derr != nil {
 			log.Printf("[email] error releasing claim for user %s: %v", userID, derr)
@@ -243,8 +270,19 @@ func (s *Server) handleEmailWebhook(w http.ResponseWriter, r *http.Request) {
 	// Add items to user's list
 	added, _ := addParsedItems(s.db, userID, parsed, "email")
 
-	log.Printf("[email] added %d items for user %s from %s", len(added), userID, from)
+	log.Printf("[email] added %d items for user %s", len(added), userID)
+
+	// Only a claimed, parsed message whose text was cut may get a reply, to
+	// the authenticated From address alone. The guards (and the per-message
+	// and per-user claims) run now; the send runs after the 200 is written.
+	var sendReply func()
+	if textCut {
+		sendReply = s.prepareLongEmailReply(userID, from, messageKey, r.FormValue("headers"), r.FormValue("envelope"))
+	}
 	writeJSON(w, http.StatusOK, map[string]bool{"success": true})
+	if sendReply != nil {
+		sendReply()
+	}
 }
 
 // inboundEmailUser returns the id of the user whose email is addr and how

@@ -792,7 +792,7 @@ CREATE INDEX IF NOT EXISTS idx_churn_signals_user ON churn_signals(user_id, sign
        |
        v
 [Nightly batch: compute business_metrics_daily from raw tables]
-  - Aggregate DAU/WAU/MAU from sessions
+  - Aggregate DAU/WAU/MAU from user_activity_days (since HYG-16, 2026-12-05; before that, from sessions)
   - Aggregate swap funnel from swap_events + swap_claims
   - Aggregate revenue from brand_transactions
   - Compute marketplace balance (active deals vs active users)

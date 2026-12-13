@@ -62,7 +62,7 @@ describe('ShareScreen', () => {
 
   it('invite fires once; while loading it is disabled and relabelled', () => {
     const p = setup()
-    fireEvent.click(screen.getByRole('button', { name: 'Invite your family to this list' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Invite someone to this list' }))
     expect(p.onInvite).toHaveBeenCalledTimes(1)
   })
 

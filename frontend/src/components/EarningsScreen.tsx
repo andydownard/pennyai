@@ -46,6 +46,10 @@ function parseServerDate(value: string): Date | null {
   return isNaN(d.getTime()) ? null : d
 }
 
+// The row caption for a rebate whose swap ended before the receipt came in
+// (PANEL-C, owner decision 8). The row is the only place a shopper is told.
+const ENDED_CAPTION = "This swap ended before your receipt came in, so there's no rebate this time. Next time, snap your receipt within 24 hours of accepting the swap."
+
 export function EarningsScreen({ onViewReceipts, onGoToList, onEarningsLoaded }: EarningsScreenProps) {
   const [data, setData] = useState<EarningsData | null>(null)
   const [loading, setLoading] = useState(true)
@@ -124,6 +128,7 @@ export function EarningsScreen({ onViewReceipts, onGoToList, onEarningsLoaded }:
     pending: { label: 'Coming', variant: 'neutral' },
     issued: { label: 'Issued', variant: 'info' },
     paid: { label: 'Paid', variant: 'success' },
+    ended: { label: 'Ended', variant: 'neutral' },
   }
 
   if (loading && !data) {
@@ -246,7 +251,11 @@ export function EarningsScreen({ onViewReceipts, onGoToList, onEarningsLoaded }:
                   <div style={text.label}>
                     {tx.offer_brand} {tx.offer_product}
                   </div>
-                  {tx.competitor_product && (
+                  {tx.status === 'ended' ? (
+                    <div data-ended-caption style={{ ...text.caption, marginTop: '2px', overflowWrap: 'anywhere' }}>
+                      {ENDED_CAPTION}
+                    </div>
+                  ) : tx.competitor_product && (
                     <div style={{ ...text.caption, marginTop: '2px' }}>
                       Switched from {tx.competitor_product}
                     </div>
@@ -258,15 +267,22 @@ export function EarningsScreen({ onViewReceipts, onGoToList, onEarningsLoaded }:
                   )}
                 </div>
                 <div style={{ textAlign: 'right', flexShrink: 0 }}>
-                  <div style={{ fontFamily: FONT, fontSize: FONT_BASE, fontWeight: 600, color: tx.status === 'pending' ? 'var(--text-secondary)' : 'var(--brand)', fontVariantNumeric: 'tabular-nums' }}>
-                    ${(tx.amount_cents / 100).toFixed(2)}
-                  </div>
+                  {tx.status === 'ended' ? (
+                    <div data-ended-amount style={{ fontFamily: FONT, fontSize: FONT_BASE, fontWeight: 600, color: 'var(--text-secondary)', fontVariantNumeric: 'tabular-nums' }}>
+                      <s aria-hidden="true">${(tx.amount_cents / 100).toFixed(2)}</s>
+                      <span className="sr-only">No rebate</span>
+                    </div>
+                  ) : (
+                    <div style={{ fontFamily: FONT, fontSize: FONT_BASE, fontWeight: 600, color: tx.status === 'pending' ? 'var(--text-secondary)' : 'var(--brand)', fontVariantNumeric: 'tabular-nums' }}>
+                      ${(tx.amount_cents / 100).toFixed(2)}
+                    </div>
+                  )}
                   <div style={{ marginTop: '4px' }}><StatusBadge label={(STATUS_MAP[tx.status] || STATUS_MAP.pending).label} variant={(STATUS_MAP[tx.status] || STATUS_MAP.pending).variant} /></div>
                 </div>
               </div>
 
-              {/* Upload / attachment indicator */}
-              <div style={{ ...layout.rowGap, marginTop: '10px' }}>
+              {/* Upload / attachment indicator (none on an ended row: no rebate to claim) */}
+              {tx.status !== 'ended' && <div style={{ ...layout.rowGap, marginTop: '10px' }}>
                 {tx.attachment_path ? (
                   <span style={{
                     ...layout.row, ...text.caption, color: 'var(--success)', fontWeight: 500,
@@ -296,7 +312,7 @@ export function EarningsScreen({ onViewReceipts, onGoToList, onEarningsLoaded }:
                     {uploadingId === tx.id ? 'Uploading...' : 'Upload receipt'}
                   </button>
                 )}
-              </div>
+              </div>}
             </div>
           ))}
         </div>

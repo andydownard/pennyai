@@ -3,7 +3,7 @@ import { FONT } from '../styles'
 import { useAvatarVersion } from '../avatarStore'
 
 interface UserAvatarProps {
-  userId: number | null
+  userId: string | null
   initials: string
   size: number
 }
