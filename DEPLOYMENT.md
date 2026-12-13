@@ -176,7 +176,9 @@ STRIPE_WEBHOOK_SECRET=
 # $1.50 fee and holds the rebate in the brand ledger, and the brand's balance
 # may go negative (shown as owed_cents on GET /brand/funding). Set to 1 only
 # after brands can reach the portal at /brand and deposit: then an accept the
-# brand's funds cannot cover is refused and the deal is not offered.
+# brand's funds cannot cover is refused and the deal is not offered, and the
+# deal's portal page says "New swaps are paused" (paused_for_funds on
+# GET /brand/statement) until Add funds covers one fee plus one hold.
 BRAND_FUNDS_REQUIRED=
 
 # AI

@@ -65,6 +65,7 @@ const FONT = "'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif
 | `register` | Unauthenticated | Brand account creation |
 | `dashboard` | Authenticated | Metric cards, daily chart, quick actions |
 | `deals` | Authenticated | List of deals with status, stats, pause/resume/delete |
+| `deal-detail` | Authenticated | One deal, money first (`DealCampaign`): status notice, the brand's funds strip (Added = Held for shoppers + Spent + Left to spend, Owed when owed) with Add funds, the billing line, the deal's statement, results (counts under 5 shoppers withheld by the server), the shopper's swap card preview, Pause new swaps / Resume; then budget and discount, performance, details, Export CSV, Delete |
 | `create-deal` | Authenticated | Form to create a new swap deal |
 | `intel` | Authenticated | Competitive Swap Intel — category search, swap-out data |
 | `transactions` | Authenticated | Billing history, current balance |
@@ -90,7 +91,9 @@ All routes prefixed with `/brand/`:
 | DELETE | `/brand/deals/:id` | Delete a deal |
 | GET | `/brand/category-intel/:category` | Competitive intel for a category |
 | GET | `/brand/transactions` | Transaction history |
-| POST | `/brand/deposit` | Add funds (Stripe Checkout) |
+| GET | `/brand/funding` | The brand's funds, one pool for all its deals: `collected_cents`, `spent_cents` (`fees_cents` + `rebates_paid_cents`), `held_cents`, `owed_cents`, `available_cents` |
+| GET | `/brand/statement?deal_id=N` | One deal's money: `lines` (one per money event, newest first, with `change_cents` to the brand's funds), `swap_fee_cents`, `hold_cap_cents`, `funded`, `paused_for_funds`, `out_of_budget`, and `accepted`, `proven`, `cost_per_proven_cents` (null when under 5 shoppers) |
+| POST | `/brand/deposit` | Add funds (Stripe Checkout). `Idempotency-Key` header required; optional `deal_id` puts the deposit on that deal's statement, and Checkout then returns to `?deposit=success&deal_id=N` |
 
 ## Coding Standards
 
@@ -100,6 +103,8 @@ All routes prefixed with `/brand/`:
 - `api<T>()` helper for typed fetch calls
 - Error handling: catch → display in form or in the screen's alert with Try again. A 401 during a signed-in session returns to the login screen (`onAuthLost`); sign-out remounts the app through `Root` so nothing from the old session stays in memory, and the portal stays locked if sign-out fails
 - Dollar inputs are plain text, read with `parseDollarsToCents` (`money.ts`), never `parseFloat`
+- Money is written with `formatCents` and changes with `formatChange` (`money.ts`); the deal page's words come from `campaign.ts`. Both are pure and tested from `frontend/src/brandPortal*.test.ts` (the portal has no test runner)
+- Every deposit goes through `useDeposit` (one `Idempotency-Key` per attempt)
 
 ### Component Structure
 - Keep App.tsx as the router/layout shell
