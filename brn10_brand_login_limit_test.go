@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 )
 
 // BRN-10: failed brand logins are limited per account. Failures are counted
@@ -30,10 +31,22 @@ func brn10ResetIPLimiter(t *testing.T) {
 	t.Cleanup(brn10ClearIPLimiter)
 }
 
+// brn10ClearBackoff forgets the account-wide backoff (see the backoff tests).
+func brn10ClearBackoff(server *Server) {
+	server.parseLimiter.Range(func(k, _ any) bool {
+		if s, ok := k.(string); ok && strings.HasPrefix(s, brandLoginBackoffPrefix) {
+			server.parseLimiter.Delete(k)
+		}
+		return true
+	})
+}
+
 // brn10LoginSameIP sends an attempt from addr, clearing the separate per-IP
-// limiter first so only the per-account count is exercised.
+// limiter and the account backoff first so only the per-(account, IP) count
+// is exercised.
 func brn10LoginSameIP(server *Server, email, password, addr string) int {
 	brn10ClearIPLimiter()
+	brn10ClearBackoff(server)
 	rr := doRequestFromIP(server.handleBrandLogin, "/brand/login",
 		map[string]string{"email": email, "password": password}, addr)
 	return rr.Code
@@ -60,16 +73,20 @@ func TestBrandLogin_PerAccountLimitLocksFailingAddress(t *testing.T) {
 
 func TestBrandLogin_OthersFailuresNeverRefuseCorrectPassword(t *testing.T) {
 	brn10ResetIPLimiter(t)
+	clock := brn10InstallClock(t)
 	server := newTestServer(t)
 	brandRegister(t, server, "victim@brand.com", "password1234", "Victim Co")
 
-	// An attacker burns failures against the account from several addresses.
+	// An attacker burns failures against the account from several addresses,
+	// as fast as the account backoff lets them.
 	for i := 0; i < 30; i++ {
 		brn10ClearIPLimiter()
 		brn10Login(server, "victim@brand.com", "wrong-guess", i%3)
+		clock.Advance(30 * time.Second)
 	}
-	// The owner, from their own address, still gets in.
-	if code := brn10LoginSameIP(server, "victim@brand.com", "password1234", "10.7.7.7:1"); code != http.StatusOK {
+	// The owner, from their own address, still gets in (no hard lock).
+	brn10ClearIPLimiter()
+	if code := brn10Login(server, "victim@brand.com", "password1234", 77); code != http.StatusOK {
 		t.Fatalf("owner with correct password: got %d, want 200", code)
 	}
 }
