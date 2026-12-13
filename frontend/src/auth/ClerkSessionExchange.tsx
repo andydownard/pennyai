@@ -29,6 +29,7 @@ import {
   setClerkExchangeRunner,
   setClerkResolving,
 } from './clerkToken'
+import { signedOutHere } from './userLocalState'
 
 const RETRIES = 3
 const RETRY_DELAY_MS = 400
@@ -109,9 +110,10 @@ export function ClerkSessionExchange() {
 
     const guardKey = GUARD_PREFIX + sessionId
     setClerkExchangeRunner(() => exchange(guardKey))
-    if (readGuard(guardKey)) {
-      // Already exchanged once (or signed out since): nothing will happen
-      // automatically, so stop waiting.
+    if (readGuard(guardKey) || signedOutHere()) {
+      // Already exchanged once in this tab, or the last person signed out on
+      // this device (a Rally session can outlive that, even in a fresh tab):
+      // nothing happens automatically, so stop waiting. A tap still signs in.
       setClerkResolving(false)
     } else {
       // The exchange handler clears "resolving" once the user is in the app.

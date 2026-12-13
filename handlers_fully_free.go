@@ -63,24 +63,10 @@ func (s *Server) handleFullyFreeReceiptVerify(w http.ResponseWriter, r *http.Req
 	// after ownership and status check out, so a 403 or 404 does not burn one of
 	// the user's attempts — otherwise anyone could exhaust a victim's daily quota
 	// by guessing rebate ids.
-	val, _ := s.earningsUploadLimiter.LoadOrStore(fmt.Sprintf("ff_%s", session.UserID), &rateBucket{})
-	rb := val.(*rateBucket)
-	rb.mu.Lock()
-	now := time.Now()
-	cutoff := now.Add(-24 * time.Hour)
-	recent := []time.Time{}
-	for _, t := range rb.times {
-		if t.After(cutoff) {
-			recent = append(recent, t)
-		}
-	}
-	if len(recent) >= 5 {
-		rb.mu.Unlock()
+	if checkRateLimitBucket(&s.earningsUploadLimiter, fmt.Sprintf("ff_%s", session.UserID), 24*time.Hour, 5) {
 		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "Verification rate limit exceeded. Try again tomorrow."})
 		return
 	}
-	rb.times = append(recent, now)
-	rb.mu.Unlock()
 
 	res, err := s.verifyFullyFreeRebate(session.UserID, req.RebateID)
 	if err != nil {

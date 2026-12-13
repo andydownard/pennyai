@@ -27,10 +27,7 @@ import (
 // transport error from it must pass through stripURLFromError.
 var bluecartBaseURL = "https://api.bluecartapi.com/request"
 
-const (
-	priceCacheTTL   = 6 * time.Hour
-	bluecartTimeout = 10 * time.Second
-)
+const bluecartTimeout = 10 * time.Second
 
 // BlueCartPrice holds cached pricing data for a brand+category at a zip code.
 type BlueCartPrice struct {

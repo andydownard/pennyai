@@ -92,7 +92,7 @@ func (s *Server) handleLogoProxy(w http.ResponseWriter, r *http.Request) {
 	s.db.QueryRow("SELECT id, name FROM brands WHERE LOWER(domain) = LOWER(?)", domain).Scan(&brandID, &brandName)
 
 	// Only this layer spends the Logo.dev token, so only it is rate limited.
-	if checkRateLimit(&s.logoFetchLimiter, getClientIP(r), time.Minute, logoFetchPerMinute) {
+	if checkRateLimitBucket(&s.logoFetchLimiter, getClientIP(r), time.Minute, logoFetchPerMinute) {
 		w.Header().Set("Cache-Control", "no-store")
 		w.WriteHeader(http.StatusTooManyRequests)
 		return

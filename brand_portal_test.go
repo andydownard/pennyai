@@ -324,29 +324,26 @@ func TestBrandPortal_DashboardDaysFilter(t *testing.T) {
 	var dealID int
 	server.db.QueryRow("SELECT id FROM brand_deals WHERE brand_user_id = ?", brandUserID).Scan(&dealID)
 
-	// Insert swap events: 1 recent (today) and 1 old (60 days ago)
-	server.db.Exec("INSERT INTO users (id, phone) VALUES ('user-999', '5559999999')")
-	server.db.Exec("INSERT INTO list_items (id, user_id, name) VALUES (999, 'user-999', 'Test Item')")
-	server.db.Exec(`INSERT INTO swap_events (user_id, deal_id, item_id, action, created_at)
-		VALUES ('user-999', ?, 999, 'offered', datetime('now'))`, dealID)
-	server.db.Exec(`INSERT INTO swap_events (user_id, deal_id, item_id, action, created_at)
-		VALUES ('user-999', ?, 999, 'offered', datetime('now', '-60 days'))`, dealID)
+	// Offers from five shoppers today and one 60 days ago (counts need five
+	// different shoppers behind them to show; brand_floor_test.go).
+	floorEvents(t, server, dealID, "offered", "datetime('now')", floorShoppers("dd", 5)...)
+	floorEvents(t, server, dealID, "offered", "datetime('now', '-60 days')", "dd-old")
 
-	// Without filter: should see both
+	// Without filter: should see all six
 	rr := doRequest(server.handleBrandDashboard, "GET", "/brand/dashboard", nil, []*http.Cookie{cookie})
 	body := parseJSON(rr)
-	if body["total_swaps"].(float64) != 2 {
-		t.Errorf("no filter: expected 2 total_swaps, got %v", body["total_swaps"])
+	if body["total_swaps"] != float64(6) {
+		t.Errorf("no filter: expected 6 total_swaps, got %v", body["total_swaps"])
 	}
 
-	// With ?days=7: should see only the recent one
+	// With ?days=7: should see only the five recent ones
 	req := httptest.NewRequest("GET", "/brand/dashboard?days=7", nil)
 	req.AddCookie(cookie)
 	rrFiltered := httptest.NewRecorder()
 	server.handleBrandDashboard(rrFiltered, req)
 	filteredBody := parseJSON(rrFiltered)
-	if filteredBody["total_swaps"].(float64) != 1 {
-		t.Errorf("days=7 filter: expected 1 total_swaps, got %v", filteredBody["total_swaps"])
+	if filteredBody["total_swaps"] != float64(5) {
+		t.Errorf("days=7 filter: expected 5 total_swaps, got %v", filteredBody["total_swaps"])
 	}
 }
 
@@ -1133,12 +1130,12 @@ func TestBrandDigest_HTMLGeneration(t *testing.T) {
 	data := brandDigestData{
 		CompanyName:        "Hunts",
 		WeekLabel:          "Mar 1 – Mar 8, 2026",
-		TotalOffered:       50,
-		TotalAccepted:      20,
-		AcceptRate:         40,
+		TotalOffered:       intRef(50),
+		TotalAccepted:      intRef(20),
+		AcceptRate:         intRef(40),
 		SpentCentsThisWeek: 4000,
-		VerifiedPurchases:  10,
-		PendingClaims:      5,
+		VerifiedPurchases:  intRef(10),
+		PendingClaims:      intRef(5),
 		BalanceCents:       100000,
 		ActiveDeals:        3,
 		DashboardURL:       "https://brand.thrift.ly",
@@ -1242,11 +1239,14 @@ func TestDealPerformance_WithBrandAuth(t *testing.T) {
 	// Update deal to have the correct brand_user_id (createTestDeal may or may not set it)
 	server.db.Exec("UPDATE brand_deals SET brand_user_id = ? WHERE id = ?", brandUserID, dealID)
 
-	// Insert deal performance data
+	// Insert deal performance data, and the offers and declines of the five
+	// shoppers behind it (a day's count shows only with five; brand_floor_test.go).
 	today := time.Now().Format("2006-01-02")
 	server.db.Exec(`INSERT INTO deal_performance_daily
 		(deal_id, date, impressions, accepts, declines, revenue_cents, verified_count)
 		VALUES (?, ?, 50, 20, 10, 1500, 5)`, dealID, today)
+	floorEvents(t, server, dealID, "offered", "NOW()", floorShoppers("dp", 5)...)
+	floorEvents(t, server, dealID, "declined", "NOW()", floorShoppers("dp", 5)...)
 
 	rr := doRequest(server.handleBrandDealPerformance, "GET",
 		fmt.Sprintf("/brand/deal-performance/%d", dealID), nil, []*http.Cookie{brandCookie})
@@ -1655,20 +1655,17 @@ func TestCompetitiveIntel_ReturnsData(t *testing.T) {
 		t.Errorf("expected your_acceptance_rate ~0.4, got %v", yourRate)
 	}
 
-	// Category avg: (4+4)/(10+20) = 8/30 ≈ 0.267
-	catAvg := deal["category_avg_rate"].(float64)
-	if catAvg < 0.26 || catAvg > 0.28 {
-		t.Errorf("expected category_avg_rate ~0.267, got %v", catAvg)
+	// One other brand is in the category, so its numbers stay hidden
+	// (FIX_LIST row 15, brand_intel_floor.go): no pooled average, no count of
+	// its deals, and the rank only as a band (0.4 against its 0.2: rank 1).
+	if deal["category_avg_rate"].(float64) != 0 || deal["category_avg_hidden"] != true {
+		t.Errorf("category average with one rival: got %v hidden %v", deal["category_avg_rate"], deal["category_avg_hidden"])
 	}
-
-	// Competing deals: 2 total in category - 1 (self) = 1
-	if int(deal["competing_deals"].(float64)) != 1 {
-		t.Errorf("expected competing_deals 1, got %v", deal["competing_deals"])
+	if int(deal["competing_deals"].(float64)) != 0 || deal["competing_deals_hidden"] != true {
+		t.Errorf("competing deals with one rival: got %v hidden %v", deal["competing_deals"], deal["competing_deals_hidden"])
 	}
-
-	// Our deal has 0.4 rate vs competitor's 0.2, so we should be rank 1
-	if int(deal["category_rank"].(float64)) != 1 {
-		t.Errorf("expected category_rank 1 (best), got %v", deal["category_rank"])
+	if int(deal["category_rank"].(float64)) != 0 || deal["category_rank_band"] != "top 3" {
+		t.Errorf("rank with one rival: got %v band %v, want only the band top 3", deal["category_rank"], deal["category_rank_band"])
 	}
 
 	// Check category_summary
@@ -1680,8 +1677,8 @@ func TestCompetitiveIntel_ReturnsData(t *testing.T) {
 	if !ok {
 		t.Fatal("expected 'Dairy' in category_summary")
 	}
-	if int(dairy["total_deals"].(float64)) != 2 {
-		t.Errorf("expected Dairy total_deals 2, got %v", dairy["total_deals"])
+	if int(dairy["total_deals"].(float64)) != 0 || dairy["total_deals_hidden"] != true {
+		t.Errorf("Dairy total_deals with one rival: got %v hidden %v", dairy["total_deals"], dairy["total_deals_hidden"])
 	}
 	if int(dairy["your_deals"].(float64)) != 1 {
 		t.Errorf("expected Dairy your_deals 1, got %v", dairy["your_deals"])
@@ -1822,22 +1819,22 @@ func TestCategoryReport_PremiumTier(t *testing.T) {
 		t.Error("premium tier should not include upgrade_prompt")
 	}
 
-	// Validate decline reasons contain our test data
+	// These deals have no brand account and one shopper, so nothing passes the
+	// intel floor (FIX_LIST row 15): the arrays are there, and empty. The case
+	// with enough brands and shoppers is TestCategoryReport_PremiumEachNumberBehindTheFloor.
 	reasons, ok := body["top_decline_reasons"].([]interface{})
 	if !ok {
 		t.Fatal("top_decline_reasons should be an array")
 	}
-	if len(reasons) < 1 {
-		t.Error("expected at least one decline reason")
+	if len(reasons) != 0 {
+		t.Errorf("decline reasons from one shopper: got %v, want none", reasons)
 	}
-
-	// Validate subcategories is an array
 	subs, ok := body["subcategories"].([]interface{})
 	if !ok {
 		t.Fatal("subcategories should be an array")
 	}
-	if len(subs) < 1 {
-		t.Error("expected at least one subcategory")
+	if len(subs) != 0 {
+		t.Errorf("subcategories without another brand's live deal: got %v, want none", subs)
 	}
 }
 
@@ -3477,7 +3474,7 @@ func TestBrandFeedback_MethodNotAllowed(t *testing.T) {
 // Rules require source: "pennyai" on all charges. The Checkout Session set only
 // brand_user_id, so attribution was broken for every real deposit.
 func TestBrandPortal_DepositCheckoutFormCarriesSourceMetadata(t *testing.T) {
-	form := buildDepositCheckoutForm("42", 25000, "https://brands.groflo.io", 0)
+	form := buildDepositCheckoutForm("42", 25000, "https://brands.groflo.io", 0, "")
 
 	if got := form.Get("payment_intent_data[metadata][source]"); got != "pennyai" {
 		t.Errorf("payment_intent_data[metadata][source] = %q, want \"pennyai\"", got)

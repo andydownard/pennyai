@@ -6,7 +6,7 @@ This repo (`groflo-site` per `package.json`, retained git URL `andydownard/thrif
 
 The repo also contains the investor deck and timpager AI slide generator as sibling sub-apps so they can be deployed independently from the same source tree.
 
-**Rebrand status (as of 2026-04-07):** Phase 0 of the Thriftly→Groflo rebrand is shipped. `groflo.io` DNS is live. Privacy + Terms include full A2P 10DLC compliance language. Phases 1-5 (Twilio re-vetting, DNS cutover details, Rally login federation, Stripe Connect consolidation, internal identifier sweep) are queued — see `/Users/andydownard/projects/pennyai/GROFLO_REBRAND_SPRINT.md` for the full plan.
+**Rebrand status (as of 2026-04-07):** Phase 0 of the Thriftly→Groflo rebrand is shipped. `groflo.io` DNS is live. Privacy + Terms include full A2P 10DLC compliance language. Phases 1-5 (Twilio re-vetting, DNS cutover details, Rally login federation, Stripe Connect consolidation, internal identifier sweep) were queued; owner decisions later voided Phases 1 to 4. The plan is archived at `docs/archive/GROFLO_REBRAND_SPRINT.md` in the pennyai repo.
 
 ## Architecture
 

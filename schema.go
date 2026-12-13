@@ -199,8 +199,32 @@ func initDB(db *sql.DB) error {
 		// Set on check, cleared on uncheck; no backfill.
 		{"checked_by", "TEXT DEFAULT NULL"},
 		{"checked_at", "TIMESTAMPTZ DEFAULT NULL"},
+		// Bumped on every change to checked. The offline queue sends the
+		// version it last saw, so a stale replay is refused (Build req 7).
+		{"version", "INTEGER NOT NULL DEFAULT 0"},
 	} {
 		addColumnIfNotExists(db, "list_items", c.col, c.def)
+	}
+
+	// Check-off operations the offline queue has delivered, by the client's
+	// operation id, so a replayed operation is applied once (Build req 7).
+	_, err = db.Exec(`
+		CREATE TABLE IF NOT EXISTS list_item_ops (
+			user_id    TEXT NOT NULL,
+			op_id      TEXT NOT NULL,
+			item_id    INTEGER NOT NULL,
+			created_at TIMESTAMPTZ DEFAULT NOW(),
+			PRIMARY KEY (user_id, op_id)
+		)
+	`)
+	if err != nil {
+		return fmt.Errorf("creating list_item_ops table: %w", err)
+	}
+	// The item version the op committed at, so a replay reports it.
+	addColumnIfNotExists(db, "list_item_ops", "result_version", "INTEGER DEFAULT NULL")
+	// The hourly job prunes by age across all users.
+	if _, err := db.Exec("CREATE INDEX IF NOT EXISTS idx_list_item_ops_created_at ON list_item_ops (created_at)"); err != nil {
+		return fmt.Errorf("indexing list_item_ops: %w", err)
 	}
 
 	// =========================================================================
@@ -252,6 +276,9 @@ func initDB(db *sql.DB) error {
 		return fmt.Errorf("creating households table: %w", err)
 	}
 	addColumnIfNotExists(db, "households", "name", "TEXT NOT NULL DEFAULT ''")
+	// The store the household last chose in Store Mode (householdSelectedStore).
+	addColumnIfNotExists(db, "households", "store_name", "TEXT NOT NULL DEFAULT ''")
+	addColumnIfNotExists(db, "households", "store_set_at", "TIMESTAMPTZ DEFAULT NULL")
 
 	_, err = db.Exec(`
 		CREATE TABLE IF NOT EXISTS household_members (
@@ -599,6 +626,9 @@ func initDB(db *sql.DB) error {
 	// deliberately repeatable.
 	createIndexIfNotExists(db, `CREATE UNIQUE INDEX IF NOT EXISTS idx_swap_events_one_accept
 		ON swap_events(user_id, deal_id) WHERE action = 'accepted'`)
+	// A list item's accepted swap (ListItem.SponsoredBrand), read with every list.
+	createIndexIfNotExists(db, `CREATE INDEX IF NOT EXISTS idx_swap_events_item_accepted
+		ON swap_events(item_id) WHERE action = 'accepted'`)
 
 	// swap_suppressions: tracks per-user deal dismissals, 3+ = permanent suppress
 	_, err = db.Exec(`
@@ -781,6 +811,9 @@ func initDB(db *sql.DB) error {
 	// A/B testing tables
 	if err := initABTables(db); err != nil {
 		log.Printf("WARNING: failed to init A/B tables: %v", err)
+	}
+	if err := startABHouseholdSplit(db); err != nil {
+		log.Printf("WARNING: the A/B household split migration failed: %v", err)
 	}
 
 	// =========================================================================

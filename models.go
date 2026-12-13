@@ -104,6 +104,18 @@ type ListItem struct {
 	// Version changes whenever the row changes. DELETE /api/list/{id}?version=
 	// deletes the item only while it is unchanged.
 	Version string `json:"version"`
+	// CheckVersion (list_items.version) counts changes to Checked. The
+	// offline queue sends it back as "version" on a check-off so the server
+	// can refuse a replay made against an older state (Build req 7).
+	CheckVersion int `json:"check_version"`
+	// OpVersion is set only on a check-off answer that carried op_id or
+	// version: the check version that op committed at (for a replay, the one
+	// it committed then, not a newer one). The queue bases the next op for
+	// this item on it.
+	OpVersion *int `json:"op_version,omitempty"`
+	// SponsoredBrand names the brand of the paid swap accepted for this item
+	// ("" when none), so every surface can show "Sponsored · Brand".
+	SponsoredBrand string `json:"sponsored_brand"`
 }
 
 // SkippedItem represents a parsed item that was not added. Reason indicates why:
@@ -166,12 +178,6 @@ type cachedLogo struct {
 	contentType string
 }
 
-// rateBucket is a thread-safe sliding window rate limiter bucket.
-type rateBucket struct {
-	mu    sync.Mutex
-	times []time.Time
-}
-
 // sseClient represents a connected SSE client listening for list updates.
 type sseClient struct {
 	householdID int64
@@ -198,7 +204,10 @@ type Server struct {
 	// While non-empty, accepts, settlements and deposits answer 503.
 	moneyIndexesMissing []string
 	logoCache    sync.Map // domain -> *cachedLogo
-	parseCache   sync.Map // normalized text -> *parseCacheEntry
+	parseCache   sync.Map // normalized text -> *parseCacheEntry, at most parseCacheMaxEntries
+
+	// parseCacheMu serializes parse cache inserts (storeParsed).
+	parseCacheMu sync.Mutex
 
 	// SSE clients for real-time list updates: key = *sseClient, value = struct{}
 	sseClients sync.Map
@@ -214,16 +223,16 @@ type Server struct {
 	earningsUploadLimiter sync.Map
 	// Per-user NPS submit rate limiter: userID -> *rateBucket (3 submissions/hour)
 	npsSubmitLimiter sync.Map
-	// Household invite limiter: "inviter:<userID>" -> []time.Time. Caps how many
+	// Household invite limiter: "inviter:<userID>" -> *rateBucket. Caps how many
 	// invite links one user can mint per day.
 	inviteLimiter sync.Map
-	// Per-IP Rally sign-in exchange limiter: IP -> []time.Time (20 req/10min)
+	// Per-IP Rally sign-in exchange limiter: IP -> *rateBucket (20 req/10min)
 	clerkExchangeIPLimiter sync.Map
 	// Per-user Google Places limiter: userID -> *rateBucket (60/min) and
 	// "day:"+userID -> *rateBucket (500/day), shared by autocomplete and detail.
 	placesLimiter sync.Map
 	// Per-IP limiter on Logo.dev fetches made by the public /api/logo proxy:
-	// IP -> []time.Time (60/min). Cached and stored logos are never limited.
+	// IP -> *rateBucket (60/min). Cached and stored logos are never limited.
 	logoFetchLimiter sync.Map
 	// Logo.dev misses: lower-cased domain -> time.Time of the miss. A miss
 	// younger than logoMissTTL answers 404 without another fetch.
@@ -316,14 +325,6 @@ type PendingSwap struct {
 	// Fully Free Trial fields
 	MaxRebateCents int    `json:"max_rebate_cents,omitempty"`
 	UPC            string `json:"upc,omitempty"`
-}
-
-// ProfilePhoto represents a user's avatar image stored as a BLOB.
-type ProfilePhoto struct {
-	UserID      string `json:"user_id"`
-	PhotoData   []byte `json:"-"`
-	ContentType string `json:"content_type"`
-	UpdatedAt   string `json:"updated_at"`
 }
 
 // EarningTransaction represents a single swap rebate for the earnings screen.

@@ -10,9 +10,13 @@ import { clerkResolving, subscribeClerkResolving } from './auth/clerkToken'
 import { referralLink } from './appUrl'
 
 import { migrateLegacyStorage } from './storageMigration'
+import { forgetLeftoversAfterSignOut } from './auth/userLocalState'
 
 // Rename any legacy thriftly_ storage keys at load (see storageMigration.ts).
 migrateLegacyStorage()
+// After a sign-out here, clear the last person's keys again before anything reads
+// them: a late response may have written one back before the reload (userLocalState.ts).
+forgetLeftoversAfterSignOut()
 
 import { QRCodeCanvas } from 'qrcode.react'
 import { fetchAPI, fetchAction, setSessionExpiredHandler } from './api'
@@ -30,6 +34,7 @@ import { useListStream } from './hooks/useListStream'
 
 import { PennyAvatar } from './components/PennyAvatar'
 import { ActionSheet } from './components/ActionSheet'
+import { BottomSheet } from './components/BottomSheet'
 import { ConfirmModal } from './components/ConfirmModal'
 import { NPSSurveyModal } from './components/NPSSurveyModal'
 import { useNpsPrompt } from './hooks/useNpsPrompt'
@@ -42,6 +47,8 @@ import { ItemRow, type ListItem } from './components/ItemRow'
 import { PennyBar } from './components/PennyBar'
 import { track, identify } from './analytics'
 import { type ShoppingTrip } from './types'
+import { StoreMode, listLiveScreen } from './components/StoreMode'
+import { syncStatusText } from './offlineQueue'
 import { DietarySheet } from './components/DietarySheet'
 import { ItemEditSheet } from './components/ItemEditSheet'
 import { SettingsScreen } from './components/SettingsScreen'
@@ -53,7 +60,6 @@ import { NavMenu, AvatarMenuButton, type NavScreen } from './components/NavMenu'
 import { ScreenTransition, useScreenTransition } from './components/ScreenTransition'
 import { LoginScreen } from './components/LoginScreen'
 import { claimPendingReferral, consumeLanding, pendingPromptSource, rememberDestination, resolveShareInvite, stashInviteLink, stashShareCode, stashShareInvite, type PromptSource } from './auth/pendingLinks'
-import { FeedbackWidget } from './components/FeedbackWidget'
 import { DoneSummaryModal } from './components/DoneSummaryModal'
 import { JoinPrompt } from './components/JoinPrompt'
 import { ToggleSwitch } from './components/ToggleSwitch'
@@ -86,7 +92,7 @@ import {
 // =============================================================================
 
 // The screens the app can show
-type Screen = 'login' | 'home' | 'profile' | 'settings' | 'settings-share' | 'admin' | 'shared-list' | 'help' | 'earnings' | 'receipts' | 'saved-lists'
+type Screen = 'login' | 'home' | 'profile' | 'settings' | 'settings-share' | 'admin' | 'shared-list' | 'help' | 'earnings' | 'receipts' | 'saved-lists' | 'store'
 
 // =============================================================================
 // URL ↔ SCREEN MAPPING (for browser back/forward navigation)
@@ -104,6 +110,7 @@ const SCREEN_PATHS: Record<Screen, string> = {
   earnings: '/earnings',
   receipts: '/receipts',
   'saved-lists': '/saved-lists',
+  store: '/store',
 }
 
 // Screens that draw the toast themselves, so withFeedbackFAB must not draw a second one.
@@ -123,6 +130,7 @@ const SCREEN_TITLES: Record<Screen, string> = {
   earnings: 'Earnings — Groflo',
   receipts: 'Receipts — Groflo',
   'saved-lists': 'My Lists — Groflo',
+  store: 'At the store — Groflo',
 }
 
 const PATH_TO_SCREEN: Record<string, Screen> = {
@@ -146,6 +154,7 @@ const PATH_TO_SCREEN: Record<string, Screen> = {
   '/earnings': 'earnings',
   '/receipts': 'receipts',
   '/saved-lists': 'saved-lists',
+  '/store': 'store',
 }
 
 // Screens a signed-out visitor sees. Never a post-sign-in destination.
@@ -384,8 +393,9 @@ function AppInner() {
 
   // --- Admin state ---
   const [isAdmin, setIsAdmin] = useState(false)
-  const [canSubmitFeedback, setCanSubmitFeedback] = useState(false)
   const [currentUserId, setCurrentUserId] = useState<string | null>(null)
+  // The check-off queue is kept per account and household (Build requirement 7).
+  const [householdId, setHouseholdId] = useState<number | null>(null)
 
   // --- Onboarding overlay state ---
 
@@ -432,6 +442,7 @@ function AppInner() {
     listNameDraft, setListNameDraft,
     inviteLoading,
     inviteLink,
+    inviteError,
     showInviteSheet, setShowInviteSheet,
     referralCode,
     referralFriends,
@@ -485,15 +496,17 @@ function AppInner() {
     newItemIds, setNewItemIds,
     newItemTimerRef,
     deptRefs,
-    pendingToggleCount,
+    pendingToggleCount, syncWaiting, justSynced,
     sortItems,
     reloadList, openDetail, openDetailFromReview, closeEditSheet,
     handleEditSave, handleEditDelete,
     handleToggle, handleUrgentToggle, handleClaim,
     handleSwipeDelete, commitPendingDelete, pendingUndoMessage,
     handleClearList, handleDeptClick,
+    syncPendingToggles,
   } = useListState({
     currentUserId,
+    householdId,
     showToast: (msg, type) => { if (type === 'error') haptic.error(); _showToast(msg, type) },
     showChimeIn: (...args) => showChimeInRef.current(...args),
     typePennyHome: (...args) => typePennyHomeRef.current(...args),
@@ -760,17 +773,7 @@ function AppInner() {
           .catch(() => showChimeIn(pickRandom(CHIME_IN_MESSAGES), 5000, { ambient: true }))
       }
     }
-    // Auto-expand departments that were done but now have unchecked items (user unchecked something)
-    if (checked < prevCheckedRef.current && prevCheckedRef.current > 0) {
-      const reopened = [...prevDeptDoneRef.current].filter(d => !nowDone.has(d))
-      if (reopened.length > 0) {
-        setExpandedDepts(prev => {
-          const next = new Set(prev)
-          reopened.forEach(d => next.add(d))
-          return next
-        })
-      }
-    }
+    // A done department reopens when it has an unchecked item again: useListState does that.
     // Reset done state if items are no longer all checked (e.g., new items added)
     if (showDoneToast && !(items.length > 0 && items.every(i => i.checked))) {
       setShowDoneToast(false)
@@ -875,6 +878,7 @@ function AppInner() {
         setSelectedItem(null)
         setShowReviewSheet(false)
         setShowSaveSheet(false)
+        setShowInviteSheet(false)
 
       } else {
         // No state — resolve from URL
@@ -889,7 +893,7 @@ function AppInner() {
           setSelectedItem(null)
           setShowReviewSheet(false)
           setShowSaveSheet(false)
-    
+          setShowInviteSheet(false)
         }
       }
     }
@@ -941,8 +945,8 @@ function AppInner() {
   // landing, the loading screen stays up, so the login screen never flashes.
   const enterApp = async (me: MeResponse) => {
     if (me.is_admin) setIsAdmin(true)
-    if (me.can_submit_feedback) setCanSubmitFeedback(true)
     if (me.user_id) { setCurrentUserId(me.user_id); identify(me.user_id) }
+    if (typeof me.household_id === 'number') setHouseholdId(me.household_id)
     if (me.login_count != null) setLoginCount(me.login_count)
     if (me.name) {
       const parts = me.name.split(' ')
@@ -961,10 +965,20 @@ function AppInner() {
     if (shared === 'expired') showToast('This link has expired. Ask the sender to share again.', 'error')
   }
 
+  // Sign-out reloads the page. Check-offs still waiting to sync are sent first,
+  // and the shopper chooses before any that cannot go are lost (FIX_LIST row 25).
+  const sendOrDropUnsynced = async (): Promise<boolean> => {
+    const left = await syncPendingToggles()
+    return left === 0 || window.confirm(
+      `You have ${left} change${left === 1 ? '' : 's'} not synced. Sign out anyway? ${left === 1 ? 'It' : 'They'} will be lost.`,
+    )
+  }
+
   const auth = useAuthState({
     setScreen: (s: string, replace?: boolean) => setScreen(s as Screen, replace),
     showToast: _showToast,
     onSignedIn: enterApp,
+    beforeSignOut: sendOrDropUnsynced,
   })
 
   // Destructure auth state for use in JSX and handlers
@@ -1142,7 +1156,7 @@ function AppInner() {
   // Auto-refresh list when coming back online (delayed slightly to let toggle replay finish first):
   useEffect(() => {
     const goOnline = () => {
-      if (screen === 'home') {
+      if (listLiveScreen(screen)) {
         // Delay reload to give the offline toggle queue time to replay first.
         // The replay effect fires on the React state transition (isOffline -> online),
         // which runs after this event handler. A 2s delay is enough for typical queues.
@@ -1174,7 +1188,7 @@ function AppInner() {
   // Refresh list when user returns to the app (handles household changes while away)
   useEffect(() => {
     const onVisible = () => {
-      if (document.visibilityState === 'visible' && screen === 'home') {
+      if (document.visibilityState === 'visible' && listLiveScreen(screen)) {
         reloadList().catch(() => {})
       }
     }
@@ -1182,12 +1196,12 @@ function AppInner() {
     return () => document.removeEventListener('visibilitychange', onVisible)
   }, [screen])
 
-  // SSE — Real-time list synchronization via Server-Sent Events, while on the home screen.
+  // SSE — Real-time list synchronization via Server-Sent Events, on Home and in Store Mode.
   // It reconnects after an error and reloads the list when it comes back (useListStream).
   // Bumping the epoch closes the stream and opens a fresh one, as a change of household needs.
   const [sseEpoch, setSseEpoch] = useState(0)
   useListStream({
-    enabled: screen === 'home',
+    enabled: listLiveScreen(screen),
     epoch: sseEpoch,
     onListUpdate: () => { reloadList().catch(() => {}) },
     onCommandResult: processParseResult,
@@ -1197,6 +1211,10 @@ function AppInner() {
   // old one is read again: the list, who shares it, and the stream that carries their changes
   // (the server binds a stream to the household as of the moment it connects).
   const refreshAfterHouseholdChange = () => {
+    // Learn the new household. Only once the server has confirmed it does the queue move: the
+    // check-offs queued for the old one are dropped then (by the scope change), never sent.
+    // A failed lookup leaves the queue alone; the server also refuses an op from another household.
+    fetchAPI<MeResponse>('/auth/me').then(me => { if (typeof me?.household_id === 'number') setHouseholdId(me.household_id) }).catch(() => {})
     reloadList().catch(() => {})
     loadSettings()
     setSseEpoch(e => e + 1)
@@ -1773,38 +1791,6 @@ function AppInner() {
 
   // handleSendChat — extracted to useChatState hook
 
-  const handleFeedbackSubmit = async (body: string, type: string, urgency: string): Promise<boolean> => {
-    try {
-      // Append device context for debugging
-      const ctx = [
-        `Screen: ${screen}`,
-        `Viewport: ${window.innerWidth}x${window.innerHeight}`,
-        `UA: ${navigator.userAgent}`,
-        `Items: ${items.length}`,
-      ].join(' | ')
-      const enrichedBody = `${body}\n\n---\n_Device: ${ctx}_`
-
-      const res = await fetch('/api/feedback', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ body: enrichedBody, type, urgency }),
-      })
-      if (res.ok) {
-        showToast('Got it — your feedback shapes what we build next')
-        return true
-      } else if (res.status === 429) {
-        showToast('Easy — max 10 per hour. Take a breather.', 'error')
-      } else {
-        showToast('Couldn\'t send feedback — try again', 'error')
-      }
-      return false
-    } catch {
-      showToast('No connection — try again later', 'error')
-      return false
-    }
-  }
-
-
   // Push a modal history entry so browser back closes the modal
   const pushModalState = () => {
     const path = SCREEN_PATHS[screen] || '/'
@@ -1819,6 +1805,15 @@ function AppInner() {
       window.history.back()
     }
   }
+
+  // The invite sheet has a history entry while it is open, however it opened, so Back closes it
+  // (and only it). However it closes (Back, Escape, the overlay, a finished share), the entry goes.
+  const inviteSheetWasOpen = useRef(false)
+  useEffect(() => {
+    if (showInviteSheet && !inviteSheetWasOpen.current) pushModalState()
+    if (!showInviteSheet && inviteSheetWasOpen.current) popModalState()
+    inviteSheetWasOpen.current = showInviteSheet
+  }, [showInviteSheet]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // closeEditSheet — extracted to useListState hook
 
@@ -1945,7 +1940,7 @@ function AppInner() {
 
   const getActiveNav = (s: Screen): NavScreen => {
     switch (s) {
-      case 'home': case 'earnings': case 'receipts': return 'home'
+      case 'home': case 'earnings': case 'receipts': case 'store': return 'home'
       case 'saved-lists': return 'saved-lists'
       case 'settings': return 'settings'
       case 'settings-share': return 'settings-share'
@@ -2015,19 +2010,13 @@ function AppInner() {
     </div>
   ) : null
 
-  // CRUFT FOR REMOVAL (2026-04-16) — local FeedbackWidget disabled pending
-  // adoption of the unified autovibe widget served from
-  // https://www.rallytasks.com/shared/feedback-fab@1.js (data-auth-mode="external").
-  // See the rallytasks board Need-column P0 task for install instructions.
-  // This product has NO functional feedback widget until the unified one ships.
-  //
+  // withFeedbackFAB renders a screen's content (the feedback button it was named for is gone).
   // This wrapper also draws the toast for the screens that do not draw their own (Profile, Settings,
   // Help, Balance). Before, an error raised on one of them was never seen.
   const withFeedbackFAB = (content: React.ReactNode) => (
     <>
       {content}
       {!TOAST_OWN_SCREENS.includes(screen) && renderPennyToast()}
-      {false && canSubmitFeedback && <FeedbackWidget onSubmit={handleFeedbackSubmit} />}
     </>
   )
 
@@ -2175,6 +2164,59 @@ function AppInner() {
     )
   }
 
+  // The household invite sheet. The Share & Earn screen opens it, and so do Penny's invite
+  // buttons on the list, so both screens draw it. It is the shared BottomSheet, so Escape and the
+  // overlay close it; like the other sheets it has a history entry, so Back closes it too.
+  // A failed mint shows its reason here, since the sheet covers Penny's own message.
+  const inviteFailed = !!inviteError && !inviteLink && !inviteLoading
+  const renderInviteSheet = () => (
+    <BottomSheet open={showInviteSheet} onClose={() => setShowInviteSheet(false)} title="Invite your household">
+        {/* QR code for sharing */}
+        <p style={{ fontFamily: 'Avenir, Avenir Next, sans-serif', fontSize: '14px', color: 'var(--text-secondary)', margin: '0 0 8px' }}>
+          Send the link, or have them scan this.
+        </p>
+        {/* The QR carries the household join link minted when the sheet opened
+            (never a Share & Earn link); scanning it lands on the join prompt. */}
+        {inviteLink ? (
+          <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', padding: '8px 0 16px' }}>
+            <QRCodeCanvas
+              value={inviteLink}
+              size={160}
+              level="M"
+              marginSize={2}
+              fgColor="#35644F"
+              bgColor="transparent"
+              data-testid="invite-qr"
+            />
+            <p style={{ fontFamily: 'Avenir, Avenir Next, sans-serif', fontSize: '13px', color: 'var(--text-secondary)', marginTop: '8px', textAlign: 'center' }}>
+              Scan with phone camera to join your list
+            </p>
+          </div>
+        ) : inviteLoading ? (
+          <p style={{ fontFamily: 'Avenir, Avenir Next, sans-serif', fontSize: '14px', color: 'var(--text-secondary)', textAlign: 'center', padding: '8px 0 16px', margin: 0 }}>
+            Creating link…
+          </p>
+        ) : inviteFailed ? (
+          <p role="alert" style={{ fontFamily: 'Avenir, Avenir Next, sans-serif', fontSize: '14px', color: 'var(--error)', textAlign: 'center', padding: '8px 0 16px', margin: 0 }}>
+            {inviteError}
+          </p>
+        ) : null}
+
+        {/* Share or copy the invite link; after a failed mint, mint again */}
+        <button
+          onClick={inviteFailed ? handleOpenInviteSheet : handleShareInviteLink}
+          disabled={inviteLoading}
+          style={{
+            width: '100%', padding: '14px', fontFamily: 'Avenir, Avenir Next, sans-serif', fontSize: '16px', fontWeight: 600,
+            color: '#fff', backgroundColor: 'var(--brand)', border: 'none', borderRadius: '12px', cursor: 'pointer',
+            opacity: inviteLoading ? 0.5 : 1,
+          }}
+        >
+          {inviteFailed ? 'Try again' : 'Invite your household'}
+        </button>
+    </BottomSheet>
+  )
+
   if (screen === 'settings-share') {
     return withFeedbackFAB(
       <><ShareScreen
@@ -2243,54 +2285,7 @@ function AppInner() {
 
         transitionStyle={transitionStyle}
       />
-      {showInviteSheet && (
-        <div style={{ position: 'fixed', inset: 0, zIndex: 9000, backgroundColor: 'rgba(0,0,0,0.4)', display: 'flex', alignItems: 'flex-end', justifyContent: 'center' }} onClick={() => setShowInviteSheet(false)}>
-          <div style={{ width: '100%', maxWidth: '480px', backgroundColor: 'var(--surface)', borderRadius: '20px 20px 0 0', padding: '20px 20px 40px' }} onClick={e => e.stopPropagation()}>
-            <div style={{ width: '36px', height: '4px', borderRadius: '2px', backgroundColor: 'var(--border)', margin: '0 auto 16px' }} />
-            <h3 style={{ fontFamily: 'Avenir, Avenir Next, sans-serif', fontSize: '18px', fontWeight: 700, color: 'var(--text)', margin: '0 0 16px' }}>Invite your household</h3>
-
-            {/* QR code for sharing */}
-            <p style={{ fontFamily: 'Avenir, Avenir Next, sans-serif', fontSize: '14px', color: 'var(--text-secondary)', margin: '0 0 8px' }}>
-              Send the link, or have them scan this.
-            </p>
-            {/* The QR carries the household join link minted when the sheet opened
-                (never a Share & Earn link); scanning it lands on the join prompt. */}
-            {inviteLink ? (
-              <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', padding: '8px 0 16px' }}>
-                <QRCodeCanvas
-                  value={inviteLink}
-                  size={160}
-                  level="M"
-                  marginSize={2}
-                  fgColor="#35644F"
-                  bgColor="transparent"
-                  data-testid="invite-qr"
-                />
-                <p style={{ fontFamily: 'Avenir, Avenir Next, sans-serif', fontSize: '13px', color: 'var(--text-secondary)', marginTop: '8px', textAlign: 'center' }}>
-                  Scan with phone camera to join your list
-                </p>
-              </div>
-            ) : inviteLoading ? (
-              <p style={{ fontFamily: 'Avenir, Avenir Next, sans-serif', fontSize: '14px', color: 'var(--text-secondary)', textAlign: 'center', padding: '8px 0 16px', margin: 0 }}>
-                Creating link…
-              </p>
-            ) : null}
-
-            {/* Share or copy the invite link */}
-            <button
-              onClick={handleShareInviteLink}
-              disabled={inviteLoading}
-              style={{
-                width: '100%', padding: '14px', fontFamily: 'Avenir, Avenir Next, sans-serif', fontSize: '16px', fontWeight: 600,
-                color: '#fff', backgroundColor: 'var(--brand)', border: 'none', borderRadius: '12px', cursor: 'pointer',
-                opacity: inviteLoading ? 0.5 : 1,
-              }}
-            >
-              Invite your household
-            </button>
-          </div>
-        </div>
-      )}
+      {renderInviteSheet()}
       {renderNavMenu()}
       </>
     )
@@ -2350,6 +2345,25 @@ function AppInner() {
   // =========================================================================
   // RECEIPTS SCREEN
   // =========================================================================
+
+  if (screen === 'store') {
+    return (
+      <ScreenTransition style={transitionStyle}>
+        <StoreMode
+          items={items}
+          storeName={activeStore}
+          onToggle={handleToggle}
+          onBack={() => setScreen('home')}
+          onDone={() => setScreen('receipts')}
+          onOpen={() => { reloadList().catch(() => {}) }}
+          pendingCount={pendingToggleCount}
+          syncWaiting={syncWaiting}
+          justSynced={justSynced}
+          isOffline={isOffline}
+        />
+      </ScreenTransition>
+    )
+  }
 
   if (screen === 'receipts') {
     return withFeedbackFAB(
@@ -2509,16 +2523,14 @@ function AppInner() {
         </div>
       )}
 
-      {/* Offline indicator */}
-      {isOffline && (
-        <div style={{
-          flexShrink: 0, padding: '6px 16px', backgroundColor: 'var(--warning-bg, #FEF3C7)',
-          textAlign: 'center', fontFamily: FONT, fontSize: FONT_2XS, color: 'var(--warning, #92400E)',
+      {/* Offline / sync line: the same words as Store Mode. "All changes synced." only after the server confirmed. */}
+      {(isOffline || syncWaiting || justSynced) && (
+        <div role="status" aria-live="polite" style={{
+          flexShrink: 0, padding: '6px 16px', backgroundColor: isOffline || syncWaiting ? 'var(--warning-bg, #FEF3C7)' : 'var(--success-bg)',
+          textAlign: 'center', fontFamily: FONT, fontSize: FONT_2XS, color: isOffline || syncWaiting ? 'var(--warning, #92400E)' : 'var(--success)',
           fontWeight: 500,
         }}>
-          {pendingToggleCount > 0
-            ? `You're offline — ${pendingToggleCount} change${pendingToggleCount > 1 ? 's' : ''} will sync when you're back`
-            : "You're offline — changes will sync when you're back"}
+          {syncStatusText({ waiting: isOffline || syncWaiting, justSynced, count: pendingToggleCount })}
         </div>
       )}
 
@@ -2957,6 +2969,23 @@ function AppInner() {
         />
       )}
 
+{/* Store Mode entry, in the thumb zone just above Penny's bar */}
+      {!keyboardOpen && items.some(i => !i.checked) && (
+        <div style={{ flexShrink: 0, padding: '8px 16px', backgroundColor: 'var(--surface)', borderTop: '1px solid var(--border)' }}>
+          <button
+            onClick={() => setScreen('store')}
+            style={{
+              ...buttons.reset, width: '100%', minHeight: '48px', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '8px',
+              fontFamily: FONT, fontSize: FONT_BASE, fontWeight: 600, color: 'var(--brand)',
+              border: '1.5px solid var(--brand)', borderRadius: '12px',
+            }}
+          >
+            <PageIcon name="store" size={20} />
+            I'm at the store
+          </button>
+        </div>
+      )}
+
       {/* Penny text + disambiguation + chat input */}
       <PennyBar
         pennyText={homePennyText}
@@ -3026,6 +3055,8 @@ function AppInner() {
           onClose={() => setShowJoinPrompt(false)}
         />
       )}
+
+      {renderInviteSheet()}
 
       {/* Item detail sheet */}
       {selectedItem && (
@@ -3144,12 +3175,6 @@ function AppInner() {
           aisle" with example chips) so they can type immediately. The household
           "shop together" story is delivered as a Penny chime-in after the 3rd
           item (useChatState: onboardingShareMentioned), not a modal. */}
-
-      {/* CRUFT FOR REMOVAL (2026-04-16) — local FeedbackWidget disabled pending
-          unified autovibe widget. Mirror of withFeedbackFAB() block above (line ~2237). */}
-      {false && canSubmitFeedback && screen !== 'shared-list' && (
-        <FeedbackWidget onSubmit={handleFeedbackSubmit} />
-      )}
     </div>
     </ScreenTransition>
   )

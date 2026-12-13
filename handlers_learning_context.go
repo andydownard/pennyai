@@ -319,18 +319,6 @@ func parseFloat(s string) float64 {
 	return f
 }
 
-// getHouseholdAllergens returns the union of all allergens across all members
-// of the user's household, or nil when they cannot be read. It is
-// householdAllergens for callers with no use for the error; a safety check
-// must call householdAllergens and fail closed.
-func (s *Server) getHouseholdAllergens(userID string) []string {
-	a, err := householdAllergens(s.db, userID)
-	if err != nil {
-		return nil
-	}
-	return a
-}
-
 // handleHouseholdDietary returns the merged dietary profile for the user's household.
 // GET /api/household/dietary
 func (s *Server) handleHouseholdDietary(w http.ResponseWriter, r *http.Request) {

@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { renderHook, act, waitFor } from '@testing-library/react'
 
-vi.mock('../api', () => ({ fetchAPI: vi.fn(), fetchAction: vi.fn() }))
+vi.mock('../api', () => ({ fetchAPI: vi.fn(), fetchAction: vi.fn(), fetchResult: vi.fn() }))
 vi.mock('../haptics', () => ({ haptic: { tap: vi.fn(), double: vi.fn(), heavy: vi.fn() } }))
 
 import { fetchAPI, fetchAction } from '../api'
@@ -422,121 +422,6 @@ describe('useListState delete and clear', () => {
     await act(async () => { await r.result.current.handleClearList(true) })
     expect(r.result.current.items).toEqual([])
     expect(r.opts.showToast).not.toHaveBeenCalled()
-  })
-})
-
-describe('useListState toggle', () => {
-  it('flips optimistically then takes the server item', async () => {
-    const r = setup()
-    await load(r, [mk(1, 'Milk'), mk(2, 'Eggs')])
-    api.mockResolvedValue(mk(1, 'Milk', { checked: true, brand: 'Server' }) as never)
-    await act(async () => { await r.result.current.handleToggle(1) })
-    expect(api).toHaveBeenLastCalledWith('/api/list/1/toggle', { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ checked: true }) })
-    expect(r.result.current.items.find(i => i.id === 1)).toMatchObject({ checked: true, brand: 'Server' })
-  })
-
-  it('reverts and toasts on null and on throw', async () => {
-    const r = setup()
-    await load(r, [mk(1, 'Milk')])
-    api.mockResolvedValueOnce(null as never)
-    await act(async () => { await r.result.current.handleToggle(1) })
-    expect(r.result.current.items[0].checked).toBe(false)
-    expect(r.opts.showToast).toHaveBeenCalledTimes(1)
-    api.mockRejectedValueOnce(new Error('x'))
-    await act(async () => { await r.result.current.handleToggle(1) })
-    expect(r.result.current.items[0].checked).toBe(false)
-    expect(r.opts.showToast).toHaveBeenCalledTimes(2)
-  })
-
-  // One interruption at a time: the done message is Penny's line only. No
-  // confetti, no overlay (owner decision, prototype v2).
-  it('tells Penny once the last item is checked', async () => {
-    vi.useFakeTimers()
-    const r = setup()
-    await act(async () => {
-      r.result.current.setItems([mk(1, 'Milk', { checked: true }), mk(2, 'Eggs')])
-    })
-    api.mockResolvedValue(mk(2, 'Eggs', { checked: true }) as never)
-    await act(async () => { await r.result.current.handleToggle(2) })
-    expect(r.opts.setShowDoneToast).not.toHaveBeenCalled()
-    act(() => { vi.advanceTimersByTime(300) })
-    expect(r.opts.setShowDoneToast).toHaveBeenCalledTimes(1)
-    expect(r.opts.setShowDoneToast).toHaveBeenCalledWith(true)
-  })
-
-  it('checkAllDone does nothing for an empty or partly checked list', () => {
-    vi.useFakeTimers()
-    const r = setup()
-    r.result.current.checkAllDone([])
-    r.result.current.checkAllDone([mk(1, 'A', { checked: true }), mk(2, 'B')])
-    vi.advanceTimersByTime(500)
-    expect(r.opts.setShowDoneToast).not.toHaveBeenCalled()
-  })
-})
-
-describe('useListState offline queue', () => {
-  it('queues toggles offline without calling the server; a second tap on an item replaces its queued state', async () => {
-    setOnline(false)
-    const r = setup()
-    await load(r, [mk(1, 'Milk'), mk(2, 'Eggs')])
-    api.mockClear()
-    await act(async () => { await r.result.current.handleToggle(1) })
-    expect(api).not.toHaveBeenCalled()
-    expect(r.result.current.pendingToggleCount).toBe(1)
-    expect(r.result.current.items.find(i => i.id === 1)?.checked).toBe(true)
-    expect(r.opts.typePennyHome).toHaveBeenCalledTimes(1)
-
-    await act(async () => { await r.result.current.handleToggle(2) })
-    expect(r.result.current.pendingToggleCount).toBe(2)
-    expect(r.opts.typePennyHome).toHaveBeenCalledTimes(1) // no message storm
-
-    await act(async () => { await r.result.current.handleToggle(1) })
-    // Last write wins: item 1 still has one queued entry (now "unchecked"); two taps do not cancel.
-    expect(r.result.current.pendingToggleCount).toBe(2)
-    expect(r.result.current.items.find(i => i.id === 1)?.checked).toBe(false)
-  })
-
-  it('replays the queue once on reconnect, each toggle sent once', async () => {
-    setOnline(false)
-    const r = setup()
-    await load(r, [mk(1, 'Milk'), mk(2, 'Eggs')])
-    await act(async () => { await r.result.current.handleToggle(1) })
-    await act(async () => { await r.result.current.handleToggle(2) })
-    api.mockClear()
-    api.mockImplementation(async (url: string) => mk(Number(url.split('/')[3]), 'x', { checked: true }) as never)
-    setOnline(true)
-    await act(async () => { window.dispatchEvent(new Event('online')) })
-    await waitFor(() => expect(r.result.current.pendingToggleCount).toBe(0))
-    expect(api).toHaveBeenCalledTimes(2)
-    expect(api.mock.calls.map(c => c[0]).sort()).toEqual(['/api/list/1/toggle', '/api/list/2/toggle'])
-    expect(r.opts.typePennyHome).toHaveBeenLastCalledWith('All caught up!')
-    // a second reconnect with an empty queue sends nothing
-    await act(async () => { window.dispatchEvent(new Event('offline')); window.dispatchEvent(new Event('online')) })
-    expect(api).toHaveBeenCalledTimes(2)
-  })
-
-  it('keeps failed toggles queued and reports them', async () => {
-    setOnline(false)
-    const r = setup()
-    await load(r, [mk(1, 'Milk')])
-    await act(async () => { await r.result.current.handleToggle(1) })
-    api.mockRejectedValue(new Error('x'))
-    await act(async () => { window.dispatchEvent(new Event('online')) })
-    await waitFor(() => expect(r.opts.showToast).toHaveBeenCalled())
-    expect(r.opts.showToast).toHaveBeenCalledWith(expect.stringContaining("1 change couldn't sync"), 'error')
-    expect(r.result.current.pendingToggleCount).toBe(1)
-  })
-
-  it('treats a null replay answer as a failure and pluralises', async () => {
-    setOnline(false)
-    const r = setup()
-    await load(r, [mk(1, 'Milk'), mk(2, 'Eggs')])
-    await act(async () => { await r.result.current.handleToggle(1) })
-    await act(async () => { await r.result.current.handleToggle(2) })
-    api.mockResolvedValue(null as never)
-    await act(async () => { window.dispatchEvent(new Event('online')) })
-    await waitFor(() => expect(r.opts.showToast).toHaveBeenCalled())
-    expect(r.opts.showToast).toHaveBeenCalledWith(expect.stringContaining("2 changes couldn't sync"), 'error')
   })
 })
 

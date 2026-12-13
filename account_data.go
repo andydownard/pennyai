@@ -794,6 +794,7 @@ var accountTombstone = []string{
 var accountPurgeSQL = []string{
 	// The list and what hangs off it.
 	"DELETE FROM item_modifications WHERE user_id = ?",
+	"DELETE FROM list_item_ops WHERE user_id = ?", // Store Mode check-off replay guard (who checked what)
 	"DELETE FROM list_items WHERE user_id = ?",
 	"UPDATE list_items SET claimed_by = NULL, claimed_at = NULL WHERE claimed_by = ?",
 	"UPDATE list_items SET checked_by = NULL WHERE checked_by = ?",

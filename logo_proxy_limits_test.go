@@ -178,7 +178,7 @@ func TestLogoProxy_MissExpiresAndIsPruned(t *testing.T) {
 	}
 
 	server.logoMiss.Store("old.example", time.Now().Add(-logoMissTTL-time.Minute))
-	server.logoFetchLimiter.Store("10.9.9.9", []time.Time{time.Now().Add(-2 * time.Minute)})
+	server.logoFetchLimiter.Store("10.9.9.9", bucketAt(time.Now().Add(-2*time.Minute)))
 	pruneLimiters(server)
 	if _, ok := server.logoMiss.Load("old.example"); ok {
 		t.Error("expired miss survived the prune")

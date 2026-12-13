@@ -9,24 +9,45 @@ import (
 	"log"
 	"net/http"
 	"net/url"
+	"strconv"
 	"time"
 )
 
 // brandDigestData holds the metrics for a brand's weekly email digest.
+// Shopper counts are nil when withheld under the five-shopper floor
+// (shownCount); the email says "Fewer than 5".
 type brandDigestData struct {
-	CompanyName       string
-	WeekLabel         string
-	TotalOffered      int
-	TotalAccepted     int
-	TotalDeclined     int
-	AcceptRate        int
+	CompanyName        string
+	WeekLabel          string
+	TotalOffered       *int
+	TotalAccepted      *int
+	TotalDeclined      *int
+	AcceptRate         *int
 	SpentCentsThisWeek int
-	VerifiedPurchases int
-	PendingClaims     int
-	BalanceCents      int
-	ActiveDeals       int
-	DashboardURL      string
-	UnsubscribeURL    string
+	VerifiedPurchases  *int
+	PendingClaims      *int
+	BalanceCents       int
+	ActiveDeals        int
+	DashboardURL       string
+	UnsubscribeURL     string
+}
+
+// countText writes a shopper count for the recap, or "Fewer than 5" when it
+// is withheld.
+func countText(n *int) string {
+	if n == nil {
+		return "Fewer than 5"
+	}
+	return strconv.Itoa(*n)
+}
+
+// rateText writes a percent for the recap, or "Fewer than 5 shoppers" when
+// it is withheld.
+func rateText(n *int) string {
+	if n == nil {
+		return "Fewer than 5 shoppers"
+	}
+	return strconv.Itoa(*n) + "%"
 }
 
 // runBrandDigestLoop starts a background goroutine that checks hourly
@@ -79,54 +100,41 @@ func (s *Server) sendPendingBrandDigests() {
 	}
 }
 
-// sendBrandDigest composes and sends a weekly email digest for one brand user.
-func (s *Server) sendBrandDigest(brandUserID string, email, companyName string) error {
-	now := time.Now()
+// brandDigestFor gathers one brand's recap for the week before now. Every
+// shopper count shows only with five different shoppers behind it
+// (shownCount), and the accept rate only when both its counts show.
+func (s *Server) brandDigestFor(brandUserID, companyName string, now time.Time) brandDigestData {
 	weekStart := now.Add(-7 * 24 * time.Hour).Format("2006-01-02")
 	weekEnd := now.Format("2006-01-02")
 	weekLabel := fmt.Sprintf("%s – %s",
 		now.Add(-7*24*time.Hour).Format("Jan 2"),
 		now.Format("Jan 2, 2006"))
 
-	// Gather metrics for this brand's deals
-	var totalOffered, totalAccepted, totalDeclined int
+	var offered, accepted, declined, offeredBy, acceptedBy, declinedBy int
 	s.db.QueryRow(`
-		SELECT COUNT(*) FROM swap_events se
+		SELECT COUNT(CASE WHEN se.action = 'offered' THEN 1 END),
+		       COUNT(CASE WHEN se.action = 'accepted' THEN 1 END),
+		       COUNT(CASE WHEN se.action = 'declined' THEN 1 END),
+		       COUNT(DISTINCT CASE WHEN se.action = 'offered' THEN se.user_id END),
+		       COUNT(DISTINCT CASE WHEN se.action = 'accepted' THEN se.user_id END),
+		       COUNT(DISTINCT CASE WHEN se.action = 'declined' THEN se.user_id END)
+		FROM swap_events se
 		JOIN brand_deals bd ON bd.id = se.deal_id
-		WHERE bd.brand_user_id = ? AND se.action = 'offered' AND se.created_at >= ? AND se.created_at < ?
-	`, brandUserID, weekStart, weekEnd).Scan(&totalOffered)
+		WHERE bd.brand_user_id = ? AND se.created_at >= ? AND se.created_at < ?
+	`, brandUserID, weekStart, weekEnd).Scan(&offered, &accepted, &declined, &offeredBy, &acceptedBy, &declinedBy)
+	totalOffered, totalAccepted := shownCount(offered, offeredBy), shownCount(accepted, acceptedBy)
 
+	var verified, verifiedBy, pending, pendingBy int
 	s.db.QueryRow(`
-		SELECT COUNT(*) FROM swap_events se
-		JOIN brand_deals bd ON bd.id = se.deal_id
-		WHERE bd.brand_user_id = ? AND se.action = 'accepted' AND se.created_at >= ? AND se.created_at < ?
-	`, brandUserID, weekStart, weekEnd).Scan(&totalAccepted)
-
-	s.db.QueryRow(`
-		SELECT COUNT(*) FROM swap_events se
-		JOIN brand_deals bd ON bd.id = se.deal_id
-		WHERE bd.brand_user_id = ? AND se.action = 'declined' AND se.created_at >= ? AND se.created_at < ?
-	`, brandUserID, weekStart, weekEnd).Scan(&totalDeclined)
-
-	acceptRate := 0
-	if totalOffered > 0 {
-		acceptRate = totalAccepted * 100 / totalOffered
-	}
-
-	spentCents := s.brandLedgerSpendCents(brandUserID, weekStart, weekEnd)
-
-	var verifiedPurchases, pendingClaims int
-	s.db.QueryRow(`
-		SELECT COUNT(*) FROM swap_claims sc
+		SELECT COUNT(*), COUNT(DISTINCT sc.user_id) FROM swap_claims sc
 		JOIN brand_deals bd ON bd.id = sc.deal_id
 		WHERE bd.brand_user_id = ? AND sc.status = 'verified' AND sc.created_at >= ? AND sc.created_at < ?
-	`, brandUserID, weekStart, weekEnd).Scan(&verifiedPurchases)
-
+	`, brandUserID, weekStart, weekEnd).Scan(&verified, &verifiedBy)
 	s.db.QueryRow(`
-		SELECT COUNT(*) FROM swap_claims sc
+		SELECT COUNT(*), COUNT(DISTINCT sc.user_id) FROM swap_claims sc
 		JOIN brand_deals bd ON bd.id = sc.deal_id
 		WHERE bd.brand_user_id = ? AND sc.status = 'pending'
-	`, brandUserID).Scan(&pendingClaims)
+	`, brandUserID).Scan(&pending, &pendingBy)
 
 	var balanceCents int
 	s.db.QueryRow(`SELECT COALESCE(balance_cents, 0) FROM brand_balance WHERE brand_user_id = ?`,
@@ -136,22 +144,25 @@ func (s *Server) sendBrandDigest(brandUserID string, email, companyName string) 
 	s.db.QueryRow(`SELECT COUNT(*) FROM brand_deals WHERE brand_user_id = ? AND status = 'active'`,
 		brandUserID).Scan(&activeDeals)
 
-	dashURL := s.brandPortalURL()
-
-	data := brandDigestData{
+	return brandDigestData{
 		CompanyName:        companyName,
 		WeekLabel:          weekLabel,
 		TotalOffered:       totalOffered,
 		TotalAccepted:      totalAccepted,
-		TotalDeclined:      totalDeclined,
-		AcceptRate:         acceptRate,
-		SpentCentsThisWeek: spentCents,
-		VerifiedPurchases:  verifiedPurchases,
-		PendingClaims:      pendingClaims,
+		TotalDeclined:      shownCount(declined, declinedBy),
+		AcceptRate:         shownPercent(totalAccepted, totalOffered),
+		SpentCentsThisWeek: s.brandLedgerSpendCents(brandUserID, weekStart, weekEnd),
+		VerifiedPurchases:  shownCount(verified, verifiedBy),
+		PendingClaims:      shownCount(pending, pendingBy),
 		BalanceCents:       balanceCents,
 		ActiveDeals:        activeDeals,
-		DashboardURL:       dashURL,
+		DashboardURL:       s.brandPortalURL(),
 	}
+}
+
+// sendBrandDigest composes and sends a weekly email digest for one brand user.
+func (s *Server) sendBrandDigest(brandUserID string, email, companyName string) error {
+	data := s.brandDigestFor(brandUserID, companyName, time.Now())
 
 	subject := fmt.Sprintf("Your Groflo Weekly Recap — %s", data.WeekLabel)
 
@@ -212,24 +223,24 @@ func buildBrandDigestHTML(d brandDigestData) string {
   <table width="100%%" cellpadding="0" cellspacing="0" style="margin-bottom:20px;">
   <tr>
     <td width="50%%" style="padding:12px;background:#f9f9f9;border-radius:8px;">
-      <div style="font-size:28px;font-weight:700;color:#35644F;">%d</div>
+      <div style="font-size:28px;font-weight:700;color:#35644F;">%s</div>
       <div style="font-size:12px;color:#888;">Swaps Offered</div>
     </td>
     <td width="8"></td>
     <td width="50%%" style="padding:12px;background:#f9f9f9;border-radius:8px;">
-      <div style="font-size:28px;font-weight:700;color:#35644F;">%d</div>
+      <div style="font-size:28px;font-weight:700;color:#35644F;">%s</div>
       <div style="font-size:12px;color:#888;">Accepted</div>
     </td>
   </tr>
   <tr><td colspan="3" height="8"></td></tr>
   <tr>
     <td width="50%%" style="padding:12px;background:#f9f9f9;border-radius:8px;">
-      <div style="font-size:28px;font-weight:700;color:#35644F;">%d%%</div>
+      <div style="font-size:28px;font-weight:700;color:#35644F;">%s</div>
       <div style="font-size:12px;color:#888;">Accept Rate</div>
     </td>
     <td width="8"></td>
     <td width="50%%" style="padding:12px;background:#f9f9f9;border-radius:8px;">
-      <div style="font-size:28px;font-weight:700;color:#35644F;">%d</div>
+      <div style="font-size:28px;font-weight:700;color:#35644F;">%s</div>
       <div style="font-size:12px;color:#888;">Verified Purchases</div>
     </td>
   </tr>
@@ -258,7 +269,7 @@ func buildBrandDigestHTML(d brandDigestData) string {
   <tr>
     <td style="padding:12px 16px;">
       <span style="font-size:13px;color:#888;">Pending claims</span>
-      <span style="float:right;font-size:14px;font-weight:600;color:#333;">%d</span>
+      <span style="float:right;font-size:14px;font-weight:600;color:#333;">%s</span>
     </td>
   </tr>
   </table>
@@ -276,10 +287,10 @@ func buildBrandDigestHTML(d brandDigestData) string {
 </table>
 </body></html>`,
 		escapeHTML(d.CompanyName), d.WeekLabel,
-		d.TotalOffered, d.TotalAccepted,
-		d.AcceptRate, d.VerifiedPurchases,
+		countText(d.TotalOffered), countText(d.TotalAccepted),
+		rateText(d.AcceptRate), countText(d.VerifiedPurchases),
 		spent, balance,
-		d.ActiveDeals, d.PendingClaims,
+		d.ActiveDeals, countText(d.PendingClaims),
 		d.DashboardURL, escapeHTML(d.UnsubscribeURL),
 	)
 }

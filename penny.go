@@ -24,11 +24,6 @@ import (
 // We make raw HTTP calls (no SDK) to keep dependencies minimal.
 // =============================================================================
 
-// claudeHTTPClient is used for all Anthropic API calls — 45s timeout prevents
-// hung goroutines from accumulating if the API is slow or unresponsive.
-// Image parsing can be slower, so 45s gives headroom over 30s.
-var claudeHTTPClient = &http.Client{Timeout: 45 * time.Second}
-
 // parseCacheEntry caches LLM parse results for common text-only inputs.
 type parseCacheEntry struct {
 	items     []ParsedItem
@@ -36,7 +31,35 @@ type parseCacheEntry struct {
 }
 
 const parseCacheTTL = 24 * time.Hour
-const parseCacheMaxSize = 1000
+
+// parseCacheMaxEntries bounds the parse cache. An entry is a short text and
+// its parsed items, about a kilobyte, so the cap keeps the cache near 2 MB.
+// A variable so tests can lower it.
+var parseCacheMaxEntries = 2000
+
+// storeParsed caches items under key. At parseCacheMaxEntries a new key
+// replaces the oldest entry. parseCacheMu makes the count, the eviction and
+// the store one step, so parallel misses cannot push the cache past the cap.
+func (s *Server) storeParsed(key string, items []ParsedItem) {
+	s.parseCacheMu.Lock()
+	defer s.parseCacheMu.Unlock()
+	if _, ok := s.parseCache.Load(key); !ok {
+		n := 0
+		var oldestKey any
+		var oldest time.Time
+		s.parseCache.Range(func(k, v any) bool {
+			n++
+			if at := v.(*parseCacheEntry).createdAt; oldestKey == nil || at.Before(oldest) {
+				oldestKey, oldest = k, at
+			}
+			return true
+		})
+		if n >= parseCacheMaxEntries {
+			s.parseCache.Delete(oldestKey)
+		}
+	}
+	s.parseCache.Store(key, &parseCacheEntry{items: items, createdAt: time.Now()})
+}
 
 // cachedParseItems wraps parseItems with an in-memory cache for text-only
 // requests (no images). Common inputs like "milk" or "eggs" hit the cache
@@ -70,9 +93,7 @@ func (s *Server) cachedParseItems(apiKey, text string, images []string) ([]Parse
 		return nil, err
 	}
 
-	// Store in cache
-	s.parseCache.Store(key, &parseCacheEntry{items: items, createdAt: time.Now()})
-
+	s.storeParsed(key, items)
 	return items, nil
 }
 

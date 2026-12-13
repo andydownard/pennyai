@@ -31,6 +31,11 @@ const menuItems: { key: NavScreen; label: string; icon: (color: string) => JSX.E
     key: 'saved-lists', label: 'My Lists',
     icon: (c) => <PageIcon name="lists" size={20} color={c} />,
   },
+  // Share & Earn holds the household invite, its members and Leave (decision 2026-12-13).
+  {
+    key: 'settings-share', label: 'Share',
+    icon: (c) => <PageIcon name="share" size={20} color={c} />,
+  },
   {
     key: 'settings', label: 'Settings',
     icon: (c) => <PageIcon name="settings" size={20} color={c} />,

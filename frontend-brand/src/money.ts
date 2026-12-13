@@ -19,3 +19,16 @@ export function tidyDollars(input: string): string {
 }
 
 export const DOLLARS_HINT = 'Enter an amount like 1250.00'
+
+// formatCents writes cents as dollars, "$1,250.00", with a minus sign when
+// negative ("−$3.50"), as a brand's funds can be while it owes.
+export function formatCents(cents: number): string {
+  const dollars = (Math.abs(cents) / 100).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+  return `${cents < 0 ? '−' : ''}$${dollars}`
+}
+
+// formatChange writes a change to the brand's funds with its sign: "+$1.00",
+// "−$5.50", and "$0.00" for none.
+export function formatChange(cents: number): string {
+  return cents > 0 ? `+${formatCents(cents)}` : formatCents(cents)
+}

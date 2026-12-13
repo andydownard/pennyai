@@ -58,9 +58,9 @@ func TestBrandPortal_ServedUnderBrandPath(t *testing.T) {
 		{"GET", "/brand/assets/index-abc.js", 200, "BRAND-JS"},
 		{"GET", "/brand/dashboard/settings", 200, "BRAND-INDEX"}, // SPA fallback
 		{"HEAD", "/brand/account", 200, ""},
-		{"GET", "/brand/me", 200, "API-ME"},             // API routes still win
-		{"GET", "/brand/deals/12", 200, "API-DEALS"},    // API subtree still wins
-		{"GET", "/", 200, "CONSUMER"},                   // consumer untouched
+		{"GET", "/brand/me", 200, "API-ME"},          // API routes still win
+		{"GET", "/brand/deals/12", 200, "API-DEALS"}, // API subtree still wins
+		{"GET", "/", 200, "CONSUMER"},                // consumer untouched
 		{"GET", "/list", 200, "CONSUMER"},
 	}
 	for _, c := range cases {
@@ -118,6 +118,68 @@ func TestBrandPortal_UnknownBrandAPICallIs404JSON(t *testing.T) {
 	}
 }
 
+// The portal follows the consumer app's one rule (serveSPA): built files as
+// they are, deep links get the portal page, and probes, dot paths and missing
+// assets get 404. A real dotfile or a symlink out of the build is never sent.
+func TestBrandPortal_FollowsTheSPARule(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "static-brand")
+	files := map[string]string{
+		"index.html":          "BRAND-INDEX",
+		"assets/index-abc.js": "BRAND-JS",
+		".hidden":             "HIDDEN",
+	}
+	for rel, body := range files {
+		p := filepath.Join(dir, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(root, "secret.env"), []byte("SECRET=1"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(root, "secret.env"), filepath.Join(dir, "leak.txt")); err != nil {
+		t.Skipf("symlinks unsupported: %v", err)
+	}
+	mux := http.NewServeMux()
+	registerBrandPortal(mux, dir)
+
+	cases := []struct {
+		target string
+		code   int
+		body   string
+	}{
+		{"/brand/", 200, "BRAND-INDEX"},
+		{"/brand/deals", 200, "BRAND-INDEX"},            // deep link
+		{"/brand/deals/12/edit", 200, "BRAND-INDEX"},    // nested deep link
+		{"/brand/r/ABC.", 200, "BRAND-INDEX"},           // a dot that is not a scanner extension
+		{"/brand/assets/index-abc.js", 200, "BRAND-JS"}, // built asset
+		{"/brand/assets/missing.js", 404, ""},           // missing asset
+		{"/brand/assets/missing", 404, ""},              // missing asset, no extension
+		{"/brand/.env", 404, ""},                        // dot path probe
+		{"/brand/.hidden", 404, ""},                     // a real dotfile is still not served
+		{"/brand/backup.zip", 404, ""},                  // scanner extension
+		{"/brand/leak.txt", 200, "BRAND-INDEX"},         // symlink out of the build: page, not the file
+	}
+	for _, c := range cases {
+		rr := serve(mux, "GET", c.target)
+		if rr.Code != c.code {
+			t.Errorf("GET %s: got %d, want %d", c.target, rr.Code, c.code)
+		}
+		if c.body != "" && !strings.Contains(rr.Body.String(), c.body) {
+			t.Errorf("GET %s: body %q, want it to contain %q", c.target, rr.Body.String(), c.body)
+		}
+		for _, leaked := range []string{"HIDDEN", "SECRET"} {
+			if strings.Contains(rr.Body.String(), leaked) {
+				t.Errorf("GET %s leaked %s", c.target, leaked)
+			}
+		}
+	}
+}
+
 func TestBrandPortal_CacheHeaders(t *testing.T) {
 	mux := brandTestMux(t)
 	if cc := serve(mux, "GET", "/brand/assets/index-abc.js").Header().Get("Cache-Control"); !strings.Contains(cc, "immutable") {
@@ -146,15 +208,18 @@ func TestBrandDeposit_StripeReturnsToBrandPath(t *testing.T) {
 		gotBody = string(b)
 		return stubResponse(200, `{"id":"cs_test_1","url":"https://checkout.stripe.com/c/pay/cs_test_1"}`), nil
 	})
-	rr := doRequest(server.handleBrandDeposit, "POST", "/brand/deposit", depositBody(12345), []*http.Cookie{cookie})
+	body := depositBody(12345)
+	rr := doRequest(server.handleBrandDeposit, "POST", "/brand/deposit", body, []*http.Cookie{cookie})
 	if rr.Code != http.StatusOK {
 		t.Fatalf("deposit: got %d: %s", rr.Code, rr.Body.String())
 	}
+	// Checkout returns with the attempt, so the portal can wait for that deposit.
+	attempt := "&attempt=" + url.QueryEscape(body["idempotency_key"].(string))
 	form, _ := url.ParseQuery(gotBody)
-	if got := form.Get("success_url"); got != "https://groflo.rallytasks.com/brand/?deposit=success" {
+	if got := form.Get("success_url"); got != "https://groflo.rallytasks.com/brand/?deposit=success"+attempt {
 		t.Errorf("success_url = %q", got)
 	}
-	if got := form.Get("cancel_url"); got != "https://groflo.rallytasks.com/brand/?deposit=cancel" {
+	if got := form.Get("cancel_url"); got != "https://groflo.rallytasks.com/brand/?deposit=cancel"+attempt {
 		t.Errorf("cancel_url = %q", got)
 	}
 }

@@ -5,11 +5,33 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 )
+
+// Regression: PR 167 review (2026-12-13). The Playwright server runs with TEST_MODE and reads a
+// developer's .env, so an e2e that registers a brand (which mails a verify link) could send real
+// email. TEST_MODE never sends email: it drops the SendGrid key, even one from .env.
+func TestLoadConfig_TestModeDropsSendGridKey(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+	t.Setenv("SENDGRID_API_KEY", "")
+	if err := os.WriteFile(filepath.Join(dir, ".env"), []byte("SENDGRID_API_KEY=SG.from-file\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TEST_MODE", "true")
+	if got := loadConfig().SendGridAPIKey; got != "" {
+		t.Errorf("TEST_MODE: SendGridAPIKey = %q, want empty so nothing is sent", got)
+	}
+	t.Setenv("TEST_MODE", "")
+	if got := loadConfig().SendGridAPIKey; got != "SG.from-file" {
+		t.Errorf("without TEST_MODE: SendGridAPIKey = %q, want the configured key", got)
+	}
+}
 
 type sendGridCall struct {
 	method string
