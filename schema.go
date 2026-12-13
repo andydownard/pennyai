@@ -1513,6 +1513,13 @@ func initDB(db *sql.DB) error {
 		addColumnIfNotExists(db, "swap_rebates", c.col, c.def)
 	}
 	db.Exec("CREATE INDEX IF NOT EXISTS idx_swap_rebates_payout ON swap_rebates(payout_id) WHERE payout_id IS NOT NULL")
+	// One-time backfill: rows an admin marked 'issued' before payouts existed
+	// were paid outside the app, so they are 'paid'. Every 'issued' row since
+	// has a payout_id, so the WHERE makes this a no-op after the first boot.
+	if _, err := db.Exec(`UPDATE swap_rebates SET status = 'paid', paid_at = COALESCE(paid_at, issued_at)
+		WHERE status = 'issued' AND payout_id IS NULL`); err != nil {
+		log.Printf("[schema] WARNING legacy issued backfill failed: %v", err)
+	}
 	// payableRebateSQL reads the brand ledger's rebate_paid row per acceptance.
 	// Same definition as initBrandLedgerSchema (lane/money-ledger), so either
 	// order of merge works.

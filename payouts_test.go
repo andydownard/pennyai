@@ -23,6 +23,15 @@ func parseJSONArray(t *testing.T, rr *httptest.ResponseRecorder) []map[string]in
 // verified, due rebates to a payout. Paid appears only after an admin records
 // the transfer reference. A failed transfer returns the money once.
 
+// ensureTestVenmo gives a seeded shopper a Venmo username when they have
+// none: a payout needs somewhere to send the money.
+func ensureTestVenmo(t *testing.T, server *Server, userID string) {
+	t.Helper()
+	if _, err := server.db.Exec("UPDATE users SET venmo_username = 'testshopper' WHERE id = ? AND venmo_username = ''", userID); err != nil {
+		t.Fatalf("set venmo: %v", err)
+	}
+}
+
 func payCashOut(t *testing.T, server *Server, cookie *http.Cookie, body map[string]interface{}) (int, map[string]interface{}) {
 	t.Helper()
 	if body == nil {
@@ -95,6 +104,7 @@ func TestPayout_FirstCashOutNeedsVenmoUsername(t *testing.T) {
 	server := newTestServer(t)
 	cookie, userID := loginUser(t, server, "5557300001")
 	a := seedProvenPendingRebate(t, server, userID, 400)
+	server.db.Exec("UPDATE users SET venmo_username = '' WHERE id = ?", userID)
 
 	code, body := payCashOut(t, server, cookie, nil)
 	if code != http.StatusBadRequest || body["code"] != "venmo_required" {
@@ -507,8 +517,8 @@ func TestPayout_EarningsStatesAndTotals(t *testing.T) {
 			t.Errorf("rebate %d: checked row has no available_on date", id)
 		}
 	}
-	if e["venmo_username"] != "" {
-		t.Errorf("venmo_username: got %v, want empty", e["venmo_username"])
+	if e["venmo_username"] != "testshopper" {
+		t.Errorf("venmo_username: got %v, want testshopper", e["venmo_username"])
 	}
 }
 
@@ -528,9 +538,10 @@ func TestPayout_IssuedIsNotPaid(t *testing.T) {
 	}
 }
 
-// payBrandFunded makes the rebate's deal brand-owned and, when funded, writes
-// the brand ledger's rebate_paid row for its acceptance (lane/money-ledger).
-func payBrandFunded(t *testing.T, server *Server, rebateID int64, funded bool) {
+// payLedger makes the rebate's deal brand-owned and writes the brand ledger
+// rows for its acceptance (lane/money-ledger): a rebate_hold when hold is
+// true, and a rebate_paid when paid is true.
+func payLedger(t *testing.T, server *Server, rebateID int64, hold, paid bool) {
 	t.Helper()
 	var brandID int64
 	if err := server.db.QueryRow(`INSERT INTO brand_users (email, password_hash, company_name)
@@ -542,36 +553,134 @@ func payBrandFunded(t *testing.T, server *Server, rebateID int64, funded bool) {
 	if _, err := server.db.Exec("UPDATE brand_deals SET brand_user_id = ? WHERE id = ?", brandID, dealID); err != nil {
 		t.Fatalf("own deal: %v", err)
 	}
-	if funded {
+	for _, row := range []struct {
+		on  bool
+		typ string
+	}{{hold, "rebate_hold"}, {paid, "rebate_paid"}} {
+		if !row.on {
+			continue
+		}
 		if _, err := server.db.Exec(`INSERT INTO brand_transactions (brand_user_id, type, amount_cents, swap_event_id)
-			VALUES (?, 'rebate_paid', 100, ?)`, brandID, eventID); err != nil {
-			t.Fatalf("insert rebate_paid: %v", err)
+			VALUES (?, ?, 100, ?)`, brandID, row.typ, eventID); err != nil {
+			t.Fatalf("insert %s: %v", row.typ, err)
 		}
 	}
 }
 
-// A brand-owned rebate is payable only after the brand ledger paid it.
-func TestPayout_BrandRebateNeedsLedgerPayment(t *testing.T) {
+// A rebate the brand ledger holds is payable only after the ledger paid it.
+// A rebate with no hold (accepted before the ledger, or a house deal) is not
+// gated, so it is never frozen.
+func TestPayout_HeldRebateNeedsLedgerPayment(t *testing.T) {
 	server := newTestServer(t)
 	cookie, userID := loginUser(t, server, "5557300022")
 	server.db.Exec("UPDATE users SET venmo_username = 'alexm' WHERE id = ?", userID)
-	unfunded := seedProvenPendingRebate(t, server, userID, 100)
-	payBrandFunded(t, server, unfunded, false)
-	funded := seedProvenPendingRebate(t, server, userID, 200)
-	payBrandFunded(t, server, funded, true)
+	heldUnpaid := seedProvenPendingRebate(t, server, userID, 100)
+	payLedger(t, server, heldUnpaid, true, false)
+	heldPaid := seedProvenPendingRebate(t, server, userID, 200)
+	payLedger(t, server, heldPaid, true, true)
+	preLedger := seedProvenPendingRebate(t, server, userID, 300)
+	payLedger(t, server, preLedger, false, false)
+	ffNoHold := reb7SeedRebate(t, server, userID, 400, "verified", "-31 days")
 
-	if e := payEarnings(t, server, cookie); payNum(e, "available_cents") != 200 {
-		t.Errorf("available: got %v, want 200 (the unfunded rebate is not available)", e["available_cents"])
+	if e := payEarnings(t, server, cookie); payNum(e, "available_cents") != 900 {
+		t.Errorf("available: got %v, want 900 (only the held, unpaid rebate waits)", e["available_cents"])
 	}
 	code, body := payCashOut(t, server, cookie, nil)
-	if code != http.StatusOK || payNum(body, "total_cents") != 200 {
-		t.Fatalf("cash out: got %d %v, want 200 cents", code, body)
+	if code != http.StatusOK || payNum(body, "total_cents") != 900 {
+		t.Fatalf("cash out: got %d %v, want 900 cents", code, body)
 	}
-	if payRebatePayoutID(t, server, unfunded).Valid {
-		t.Error("unfunded brand rebate was assigned to a payout")
+	if payRebatePayoutID(t, server, heldUnpaid).Valid {
+		t.Error("held rebate the brand has not paid was assigned to a payout")
 	}
-	if !payRebatePayoutID(t, server, funded).Valid {
-		t.Error("funded brand rebate was not assigned")
+	for _, id := range []int64{heldPaid, preLedger, ffNoHold} {
+		if !payRebatePayoutID(t, server, id).Valid {
+			t.Errorf("rebate %d was not assigned", id)
+		}
+	}
+}
+
+// Rows marked 'issued' before payouts existed were paid outside the app: the
+// boot backfill makes them 'paid' once and leaves payout-assigned rows alone.
+func TestPayout_LegacyIssuedBackfilledToPaid(t *testing.T) {
+	server := newTestServer(t)
+	_, userID := loginUser(t, server, "5557300023")
+	legacy := reb7SeedRebate(t, server, userID, 250, "issued", "")
+	server.db.Exec("UPDATE swap_rebates SET issued_at = datetime('now', '-3 days') WHERE id = ?", legacy)
+	cookie, other := loginUser(t, server, "5557300024")
+	_, sending := payStartPayout(t, server, cookie, other, 100)
+
+	for i := 0; i < 2; i++ {
+		if err := initDB(server.db.DB); err != nil {
+			t.Fatalf("initDB #%d: %v", i+1, err)
+		}
+	}
+	if s := reb7Status(t, server, legacy); s != "paid" {
+		t.Errorf("legacy issued rebate: got %q, want paid", s)
+	}
+	var same bool
+	server.db.QueryRow("SELECT paid_at = issued_at FROM swap_rebates WHERE id = ?", legacy).Scan(&same)
+	if !same {
+		t.Error("legacy paid_at should be its issued_at")
+	}
+	if s := reb7Status(t, server, sending); s != "issued" {
+		t.Errorf("rebate in a sending payout: got %q, want issued", s)
+	}
+}
+
+// Fixing the Venmo username also redirects a payout that is still sending.
+func TestPayout_UsernameFixUpdatesSendingPayout(t *testing.T) {
+	server := newTestServer(t)
+	cookie, userID := loginUser(t, server, "5557300025")
+	payoutID, _ := payStartPayout(t, server, cookie, userID, 400)
+
+	code, body := payCashOut(t, server, cookie, map[string]interface{}{"venmo_username": "alex-morgan"})
+	if code != http.StatusOK || payNum(body, "payout_id") != payoutID || body["venmo_username"] != "alex-morgan" {
+		t.Errorf("fix: got %d %v, want the same payout to @alex-morgan", code, body)
+	}
+	var to string
+	server.db.QueryRow("SELECT venmo_username FROM payouts WHERE id = ?", payoutID).Scan(&to)
+	if to != "alex-morgan" {
+		t.Errorf("payout username: got %q, want alex-morgan", to)
+	}
+}
+
+// The admin cannot start a payout for a shopper with nowhere to send it.
+func TestPayout_AdminRefusedWithoutVenmo(t *testing.T) {
+	server := newTestServer(t)
+	admin := loginAdmin(t, server)
+	_, userID := loginUser(t, server, "5557300026")
+	a := seedProvenPendingRebate(t, server, userID, 100)
+	server.db.Exec("UPDATE users SET venmo_username = '' WHERE id = ?", userID)
+
+	code, body := reb8Post(t, server, admin, map[string]interface{}{"user_id": userID})
+	if code != http.StatusConflict {
+		t.Errorf("POST: got %d %v, want 409", code, body)
+	}
+	if payRebatePayoutID(t, server, a).Valid || reb7Status(t, server, a) != "pending" {
+		t.Error("rebate changed despite the refusal")
+	}
+	if n := payCount(t, server, "SELECT COUNT(*) FROM payouts"); n != 0 {
+		t.Errorf("payouts: got %d, want 0", n)
+	}
+}
+
+// A transfer id stored twice is a unique violation, which markPayoutSent
+// answers with 409 (a concurrent Mark sent can reach the UPDATE).
+func TestPayout_TransferRefUniqueViolationDetected(t *testing.T) {
+	server := newTestServer(t)
+	c1, u1 := loginUser(t, server, "5557300027")
+	c2, u2 := loginUser(t, server, "5557300028")
+	p1, _ := payStartPayout(t, server, c1, u1, 100)
+	p2, _ := payStartPayout(t, server, c2, u2, 100)
+	if _, err := server.db.Exec("UPDATE payouts SET transfer_ref = 'dup' WHERE id = ?", p1); err != nil {
+		t.Fatalf("first ref: %v", err)
+	}
+	_, err := server.db.Exec("UPDATE payouts SET transfer_ref = 'dup' WHERE id = ?", p2)
+	if !isUniqueViolation(err) {
+		t.Errorf("duplicate ref: got %v, want a unique violation", err)
+	}
+	if isUniqueViolation(nil) || isUniqueViolation(fmt.Errorf("other")) {
+		t.Error("isUniqueViolation is true for a non-violation")
 	}
 }
 

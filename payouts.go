@@ -11,6 +11,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 // Payouts (build requirement 3). A payout groups a shopper's verified, due
@@ -32,7 +34,16 @@ var (
 	errNothingToPay = errors.New("nothing to pay")
 	// errPayoutMismatch: the due rebates differ from what the caller saw.
 	errPayoutMismatch = errors.New("payout list changed")
+	// errNoVenmo: the user has saved no Venmo username, so there is nowhere
+	// to send the money.
+	errNoVenmo = errors.New("no Venmo username")
 )
+
+// isUniqueViolation reports a PostgreSQL unique_violation (23505).
+func isUniqueViolation(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == "23505"
+}
 
 // payoutAssignment is what assignPayout did.
 type payoutAssignment struct {
@@ -105,6 +116,9 @@ func assignPayout(tx *PGTx, userID string, rebateIDs []int64, expectedTotal *int
 
 	if err := tx.QueryRow("SELECT COALESCE(venmo_username,'') FROM users WHERE id = ?", userID).Scan(&out.VenmoUsername); err != nil {
 		return out, err
+	}
+	if out.VenmoUsername == "" {
+		return out, errNoVenmo
 	}
 	if err := tx.QueryRow(`INSERT INTO payouts (user_id, amount_cents, venmo_username, status, requested_by)
 		VALUES (?, ?, ?, 'sending', ?) RETURNING id`, userID, out.TotalCents, out.VenmoUsername, requestedBy).Scan(&out.PayoutID); err != nil {
@@ -190,6 +204,11 @@ func (s *Server) handleCashOut(w http.ResponseWriter, r *http.Request) {
 			dbError(w, err, "Cash out failed")
 			return
 		}
+		// A fixed username also redirects a payout not yet sent.
+		if _, err := tx.Exec("UPDATE payouts SET venmo_username = ? WHERE user_id = ? AND status = 'sending'", u, session.UserID); err != nil {
+			dbError(w, err, "Cash out failed")
+			return
+		}
 	} else {
 		var saved string
 		if err := tx.QueryRow("SELECT COALESCE(venmo_username,'') FROM users WHERE id = ?", session.UserID).Scan(&saved); err != nil {
@@ -206,6 +225,9 @@ func (s *Server) handleCashOut(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case errors.Is(err, errPayoutMismatch):
 		writeJSON(w, http.StatusConflict, map[string]string{"error": "Your balance changed. Check it and try again."})
+		return
+	case errors.Is(err, errNoVenmo):
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Where should we send it? Add your Venmo username.", "code": "venmo_required"})
 		return
 	case errors.Is(err, errNothingToPay):
 		// Nothing new is due. A payout already on its way answers the repeat.
@@ -417,6 +439,10 @@ func (s *Server) markPayoutSent(w http.ResponseWriter, adminID string, id int64,
 	}
 	if _, err := tx.Exec(`UPDATE payouts SET status = 'paid', transfer_ref = ?, settled_at = NOW(), settled_by = ?
 		WHERE id = ? AND status = 'sending'`, ref, adminID, id); err != nil {
+		if isUniqueViolation(err) { // a concurrent call recorded this ref on another payout
+			writeJSON(w, http.StatusConflict, map[string]string{"error": "That transfer id is already recorded on another payout."})
+			return
+		}
 		dbError(w, err, "Failed to update payout")
 		return
 	}

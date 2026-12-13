@@ -31,6 +31,7 @@ func seedPayoutClaim(t *testing.T, server *Server, rebateID int64, status, heldU
 // seedSwapClaim adds a receipt and a swap_claims row for one swap event.
 func seedSwapClaim(t *testing.T, server *Server, userID string, swapEventID, dealID int64, status, heldUntil string) {
 	t.Helper()
+	ensureTestVenmo(t, server, userID)
 	receiptRes, err := server.db.Exec(`INSERT INTO receipts (user_id, image_hash, status) VALUES (?, ?, 'processed')`,
 		userID, fmt.Sprintf("payout_claim_%d_%s", swapEventID, userID))
 	if err != nil {
