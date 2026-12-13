@@ -9,7 +9,6 @@
 //   - Online/offline tracking
 // =============================================================================
 
-import { forgetTrip } from '../tripStore'
 import { useState, useRef, useEffect, useCallback } from 'react'
 import { clerkSignOut, setClerkExchangeHandler, setClerkResolving } from '../auth/clerkToken'
 import { forgetSignedInUser } from '../auth/userLocalState'
@@ -239,8 +238,6 @@ export function useAuthState(options: UseAuthStateOptions) {
       forgetSignedInUser()
       await forgetThisDevice()
       clearPendingInvites()
-      // The remembered trip belongs to this account.
-      forgetTrip()
       // Check-offs waiting to sync belong to this account; the next person must not send them.
       await clearOfflineQueue()
       await clerkSignOut()

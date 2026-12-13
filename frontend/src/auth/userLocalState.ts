@@ -37,6 +37,7 @@ const USER_KEYS = [
   'groflo_pending_nudge_dismissed_cents',
   'groflo_first_swap',
   'onboarding_complete',
+  'groflo_trip_id', // the trip the next receipt proves (tripStore.ts)
 ]
 
 // localStorage key prefixes that belong to the signed-in person (one key per store).
