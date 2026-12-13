@@ -374,7 +374,7 @@ func TestNewTests_AdminPayouts_PostNoNeedingRebates(t *testing.T) {
 	cookie, _ := loginUser(t, server, "3104861833")
 
 	// POST for a user with no pending rebates — should succeed with 0 updated
-	rr := doRequest(server.handleAdminPayouts, "POST", "/api/admin/payouts",
+	rr := adminStartReq(server,
 		map[string]interface{}{"user_id": "user-99999"}, []*http.Cookie{cookie})
 	if rr.Code != http.StatusOK {
 		t.Fatalf("POST for non-existing user: got %d, want 200", rr.Code)
@@ -438,7 +438,7 @@ func TestNewTests_AdminPayouts_MultiplePendingRebates(t *testing.T) {
 	}
 
 	// POST to mark all as issued
-	rr = doRequest(server.handleAdminPayouts, "POST", "/api/admin/payouts",
+	rr = adminStartReq(server,
 		map[string]interface{}{"user_id": regularUser.ID}, []*http.Cookie{adminCookie})
 	if rr.Code != http.StatusOK {
 		t.Fatalf("POST payouts: got %d, want 200", rr.Code)
@@ -462,11 +462,11 @@ func TestNewTests_AdminPayouts_PostInvalidJSON(t *testing.T) {
 	cookie, _ := loginUser(t, server, "3104861833")
 
 	// Send request with wrong content type (decodeJSON checks Content-Type)
-	req := httptest.NewRequest("POST", "/api/admin/payouts", bytes.NewReader([]byte("not json")))
+	req := httptest.NewRequest("POST", "/api/admin/payouts/start", bytes.NewReader([]byte("not json")))
 	req.Header.Set("Content-Type", "text/plain")
 	req.AddCookie(cookie)
 	rr := httptest.NewRecorder()
-	server.handleAdminPayouts(rr, req)
+	server.handleAdminPayoutAction(rr, req)
 
 	if rr.Code != http.StatusUnsupportedMediaType {
 		t.Errorf("Wrong content-type: got %d, want 415", rr.Code)

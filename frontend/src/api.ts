@@ -60,20 +60,34 @@ export async function fetchAPI<T = Record<string, unknown>>(
   }
 }
 
+/**
+ * newAttemptKey names one attempt of a money action (Cash out, Start
+ * payout) for the server's idempotency check. Keep it until the server
+ * answers; a retry after no answer reuses it.
+ */
+export function newAttemptKey(): string {
+  const c = globalThis.crypto as Crypto | undefined
+  if (c?.randomUUID) return c.randomUUID()
+  return `k-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`
+}
+
 export interface ActionResult {
   ok: boolean
   status: number
   error?: string
+  /** The JSON body of a successful answer, only when readBody was asked for. */
+  data?: unknown
 }
 
 /**
- * Fetch wrapper for actions that don't need a JSON body back (delete, clear, etc.).
- * Returns { ok, status, error? }. Automatically calls onSessionExpired on 401.
+ * Fetch wrapper for actions (delete, clear, etc.). Returns { ok, status,
+ * error? }, plus the JSON body as data when readBody is set. Status 0 means
+ * the request never got an answer. Automatically calls onSessionExpired on 401.
  */
 export async function fetchAction(
   url: string,
   options?: RequestInit,
-  { quiet401 = false }: { quiet401?: boolean } = {},
+  { quiet401 = false, readBody = false }: { quiet401?: boolean; readBody?: boolean } = {},
 ): Promise<ActionResult> {
   let res: Response
   try {
@@ -89,5 +103,8 @@ export async function fetchAction(
     const errData = await res.json().catch(() => null)
     return { ok: false, status: res.status, error: errData?.error || `Error ${res.status}` }
   }
-  return { ok: true, status: res.status }
+  if (!readBody) return { ok: true, status: res.status }
+  let data: unknown
+  try { data = await res.json() } catch { data = undefined }
+  return { ok: true, status: res.status, data }
 }

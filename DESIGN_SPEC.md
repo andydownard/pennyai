@@ -24,8 +24,9 @@ Settings is its own screen, reached from the Settings item in the menu (gear ico
 3. "Learn from my choices" toggle. Off means off on the server: nothing is learned or used, but allergies and diets still apply (2026-12-13). `POST /api/penny/forget` removes one learned fact for good; the "What Penny knows" Forget control is not built yet.
 4. "Reorder list by how I shop" toggle
 5. "Show sponsored deals" toggle, subtitle "Brands pay to suggest a swap. Each one is labeled." (`penny_deals`; on by default, owner decision 2026-12-13). Off means the server offers, restores and accepts no paid swap.
-6. "Allergies and diets" row, subtitle "Penny keeps these out of your swaps" (G30, Y13). It opens the Allergies and diets sheet, filled from `GET /api/preferences`; a save toasts "Got it. I'll remember that."
-7. Convenience/savings slider (only when autotune OFF, at bottom). It matches its labels: the Savings end shows every deal, the convenience end (0 to 33) only deals worth more than $1.
+6. "Household nudges" toggle (bell icon), subtitle "Get a note when someone in your household starts shopping or adds items. Nothing else." Off by default, and per device: the server holds whether this device is on. Turning it on is the only time the browser asks for notification permission; a "no", or notifications already blocked, changes the subtitle to "Turn on notifications for Groflo in your phone settings." A failed save toasts "Something went wrong. Try again." Hidden where the browser has no web push (Safari on iPhone outside a Home Screen app) or while the server has nudges off. Build requirement 8; see DEPLOYMENT.md "Household nudges".
+7. "Allergies and diets" row, subtitle "Penny keeps these out of your swaps" (G30, Y13). It opens the Allergies and diets sheet, filled from `GET /api/preferences`; a save toasts "Got it. I'll remember that."
+8. Convenience/savings slider (only when autotune OFF, at bottom). It matches its labels: the Savings end shows every deal, the convenience end (0 to 33) only deals worth more than $1.
 
 Autotune ON → slider hidden. Autotune OFF → slider appears with CSS transition (max-height 0.3s + opacity 0.25s). Do NOT use display:none toggling.
 

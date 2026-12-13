@@ -386,8 +386,8 @@ func (s *Server) handleSwapAction(w http.ResponseWriter, req ParseAndAddRequest,
 		// against; NULL when the rebate holds nothing.
 		if _, err := tx.Exec(
 			`INSERT INTO swap_rebates (user_id, swap_event_id, deal_id, amount_cents, status, reserved_cents, reserved_until,
-			                           accept_fee_cents, fee_booked)
-			 VALUES (?, ?, ?, ?, ?, ?, CASE WHEN ? > 0 THEN NOW() + make_interval(secs => ?) END, ?, ?)`,
+			                           accept_fee_cents, fee_booked, ledger_required)
+			 VALUES (?, ?, ?, ?, ?, ?, CASE WHEN ? > 0 THEN NOW() + make_interval(secs => ?) END, ?, ?, TRUE)`,
 			session.UserID, swapEventID, req.SwapDealID, rebateAmount, rebateStatus, reserveCents,
 			reserveCents, fullyFreeReservationTTL.Seconds(), swapAcceptFeeCents, 1,
 		); err != nil {

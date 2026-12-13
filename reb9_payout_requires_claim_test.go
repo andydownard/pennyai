@@ -31,6 +31,7 @@ func seedPayoutClaim(t *testing.T, server *Server, rebateID int64, status, heldU
 // seedSwapClaim adds a receipt and a swap_claims row for one swap event.
 func seedSwapClaim(t *testing.T, server *Server, userID string, swapEventID, dealID int64, status, heldUntil string) {
 	t.Helper()
+	ensureTestVenmo(t, server, userID)
 	receiptRes, err := server.db.Exec(`INSERT INTO receipts (user_id, image_hash, status) VALUES (?, ?, 'processed')`,
 		userID, fmt.Sprintf("payout_claim_%d_%s", swapEventID, userID))
 	if err != nil {
@@ -140,7 +141,7 @@ func TestREB9_ExactSetRejectsUnprovenRebate(t *testing.T) {
 	_, userID := loginUser(t, server, "5557090008")
 	unproven := reb7SeedRebate(t, server, userID, 300, "pending", "")
 
-	rr := doRequest(server.handleAdminPayouts, "POST", "/api/admin/payouts",
+	rr := adminStartReq(server,
 		map[string]interface{}{"user_id": userID, "rebate_ids": []int64{unproven}}, []*http.Cookie{admin})
 	if rr.Code != http.StatusConflict {
 		t.Errorf("POST unproven id: got %d, want 409: %s", rr.Code, rr.Body.String())

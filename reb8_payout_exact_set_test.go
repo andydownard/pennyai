@@ -11,7 +11,7 @@ import (
 
 func reb8Post(t *testing.T, server *Server, cookie *http.Cookie, body map[string]interface{}) (int, map[string]interface{}) {
 	t.Helper()
-	rr := doRequest(server.handleAdminPayouts, "POST", "/api/admin/payouts", body, []*http.Cookie{cookie})
+	rr := adminStartReq(server, body, []*http.Cookie{cookie})
 	return rr.Code, parseJSON(rr)
 }
 
@@ -240,10 +240,10 @@ func TestREB8_PostRequiresAdmin(t *testing.T) {
 	a := seedProvenPendingRebate(t, server, userID, 100)
 
 	body := map[string]interface{}{"user_id": userID, "rebate_ids": []int64{a}}
-	if rr := doRequest(server.handleAdminPayouts, "POST", "/api/admin/payouts", body, nil); rr.Code != http.StatusUnauthorized {
+	if rr := adminStartReq(server, body, nil); rr.Code != http.StatusUnauthorized {
 		t.Errorf("no session: got %d, want 401", rr.Code)
 	}
-	if rr := doRequest(server.handleAdminPayouts, "POST", "/api/admin/payouts", body, []*http.Cookie{userCookie}); rr.Code != http.StatusForbidden {
+	if rr := adminStartReq(server, body, []*http.Cookie{userCookie}); rr.Code != http.StatusForbidden {
 		t.Errorf("normal user: got %d, want 403", rr.Code)
 	}
 	if s := reb7Status(t, server, a); s != "pending" {

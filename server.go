@@ -102,6 +102,7 @@ func loadConfig() Config {
 		DatabaseURL:         databaseURL,
 		WebhookBaseURL:      os.Getenv("WEBHOOK_BASE_URL"), // e.g. "https://groflo.rallytasks.com"
 		EmailWebhookSecret:  os.Getenv("EMAIL_WEBHOOK_SECRET"),
+		VAPID:               vapidFromEnv(os.Getenv),
 		AppBaseURL:          appBaseURL(os.Getenv),
 		SecureCookies:       os.Getenv("RAILWAY_ENVIRONMENT_NAME") != "",
 		TestMode:            os.Getenv("TEST_MODE") == "true",
@@ -116,6 +117,7 @@ func loadConfig() Config {
 		AdminClerkUserIDs:   splitCSV(os.Getenv("ADMIN_CLERK_USER_IDS")),
 		GeminiAPIKey:        os.Getenv("GEMINI_API_KEY"),
 		OpenAIAPIKey:        os.Getenv("OPENAI_API_KEY"),
+		ShopperCashoutEnabled: os.Getenv("SHOPPER_CASHOUT_ENABLED") == "1",
 	}
 }
 
@@ -216,6 +218,9 @@ func bootProblems(cfg Config, getenv func(string) string) (fatal []string, warni
 	}
 	if cfg.StripeSecretKey != "" && cfg.StripeWebhookSecret == "" {
 		warnings = append(warnings, "STRIPE_SECRET_KEY is set but STRIPE_WEBHOOK_SECRET is empty: deposits will be charged but never credited. Set STRIPE_WEBHOOK_SECRET.")
+	}
+	if problem := vapidFromEnv(getenv).problem; problem != "" {
+		warnings = append(warnings, problem)
 	}
 	return fatal, warnings
 }
@@ -358,6 +363,12 @@ func main() {
 	// Build "Download my data" files; purge deleted accounts after 30 days.
 	server.startAccountDataJobs()
 
+	// Household nudges: "added N items" once a member's burst of adds settles.
+	// Off (no goroutine) unless the VAPID settings are set and valid.
+	if server.config.pushOn() {
+		go tickLoop("householdNudges", time.Tick(time.Minute), func() { server.sendAddedNudges(server.dbNow()) })
+	}
+
 	http.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 
@@ -410,6 +421,8 @@ func main() {
 	http.HandleFunc("/api/account/export/download", server.handleAccountExportDownload)
 	http.HandleFunc("/api/account/delete", server.handleAccountDelete)
 	http.HandleFunc("/api/join", server.handleJoin)
+	http.HandleFunc("/api/household/nudges", server.handleHouseholdNudges)
+	http.HandleFunc("/api/household/at-store", server.handleAtStore)
 	http.HandleFunc("/api/email", server.handleEmailWebhook)
 	http.HandleFunc("/api/referral", server.handleReferral)
 	http.HandleFunc("/api/referral/redeem", server.handleReferralRedeem)
@@ -434,6 +447,7 @@ func main() {
 		server.handleAdminDeals(w, r)
 	})
 	http.HandleFunc("/api/admin/payouts", server.handleAdminPayouts)
+	http.HandleFunc("/api/admin/payouts/", server.handleAdminPayoutAction)
 	http.HandleFunc("/api/admin/business-metrics", server.handleBusinessMetrics)
 	http.HandleFunc("/api/admin/churn-risk", server.handleChurnRisk)
 	http.HandleFunc("/api/admin/cohort-analysis", server.handleCohortAnalysis)

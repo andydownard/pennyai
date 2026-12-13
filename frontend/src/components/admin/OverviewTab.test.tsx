@@ -34,10 +34,10 @@ function setup(over: Partial<React.ComponentProps<typeof OverviewTab>> = {}) {
   return props
 }
 
-function stubFetch(handler: (url: string, init?: RequestInit) => { ok: boolean; body?: unknown }) {
+function stubFetch(handler: (url: string, init?: RequestInit) => { ok: boolean; body?: unknown; status?: number }) {
   const f = vi.fn((url: string, init?: RequestInit) => {
     const r = handler(url, init)
-    return Promise.resolve({ ok: r.ok, json: () => Promise.resolve(r.body) } as Response)
+    return Promise.resolve({ ok: r.ok, status: r.status ?? (r.ok ? 200 : 500), json: () => Promise.resolve(r.body) } as Response)
   })
   vi.stubGlobal('fetch', f)
   return f
@@ -114,48 +114,64 @@ describe('OverviewTab', () => {
       expect(screen.queryByText('Pending Payouts')).not.toBeInTheDocument()
     })
 
-    it('Mark Paid posts the user once, removes the row and toasts', async () => {
+    it('Start payout posts the user once, removes the row and toasts', async () => {
       const f = stubFetch(() => ({ ok: true }))
       const p = setup({ payouts: [payout()] })
-      fireEvent.click(screen.getByRole('button', { name: 'Mark Paid' }))
+      fireEvent.click(screen.getByRole('button', { name: 'Start payout' }))
       await waitFor(() => expect(p.onPayoutsChange).toHaveBeenCalledTimes(1))
       expect(f).toHaveBeenCalledTimes(1)
-      expect(f).toHaveBeenCalledWith('/api/admin/payouts', expect.objectContaining({ method: 'POST', body: JSON.stringify({ user_id: 'u-9', expected_total_cents: 1250 }) }))
+      expect(f).toHaveBeenCalledWith('/api/admin/payouts/start', expect.objectContaining({ method: 'POST' }))
+      expect(JSON.parse(f.mock.calls[0][1]!.body as string)).toEqual({ user_id: 'u-9', venmo_username: '', idempotency_key: expect.any(String), expected_total_cents: 1250 })
       const updater = vi.mocked(p.onPayoutsChange).mock.calls[0][0]
       expect(updater([payout(), payout({ user_id: 'u-10' })])).toEqual([payout({ user_id: 'u-10' })])
-      expect(p.showToast).toHaveBeenCalledWith('Marked $12.50 as paid for Pat')
+      expect(p.showToast).toHaveBeenCalledWith('Started a $12.50 payout for Pat. Claim it in Sending before you send anything in Venmo.')
     })
 
-    it('Mark Paid sends the rebate ids it showed', async () => {
+    it('Start payout sends the rebate ids it showed', async () => {
       const f = stubFetch(() => ({ ok: true }))
-      const shown = { ...payout({ total_cents: 1200 }), rebate_ids: [3, 4] }
+      const shown = { ...payout({ total_cents: 1200 }), rebate_ids: [3, 4], venmo_username: 'alexm' }
       const p = setup({ payouts: [shown] })
-      fireEvent.click(screen.getByRole('button', { name: 'Mark Paid' }))
+      fireEvent.click(screen.getByRole('button', { name: 'Start payout' }))
       await waitFor(() => expect(p.onPayoutsChange).toHaveBeenCalledTimes(1))
       expect(f).toHaveBeenCalledTimes(1)
-      expect(JSON.parse(f.mock.calls[0][1]!.body as string)).toEqual({ user_id: 'u-9', rebate_ids: [3, 4], expected_total_cents: 1200 })
+      expect(JSON.parse(f.mock.calls[0][1]!.body as string)).toEqual({ user_id: 'u-9', venmo_username: 'alexm', idempotency_key: expect.any(String), rebate_ids: [3, 4], expected_total_cents: 1200 })
     })
 
-    it('a double-click on Mark Paid sends one request', async () => {
+    it('a double-click on Start payout sends one request', async () => {
       let release: (v: Response) => void = () => {}
       const f = vi.fn(() => new Promise<Response>(r => { release = r }))
       vi.stubGlobal('fetch', f)
       setup({ payouts: [payout()] })
-      const btn = screen.getByRole('button', { name: 'Mark Paid' })
+      const btn = screen.getByRole('button', { name: 'Start payout' })
       fireEvent.click(btn)
       fireEvent.click(btn)
-      expect(f).toHaveBeenCalledTimes(1)
-      expect(screen.getByRole('button', { name: 'Marking…' })).toBeDisabled()
-      release({ ok: true } as Response)
-      await waitFor(() => expect(screen.queryByRole('button', { name: 'Marking…' })).toBeNull())
+      await waitFor(() => expect(f).toHaveBeenCalledTimes(1))
+      expect(screen.getByRole('button', { name: 'Starting…' })).toBeDisabled()
+      release({ ok: true, status: 200, json: () => Promise.resolve({}) } as Response)
+      await waitFor(() => expect(screen.queryByRole('button', { name: 'Starting…' })).toBeNull())
     })
 
-    it('a failed Mark Paid toasts an error and keeps the row', async () => {
-      stubFetch(() => ({ ok: false }))
-      const p = setup({ payouts: [payout()] })
-      fireEvent.click(screen.getByRole('button', { name: 'Mark Paid' }))
-      await waitFor(() => expect(p.showToast).toHaveBeenCalledWith('Failed to mark as paid', 'error'))
+    it('a refused Start payout toasts the server text, keeps the row and reloads both lists on 409', async () => {
+      stubFetch(() => ({ ok: false, status: 409, body: { error: 'Payout list changed. Reload and try again.' } }))
+      const onRefreshPayouts = vi.fn()
+      const p = setup({ payouts: [payout()], onRefreshPayouts })
+      fireEvent.click(screen.getByRole('button', { name: 'Start payout' }))
+      await waitFor(() => expect(p.showToast).toHaveBeenCalledWith('Payout list changed. Reload and try again.', 'error'))
+      expect(onRefreshPayouts).toHaveBeenCalledTimes(1)
       expect(p.onPayoutsChange).not.toHaveBeenCalled()
+    })
+
+    it('after no answer, Start payout says so and retries with the same key', async () => {
+      let calls = 0
+      const f = vi.fn(() => (++calls === 1 ? Promise.reject(new TypeError('offline')) : Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({}) } as Response)))
+      vi.stubGlobal('fetch', f)
+      const p = setup({ payouts: [payout()] })
+      fireEvent.click(screen.getByRole('button', { name: 'Start payout' }))
+      await waitFor(() => expect(p.showToast).toHaveBeenCalledWith('No answer from the server. Try Start payout again.', 'error'))
+      fireEvent.click(await screen.findByRole('button', { name: 'Start payout' }))
+      await waitFor(() => expect(p.onPayoutsChange).toHaveBeenCalledTimes(1))
+      const key = (i: number) => JSON.parse((f.mock.calls[i] as unknown as [string, RequestInit])[1].body as string).idempotency_key
+      expect(key(1)).toBe(key(0))
     })
   })
 
