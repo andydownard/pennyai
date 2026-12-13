@@ -1,14 +1,15 @@
 # Groflo Brand Portal (frontend-brand)
 
-> The B2B dashboard (no host attached as of 2026-10-03; previously `brands.groflo.io`) where CPG brand managers create deals, view competitive intel, and fund their accounts.
+> The B2B dashboard, served at `https://groflo.rallytasks.com/brand/` (`{APP_BASE_URL}/brand/`, owner decision 2026-12-13), where CPG brand managers create deals, view competitive intel, and fund their accounts.
 
 ## Architecture
 
 - **Frontend**: React/TypeScript single-page app (`App.tsx` + components), Vite build
 - **Backend**: Same Go server as consumer app, routes prefixed with `/brand/`
 - **Auth**: Email/password with `brand_users` table (separate from consumer `users`)
-- **Build output**: `../static-brand/` (served by Go from the brand-portal host; none is attached as of 2026-10-03)
-- **Dev server**: `http://localhost:5174`, proxies `/brand/*` to Go backend at `:8080`
+- **Build output**: `../static-brand/`, built with Vite `base: '/brand/'` and served by Go under `/brand/` (`registerBrandPortal` in `brand_portal_static.go`): files as-is, other extensionless paths get `index.html`, dot paths and missing files get 404. Brand API routes are registered more specifically and always win. A `brand(s).*` host, if ever attached, still serves the portal at its root.
+- **Session cookie**: `brand_session`, `Path=/brand`, so the consumer app on the same host never receives it.
+- **Dev server**: `http://localhost:5174/brand/`, proxies the brand API paths to the Go backend at `:8080`
 
 ## Relationship to Consumer App (`frontend/`)
 
@@ -78,7 +79,10 @@ All routes prefixed with `/brand/`:
 | POST | `/brand/register` | Create brand account |
 | POST | `/brand/login` | Sign in |
 | POST | `/brand/logout` | Sign out |
-| GET | `/brand/me` | Current user + balance |
+| GET | `/brand/me` | Current user + balance (`verified`, `verify_email_sent`) |
+| GET, POST | `/brand/verify?token=` | From the verify email: GET shows a "Confirm my email" button, POST confirms |
+| POST | `/brand/verify/resend` | Resend the verify email (signed in; 3 per hour, not within 10 minutes) |
+| GET, POST | `/brand/unsubscribe?b=&s=` | Signed recap unsubscribe, no login: GET shows the button, POST opts out |
 | GET | `/brand/dashboard` | Aggregate metrics (deals, swaps, spend) |
 | GET | `/brand/deals` | List brand's deals with stats |
 | POST | `/brand/deals` | Create a deal |
@@ -94,7 +98,8 @@ All routes prefixed with `/brand/`:
 - Inline styles (same as consumer app — no CSS-in-JS libraries)
 - Functional components with hooks
 - `api<T>()` helper for typed fetch calls
-- Error handling: catch → display in form, `UNAUTHORIZED` → redirect to login
+- Error handling: catch → display in form or in the screen's alert with Try again. A 401 during a signed-in session returns to the login screen (`onAuthLost`); sign-out remounts the app through `Root` so nothing from the old session stays in memory, and the portal stays locked if sign-out fails
+- Dollar inputs are plain text, read with `parseDollarsToCents` (`money.ts`), never `parseFloat`
 
 ### Component Structure
 - Keep App.tsx as the router/layout shell
