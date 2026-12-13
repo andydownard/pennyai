@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"sync"
+	"sync/atomic"
 	"testing"
 )
 
@@ -45,6 +46,7 @@ var payKeySeq int
 // destination. Pass "idempotency_key" or "confirm_venmo_username" to override.
 func payCashOut(t *testing.T, server *Server, cookie *http.Cookie, body map[string]interface{}) (int, map[string]interface{}) {
 	t.Helper()
+	server.config.ShopperCashoutEnabled = true // tests of Cash out run with it open
 	if body == nil {
 		body = map[string]interface{}{}
 	}
@@ -65,22 +67,35 @@ func payCashOut(t *testing.T, server *Server, cookie *http.Cookie, body map[stri
 
 // adminStartReq posts Start payout with the user's saved Venmo username as
 // the one the admin saw, unless the body names one.
+// It also adds a fresh idempotency_key unless the body names one, and never
+// changes the caller's map (a test may post the same body twice).
 func adminStartReq(server *Server, body map[string]interface{}, cookies []*http.Cookie) *httptest.ResponseRecorder {
 	if body != nil {
-		if _, ok := body["venmo_username"]; !ok {
-			if uid, ok := body["user_id"].(string); ok {
-				body["venmo_username"] = savedVenmo(server, uid)
+		sent := make(map[string]interface{}, len(body)+2)
+		for k, v := range body {
+			sent[k] = v
+		}
+		if _, ok := sent["venmo_username"]; !ok {
+			if uid, ok := sent["user_id"].(string); ok {
+				sent["venmo_username"] = savedVenmo(server, uid)
 			}
 		}
+		if _, ok := sent["idempotency_key"]; !ok {
+			sent["idempotency_key"] = fmt.Sprintf("admin-key-%08d", atomic.AddInt64(&adminKeySeq, 1))
+		}
+		body = sent
 	}
 	return doRequest(server.handleAdminPayoutAction, "POST", "/api/admin/payouts/start", body, cookies)
 }
 
-// payAdminAction posts /api/admin/payouts/{id}/{action}. For "sent" it first
-// claims the payout as the same admin, as the admin page does.
+var adminKeySeq int64
+
+// payAdminAction posts /api/admin/payouts/{id}/{action}. For "sent" and
+// "failed" it first claims the payout as the same admin, as the admin page
+// does.
 func payAdminAction(t *testing.T, server *Server, cookie *http.Cookie, payoutID int64, action string, body map[string]interface{}) (int, map[string]interface{}) {
 	t.Helper()
-	if action == "sent" {
+	if action == "sent" || action == "failed" {
 		doRequest(server.handleAdminPayoutAction, "POST", fmt.Sprintf("/api/admin/payouts/%d/claim", payoutID), map[string]interface{}{}, []*http.Cookie{cookie})
 	}
 	return payPost(server, cookie, payoutID, action, body)
@@ -333,6 +348,7 @@ func TestPayout_ConcurrentAssignNeverDoubleAssigns(t *testing.T) {
 		ids = append(ids, seedProvenPendingRebate(t, server, userID, 100+i))
 	}
 
+	server.config.ShopperCashoutEnabled = true
 	var wg sync.WaitGroup
 	for i := 0; i < 8; i++ {
 		wg.Add(1)
@@ -630,73 +646,120 @@ func payLedger(t *testing.T, server *Server, rebateID int64, hold, paid bool, pa
 	}
 }
 
-// A rebate the brand ledger holds is payable only after the ledger paid it.
-// A rebate with no hold (accepted before the ledger, or a house deal) is not
-// gated, so it is never frozen.
-func TestPayout_HeldRebateNeedsLedgerPayment(t *testing.T) {
+// grandfather marks a rebate as accepted before the ledger (the old rules).
+func grandfather(t *testing.T, server *Server, rebateID int64) {
+	t.Helper()
+	if _, err := server.db.Exec("UPDATE swap_rebates SET ledger_required = FALSE WHERE id = ?", rebateID); err != nil {
+		t.Fatalf("grandfather: %v", err)
+	}
+}
+
+// Every new brand rebate needs the ledger's rebate_paid covering it in full.
+// Rebates accepted before the ledger (grandfathered, no hold) keep the old
+// rules; house deals move no brand money and are not gated.
+func TestPayout_BrandRebateNeedsFullLedgerPayment(t *testing.T) {
 	server := newTestServer(t)
 	cookie, userID := loginUser(t, server, "5557300022")
 	server.db.Exec("UPDATE users SET venmo_username = 'alexm' WHERE id = ?", userID)
-	heldUnpaid := seedProvenPendingRebate(t, server, userID, 100)
-	payLedger(t, server, heldUnpaid, true, false, 0)
-	heldPaid := seedProvenPendingRebate(t, server, userID, 200)
-	payLedger(t, server, heldPaid, true, true, 0)
-	preLedger := seedProvenPendingRebate(t, server, userID, 300)
-	payLedger(t, server, preLedger, false, false, 0)
-	ffNoHold := reb7SeedRebate(t, server, userID, 400, "verified", "-31 days")
-	underpaid := seedProvenPendingRebate(t, server, userID, 500)
-	payLedger(t, server, underpaid, true, true, 1)
+	newUnfunded := seedProvenPendingRebate(t, server, userID, 100)
+	payLedger(t, server, newUnfunded, false, false, 0)
+	newHeldUnpaid := seedProvenPendingRebate(t, server, userID, 110)
+	payLedger(t, server, newHeldUnpaid, true, false, 0)
+	newUnderpaid := seedProvenPendingRebate(t, server, userID, 120)
+	payLedger(t, server, newUnderpaid, true, true, 1)
+	newPaid := seedProvenPendingRebate(t, server, userID, 200)
+	payLedger(t, server, newPaid, true, true, 0)
+	oldNoHold := seedProvenPendingRebate(t, server, userID, 300)
+	payLedger(t, server, oldNoHold, false, false, 0)
+	grandfather(t, server, oldNoHold)
+	oldHeldUnpaid := seedProvenPendingRebate(t, server, userID, 130)
+	payLedger(t, server, oldHeldUnpaid, true, false, 0)
+	grandfather(t, server, oldHeldUnpaid)
+	house := reb7SeedRebate(t, server, userID, 400, "verified", "-31 days")
 
 	if e := payEarnings(t, server, cookie); payNum(e, "available_cents") != 900 {
-		t.Errorf("available: got %v, want 900 (only the held, unpaid rebate waits)", e["available_cents"])
+		t.Errorf("available: got %v, want 900", e["available_cents"])
 	}
 	code, body := payCashOut(t, server, cookie, nil)
 	if code != http.StatusOK || payNum(body, "total_cents") != 900 {
 		t.Fatalf("cash out: got %d %v, want 900 cents", code, body)
 	}
-	for _, id := range []int64{heldUnpaid, underpaid} {
+	for _, id := range []int64{newUnfunded, newHeldUnpaid, newUnderpaid, oldHeldUnpaid} {
 		if payRebatePayoutID(t, server, id).Valid {
 			t.Errorf("rebate %d the brand has not fully paid was assigned to a payout", id)
 		}
 	}
-	for _, id := range []int64{heldPaid, preLedger, ffNoHold} {
+	for _, id := range []int64{newPaid, oldNoHold, house} {
 		if !payRebatePayoutID(t, server, id).Valid {
 			t.Errorf("rebate %d was not assigned", id)
 		}
 	}
 }
 
-// Rows marked 'issued' before payouts existed were paid outside the app: the
-// boot backfill makes them 'paid' once and leaves payout-assigned rows alone.
-func TestPayout_LegacyIssuedBackfilledToPaid(t *testing.T) {
+// Rows that exist when ledger_required is added are grandfathered (FALSE);
+// rows written later need the ledger (TRUE). Booting again changes neither.
+func TestPayout_LedgerRequiredDefaultsForNewRowsOnly(t *testing.T) {
 	server := newTestServer(t)
 	_, userID := loginUser(t, server, "5557300023")
-	legacy := reb7SeedRebate(t, server, userID, 250, "issued", "")
-	server.db.Exec("UPDATE swap_rebates SET issued_at = datetime('now', '-3 days') WHERE id = ?", legacy)
-	cookie, other := loginUser(t, server, "5557300024")
-	_, sending := payStartPayout(t, server, cookie, other, 100)
-
+	old := reb7SeedRebate(t, server, userID, 100, "pending", "")
+	grandfather(t, server, old)
 	for i := 0; i < 2; i++ {
 		if err := initDB(server.db.DB); err != nil {
 			t.Fatalf("initDB #%d: %v", i+1, err)
 		}
 	}
-	if s := reb7Status(t, server, legacy); s != "paid" {
-		t.Errorf("legacy issued rebate: got %q, want paid", s)
-	}
-	var same bool
-	server.db.QueryRow("SELECT paid_at = issued_at FROM swap_rebates WHERE id = ?", legacy).Scan(&same)
-	if !same {
-		t.Error("legacy paid_at should be its issued_at")
-	}
-	if s := reb7Status(t, server, sending); s != "issued" {
-		t.Errorf("rebate in a sending payout: got %q, want issued", s)
+	fresh := reb7SeedRebate(t, server, userID, 100, "pending", "")
+	var oldReq, freshReq bool
+	server.db.QueryRow("SELECT ledger_required FROM swap_rebates WHERE id = ?", old).Scan(&oldReq)
+	server.db.QueryRow("SELECT ledger_required FROM swap_rebates WHERE id = ?", fresh).Scan(&freshReq)
+	if oldReq || !freshReq {
+		t.Errorf("ledger_required: old %v, new %v; want false, true", oldReq, freshReq)
 	}
 }
 
-// Fixing the Venmo username also redirects a payout that is still sending.
-func TestPayout_UsernameFixUpdatesSendingPayout(t *testing.T) {
+// Legacy 'issued' rows (old Mark Paid, no payout) are left alone at boot and
+// listed for reconciliation with grandfathered 'verified' rows.
+func TestPayout_LegacyReport(t *testing.T) {
 	server := newTestServer(t)
+	admin := loginAdmin(t, server)
+	_, userID := loginUser(t, server, "5557300024")
+	legacy := reb7SeedRebate(t, server, userID, 250, "issued", "")
+	oldVerified := reb7SeedRebate(t, server, userID, 300, "verified", "-40 days")
+	grandfather(t, server, oldVerified)
+	reb7SeedRebate(t, server, userID, 350, "verified", "-40 days") // new: the ledger checks it
+	cookie, other := loginUser(t, server, "5557300037")
+	payStartPayout(t, server, cookie, other, 100) // issued with a payout: not legacy
+
+	if err := initDB(server.db.DB); err != nil {
+		t.Fatalf("initDB: %v", err)
+	}
+	if s := reb7Status(t, server, legacy); s != "issued" {
+		t.Errorf("legacy row after boot: got %q, want issued (no assumption it was paid)", s)
+	}
+	rr := doRequest(server.handleAdminPayoutAction, "GET", "/api/admin/payouts/legacy", nil, []*http.Cookie{admin})
+	if rr.Code != http.StatusOK {
+		t.Fatalf("GET legacy: got %d %s", rr.Code, rr.Body.String())
+	}
+	var report map[string][]map[string]interface{}
+	if err := json.Unmarshal(rr.Body.Bytes(), &report); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if len(report["issued"]) != 1 || int64(report["issued"][0]["id"].(float64)) != legacy {
+		t.Errorf("issued: got %v, want only %d", report["issued"], legacy)
+	}
+	if len(report["verified"]) != 1 || int64(report["verified"][0]["id"].(float64)) != oldVerified {
+		t.Errorf("verified: got %v, want only %d", report["verified"], oldVerified)
+	}
+	if rr := doRequest(server.handleAdminPayoutAction, "GET", "/api/admin/payouts/legacy", nil, []*http.Cookie{cookie}); rr.Code != http.StatusForbidden {
+		t.Errorf("shopper GET legacy: got %d, want 403", rr.Code)
+	}
+}
+
+// Fixing the Venmo username redirects a sending payout no admin has claimed;
+// a claimed payout keeps the recipient its admin was shown.
+func TestPayout_UsernameFixUpdatesOnlyUnclaimedPayout(t *testing.T) {
+	server := newTestServer(t)
+	admin := loginAdmin(t, server)
 	cookie, userID := loginUser(t, server, "5557300025")
 	payoutID, _ := payStartPayout(t, server, cookie, userID, 400)
 
@@ -704,10 +767,15 @@ func TestPayout_UsernameFixUpdatesSendingPayout(t *testing.T) {
 	if code != http.StatusOK || payNum(body, "payout_id") != payoutID || body["venmo_username"] != "alex-morgan" {
 		t.Errorf("fix: got %d %v, want the same payout to @alex-morgan", code, body)
 	}
+	code, claim := payPost(server, admin, payoutID, "claim", nil)
+	if code != http.StatusOK || claim["venmo_username"] != "alex-morgan" || claim["amount_cents"].(float64) != 400 {
+		t.Fatalf("claim: got %d %v, want the recipient @alex-morgan and 400", code, claim)
+	}
+	payCashOut(t, server, cookie, map[string]interface{}{"venmo_username": "alex-other"})
 	var to string
 	server.db.QueryRow("SELECT venmo_username FROM payouts WHERE id = ?", payoutID).Scan(&to)
 	if to != "alex-morgan" {
-		t.Errorf("payout username: got %q, want alex-morgan", to)
+		t.Errorf("claimed payout recipient: got %q, want alex-morgan (frozen at claim)", to)
 	}
 }
 

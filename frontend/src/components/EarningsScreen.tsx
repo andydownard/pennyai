@@ -48,6 +48,7 @@ interface EarningsData {
   venmo_username: string
   last_payout: PayoutSummary | null
   celebrate: PayoutSummary | null
+  cashout_enabled: boolean
 }
 
 interface EarningsScreenProps {
@@ -163,6 +164,7 @@ export function EarningsScreen({ onViewReceipts, onGoToList, onEarningsLoaded }:
         sending_cents: num('sending_cents'),
         paid_cents: num('paid_cents'),
         venmo_username: (r.venmo_username as string) || '',
+        cashout_enabled: r.cashout_enabled === true,
         last_payout: (r.last_payout as PayoutSummary) || null,
         celebrate: (r.celebrate as PayoutSummary) || null,
       })
@@ -298,7 +300,10 @@ export function EarningsScreen({ onViewReceipts, onGoToList, onEarningsLoaded }:
   const sendingCents = data.sending_cents
   const sendingTo = data.last_payout?.status === 'sending' ? data.last_payout.venmo_username : handle
   const cashLabel = lastFailed ? 'Fix Venmo username' : handle ? `Send ${money(available)} to @${handle}` : `Cash out ${money(available)}`
-  const cashCaption = lastFailed
+  // Until SHOPPER_CASHOUT_ENABLED is on, the balance shows but Cash out waits.
+  const cashOpen = data.cashout_enabled
+  const cashCaption = available > 0 && !cashOpen ? 'Cash out opens soon.'
+    : lastFailed
     ? `Your ${money(data.last_payout!.amount_cents)} is back in your balance. Fix the username and we send it again.`
     : sendingCents > 0 && available === 0 ? 'It shows as Paid once Venmo confirms.'
     : available > 0 ? (handle ? `Goes to @${handle} on Venmo.` : 'Goes to your Venmo.')
@@ -348,7 +353,7 @@ export function EarningsScreen({ onViewReceipts, onGoToList, onEarningsLoaded }:
             Venmo couldn't send to @{data.last_payout!.venmo_username}.
           </div>
         )}
-        {available > 0 && (
+        {available > 0 && cashOpen && (
           <button onClick={cashTap} disabled={sending} style={{ ...primaryBtn, opacity: sending ? 0.6 : 1 }}>
             {sending ? 'Sending...' : cashLabel}
           </button>
@@ -455,6 +460,7 @@ export function EarningsScreen({ onViewReceipts, onGoToList, onEarningsLoaded }:
               tx={detail}
               state={stateOf(detail)}
               cashLabel={cashLabel}
+              cashOpen={cashOpen}
               onCash={cashTap}
               onAddReceipt={onViewReceipts}
               onUpload={() => { uploadTargetId.current = detail.id; fileInputRef.current?.click() }}
@@ -501,10 +507,11 @@ export function EarningsScreen({ onViewReceipts, onGoToList, onEarningsLoaded }:
 }
 
 // DetailNext is the one next step for a row's state.
-function DetailNext({ tx, state, cashLabel, onCash, onAddReceipt, onUpload, uploading }: {
+function DetailNext({ tx, state, cashLabel, cashOpen, onCash, onAddReceipt, onUpload, uploading }: {
   tx: EarningTransaction
   state: RebateState
   cashLabel: string
+  cashOpen: boolean
   onCash: () => void
   onAddReceipt?: () => void
   onUpload: () => void
@@ -527,6 +534,7 @@ function DetailNext({ tx, state, cashLabel, onCash, onAddReceipt, onUpload, uplo
     case 'checked':
       return <><div style={text.body}>Penny checked your receipt.{tx.available_on ? ` It moves to your balance on ${formatDay(tx.available_on)}.` : ''}</div>{none}</>
     case 'available':
+      if (!cashOpen) return <><div style={text.body}>It is in your balance. Cash out opens soon.</div>{none}</>
       return (
         <>
           <div style={text.body}>Ready to send to your Venmo.</div>

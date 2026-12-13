@@ -186,7 +186,25 @@ POSTHOG_API_KEY=
 
 # Leave unset on Railway (see below)
 REFERRAL_REDEEM_ENABLED=
+
+# Shopper Cash out to Venmo. Off unless exactly 1. Set it only after the
+# legacy rows are reconciled (see "Opening shopper Cash out" below).
+SHOPPER_CASHOUT_ENABLED=
 ```
+
+### Opening shopper Cash out
+
+While `SHOPPER_CASHOUT_ENABLED` is unset, the Balance page shows the balance and "Cash out opens soon" instead of the button, and `POST /api/earnings/cashout` answers 403 (`cashout_closed`). Admin Start payout works either way.
+
+Before setting `SHOPPER_CASHOUT_ENABLED=1`:
+
+1. As an admin, open `GET /api/admin/payouts/legacy`. It lists two groups to reconcile:
+   - `issued`: rows the old one-step Mark Paid marked issued. They have no payout, and nothing says whether the money was actually sent. For each row, check Venmo. If it was paid, set `status='paid', paid_at=issued_at`. If it was not paid, set `status='pending'` (a pending rebate with a verified receipt) or `status='verified'` (fully_free), with `issued_at=NULL` and `issued_by=''`.
+   - `verified`: fully_free rebates verified before the brand ledger. They are grandfathered and keep the old payable rules. Check each row's receipt proof. A row without proof should be set to `status='ended'`.
+2. Confirm that no admin has an unrecorded manual Venmo transfer outstanding.
+3. Set `SHOPPER_CASHOUT_ENABLED=1`. Rollback: unset it. Payouts already started stay in the admin's Sending list.
+
+Payout safety, for reference: an admin claims a payout ("I'm sending this") before sending anything in Venmo. The recipient is frozen at claim. Mark sent (the Venmo transaction id) and Mark failed both need the caller's own active claim (30 minutes). Another admin's expired claim is taken over only after confirming, with a listed reason, that it was not sent.
 
 **Never set on Railway:**
 

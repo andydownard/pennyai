@@ -611,16 +611,19 @@ const rebateHoldDays = 30
 // payableRebateSQL selects swap_rebates (alias sr) that are owed now:
 // 'pending' with a verified receipt claim for the same swap event and user
 // whose payout hold has passed, or 'verified' (fully_free) with the hold
-// elapsed. When the brand ledger holds the rebate for this acceptance
-// ('rebate_hold'), it is payable only once the ledger also recorded
-// 'rebate_paid' covering the full rebate (the brand funded it). Acceptances with no hold (before the
-// ledger, or house deals) are not gated. Its one placeholder takes
-// rebateHoldCutoff().
+// elapsed. A brand-owned rebate must also be funded: the brand ledger's
+// 'rebate_paid' for its acceptance covers the full rebate. Two kinds are
+// exempt: house deals (no brand owner, no brand money) and grandfathered
+// rows (accepted before the ledger: ledger_required is FALSE and no
+// 'rebate_hold' exists), which keep the old rules. Its one placeholder
+// takes rebateHoldCutoff().
 const payableRebateSQL = `(((sr.status = 'pending' AND EXISTS (SELECT 1 FROM swap_claims sc
 	WHERE sc.swap_event_id = sr.swap_event_id AND sc.user_id = sr.user_id AND sc.status = 'verified'
 	AND sc.payout_held_until IS NOT NULL AND sc.payout_held_until <= NOW()))
 	OR (sr.status = 'verified' AND sr.verified_at IS NOT NULL AND sr.verified_at <= ?))
-	AND (NOT EXISTS (SELECT 1 FROM brand_transactions bh WHERE bh.swap_event_id = sr.swap_event_id AND bh.type = 'rebate_hold')
+	AND (NOT EXISTS (SELECT 1 FROM brand_deals fd WHERE fd.id = sr.deal_id AND fd.brand_user_id IS NOT NULL)
+	  OR (NOT sr.ledger_required AND NOT EXISTS (SELECT 1 FROM brand_transactions bh
+	    WHERE bh.swap_event_id = sr.swap_event_id AND bh.type = 'rebate_hold'))
 	  OR EXISTS (SELECT 1 FROM brand_transactions bt WHERE bt.swap_event_id = sr.swap_event_id AND bt.type = 'rebate_paid'
 	    AND bt.amount_cents >= sr.amount_cents)))`
 

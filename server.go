@@ -115,6 +115,7 @@ func loadConfig() Config {
 		AdminClerkUserIDs:   splitCSV(os.Getenv("ADMIN_CLERK_USER_IDS")),
 		GeminiAPIKey:        os.Getenv("GEMINI_API_KEY"),
 		OpenAIAPIKey:        os.Getenv("OPENAI_API_KEY"),
+		ShopperCashoutEnabled: os.Getenv("SHOPPER_CASHOUT_ENABLED") == "1",
 	}
 }
 

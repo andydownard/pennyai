@@ -1514,13 +1514,28 @@ func initDB(db *sql.DB) error {
 		// The admin sending it now, so no two admins send the same money.
 		{"sending_by", "TEXT NOT NULL DEFAULT ''"},
 		{"claimed_at", "TIMESTAMPTZ"},
-		// The shopper's cash-out key: a repeat of the same attempt finds it.
-		{"idempotency_key", "TEXT NOT NULL DEFAULT ''"},
+		// An expired claim taken over: whose, and how the new admin knew the
+		// money was not sent.
+		{"taken_over_from", "TEXT NOT NULL DEFAULT ''"},
+		{"takeover_reason", "TEXT NOT NULL DEFAULT ''"},
 	} {
 		addColumnIfNotExists(db, "payouts", c.col, c.def)
 	}
-	createIndexIfNotExists(db, `CREATE UNIQUE INDEX IF NOT EXISTS idx_payouts_idempotency
-		ON payouts(user_id, idempotency_key) WHERE idempotency_key <> ''`)
+	// Every successful Start payout or Cash out attempt, by the caller's key
+	// (SHA-256 digest, never the key itself). A repeat of the attempt finds
+	// its payout in whatever state it reached.
+	if _, err := db.Exec(`
+		CREATE TABLE IF NOT EXISTS payout_attempts (
+			id         SERIAL PRIMARY KEY,
+			actor      TEXT NOT NULL,
+			key_digest TEXT NOT NULL,
+			payout_id  INTEGER NOT NULL REFERENCES payouts(id),
+			created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+			UNIQUE (actor, key_digest)
+		)
+	`); err != nil {
+		return fmt.Errorf("creating payout_attempts table: %w", err)
+	}
 	// The shopper's Venmo username, asked once at the first cash out. It is
 	// a username, never a phone number.
 	addColumnIfNotExists(db, "users", "venmo_username", "TEXT NOT NULL DEFAULT ''")
@@ -1534,12 +1549,13 @@ func initDB(db *sql.DB) error {
 		addColumnIfNotExists(db, "swap_rebates", c.col, c.def)
 	}
 	db.Exec("CREATE INDEX IF NOT EXISTS idx_swap_rebates_payout ON swap_rebates(payout_id) WHERE payout_id IS NOT NULL")
-	// One-time backfill: rows an admin marked 'issued' before payouts existed
-	// were paid outside the app, so they are 'paid'. Every 'issued' row since
-	// has a payout_id, so the WHERE makes this a no-op after the first boot.
-	if _, err := db.Exec(`UPDATE swap_rebates SET status = 'paid', paid_at = COALESCE(paid_at, issued_at)
-		WHERE status = 'issued' AND payout_id IS NULL`); err != nil {
-		log.Printf("[schema] WARNING legacy issued backfill failed: %v", err)
+	// ledger_required: a brand rebate created from now on is payable only
+	// when the brand ledger paid it in full. Rows that exist when the column
+	// is added get FALSE (grandfathered: the old payable rules); the default
+	// then turns TRUE for every later row. Both statements are idempotent.
+	addColumnIfNotExists(db, "swap_rebates", "ledger_required", "BOOLEAN NOT NULL DEFAULT FALSE")
+	if _, err := db.Exec("ALTER TABLE swap_rebates ALTER COLUMN ledger_required SET DEFAULT TRUE"); err != nil {
+		log.Printf("[schema] WARNING ledger_required default: %v", err)
 	}
 	// payableRebateSQL reads the brand ledger's rebate_paid row per acceptance.
 	// Same definition as initBrandLedgerSchema (lane/money-ledger), so either

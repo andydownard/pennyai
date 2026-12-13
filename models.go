@@ -34,6 +34,10 @@ type Config struct {
 	AdminClerkUserIDs   []string // ADMIN_CLERK_USER_IDS: Clerk user ids that are admins
 	GeminiAPIKey        string   // Google Gemini API key
 	OpenAIAPIKey        string   // OpenAI API key
+	// ShopperCashoutEnabled (SHOPPER_CASHOUT_ENABLED=1) opens the shopper's
+	// Cash out. Off by default until the legacy rows are reconciled
+	// (DEPLOYMENT.md); admin Start payout works either way.
+	ShopperCashoutEnabled bool
 }
 
 // FeedbackRequest represents a founder feedback item destined for the roadmap.
@@ -352,6 +356,7 @@ type EarningsResponse struct {
 	NeedsReceiptCents int                  `json:"needs_receipt_cents"`
 	SendingCents      int                  `json:"sending_cents"`
 	VenmoUsername     string               `json:"venmo_username"`
+	CashoutEnabled    bool                 `json:"cashout_enabled"` // SHOPPER_CASHOUT_ENABLED=1
 	LastPayout        *payoutSummary       `json:"last_payout"`
 	Celebrate         *payoutSummary       `json:"celebrate"`
 }

@@ -159,6 +159,7 @@ func (s *Server) handleEarnings(w http.ResponseWriter, r *http.Request) {
 		log.Printf("[earnings] venmo username: %v", err)
 	}
 	resp.LastPayout, resp.Celebrate = loadPayoutSummaries(s.db, session.UserID)
+	resp.CashoutEnabled = s.config.ShopperCashoutEnabled
 	resp.Transactions = transactions
 	resp.DisplayAmount = fmt.Sprintf("$%d.%02d", resp.TotalCents/100, resp.TotalCents%100)
 	writeJSON(w, http.StatusOK, resp)

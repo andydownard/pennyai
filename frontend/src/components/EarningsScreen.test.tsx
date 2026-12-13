@@ -22,7 +22,7 @@ const tx = (id: number, state: string, cents: number, extra: Record<string, unkn
 
 const base = {
   total_cents: 0, available_cents: 0, coming_cents: 0, needs_receipt_cents: 0, sending_cents: 0, paid_cents: 0,
-  pending_cents: 0, venmo_username: '', last_payout: null, celebrate: null,
+  pending_cents: 0, venmo_username: '', last_payout: null, celebrate: null, cashout_enabled: true,
 }
 
 function load(payload: Record<string, unknown>, props: Record<string, unknown> = {}) {
@@ -149,6 +149,18 @@ describe('EarningsScreen (Balance)', () => {
     await screen.findByText('Available balance')
     expect(screen.queryByText(/Paid monthly/)).not.toBeInTheDocument()
     expect(screen.queryByText(/30%/)).not.toBeInTheDocument()
+  })
+
+  it('shows the balance and "Cash out opens soon" while cash out is closed', async () => {
+    load({ transactions: [tx(1, 'available', 400)], available_cents: 400, venmo_username: 'alexm', cashout_enabled: false })
+    expect(await screen.findByText('$4.00', { selector: '[data-total]' })).toBeInTheDocument()
+    expect(screen.getByText('Cash out opens soon.')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /Send \$4.00|Cash out/ })).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: /eggs 1/ }))
+    const dialog = screen.getByRole('dialog')
+    expect(within(dialog).getByText('It is in your balance. Cash out opens soon.')).toBeInTheDocument()
+    expect(within(dialog).queryByRole('button', { name: /Send|Cash out/ })).not.toBeInTheDocument()
+    expect(fetchAction).not.toHaveBeenCalled()
   })
 
   it('offers a retry when the balance cannot load', async () => {

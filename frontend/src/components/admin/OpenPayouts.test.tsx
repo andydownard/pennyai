@@ -5,7 +5,7 @@ import { OpenPayouts, type OpenPayout } from './OpenPayouts'
 const open = (over: Partial<OpenPayout> = {}): OpenPayout => ({
   id: 5, user_id: 'u1', name: 'Pat', email: 'pat@example.com', amount_cents: 400,
   venmo_username: 'alexm', created_at: '2026-12-12T00:00:00Z', rebate_count: 2,
-  claimed_by_me: false, claimed_by_other: false, ...over,
+  claim: '', ...over,
 })
 
 function stub(routes: Record<string, () => Partial<Response>>) {
@@ -33,24 +33,54 @@ describe('OpenPayouts', () => {
     expect(container).toBeEmptyDOMElement()
   })
 
-  it('asks the admin to claim a payout before the send controls appear', async () => {
-    const f = stub(openList(open()))
-    render(<OpenPayouts refreshKey={0} showToast={vi.fn()} />)
+  it('asks the admin to claim a payout before anything is sent, then shows the server recipient', async () => {
+    const f = stub({
+      ...openList(open()),
+      '/api/admin/payouts/5/claim': () => ({ ok: true, json: () => Promise.resolve({ claim: 'mine', venmo_username: 'alex-new', amount_cents: 400 }) }),
+    })
+    const toast = vi.fn()
+    render(<OpenPayouts refreshKey={0} showToast={toast} />)
+    expect(await screen.findByText('Claim it before you send anything in Venmo.')).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Mark sent' })).not.toBeInTheDocument()
-    fireEvent.click(await screen.findByRole('button', { name: "I'm sending this" }))
+    fireEvent.click(screen.getByRole('button', { name: "I'm sending this" }))
     expect(await screen.findByRole('button', { name: 'Mark sent' })).toBeInTheDocument()
     expect(f).toHaveBeenCalledWith('/api/admin/payouts/5/claim', expect.objectContaining({ method: 'POST' }))
+    expect(screen.getByText('Pat · $4.00 to @alex-new')).toBeInTheDocument()
+    expect(toast).toHaveBeenCalledWith('Send $4.00 to @alex-new in Venmo now, then record the transaction id.')
+  })
+
+  it('takes over an expired claim only after confirming it was not sent', async () => {
+    const f = stub({
+      ...openList(open({ claim: 'other_expired' })),
+      '/api/admin/payouts/5/claim': () => ({ ok: true, json: () => Promise.resolve({ claim: 'mine', venmo_username: 'alexm', amount_cents: 400 }) }),
+    })
+    const toast = vi.fn()
+    render(<OpenPayouts refreshKey={0} showToast={toast} />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Take over' }))
+    expect(toast).toHaveBeenCalledWith('Confirm it was not sent first', 'error')
+    expect(f).toHaveBeenCalledTimes(1)
+    fireEvent.change(screen.getByLabelText('Confirm payout 5 was not sent'), { target: { value: 'venmo_checked_not_sent' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Take over' }))
+    expect(await screen.findByRole('button', { name: 'Mark sent' })).toBeInTheDocument()
+    expect(f).toHaveBeenCalledWith('/api/admin/payouts/5/claim', expect.objectContaining({ body: JSON.stringify({ takeover_reason: 'venmo_checked_not_sent' }) }))
+  })
+
+  it('an expired claim of my own must be claimed again before recording', async () => {
+    stub(openList(open({ claim: 'mine_expired' })))
+    render(<OpenPayouts refreshKey={0} showToast={vi.fn()} />)
+    expect(await screen.findByText('Your claim expired. Claim it again before you record anything.')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Mark sent' })).not.toBeInTheDocument()
   })
 
   it('shows no controls while another admin is sending it', async () => {
-    stub(openList(open({ claimed_by_other: true })))
+    stub(openList(open({ claim: 'other' })))
     render(<OpenPayouts refreshKey={0} showToast={vi.fn()} />)
     expect(await screen.findByText('Another admin is sending this payout.')).toBeInTheDocument()
     expect(screen.queryByRole('button')).not.toBeInTheDocument()
   })
 
   it('Mark sent needs the transaction id and posts it', async () => {
-    const f = stub(openList(open({ claimed_by_me: true })))
+    const f = stub(openList(open({ claim: 'mine' })))
     const toast = vi.fn()
     render(<OpenPayouts refreshKey={0} showToast={toast} />)
     fireEvent.click(await screen.findByRole('button', { name: 'Mark sent' }))
@@ -66,7 +96,7 @@ describe('OpenPayouts', () => {
 
   it('Mark failed needs a listed reason and shows the server refusal on error', async () => {
     const f = stub({
-      ...openList(open({ claimed_by_me: true })),
+      ...openList(open({ claim: 'mine' })),
       '/api/admin/payouts/5/failed': () => ({ ok: false, json: () => Promise.resolve({ error: 'This payout is already paid.' }) }),
     })
     const toast = vi.fn()
