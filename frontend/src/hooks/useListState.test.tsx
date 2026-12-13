@@ -84,8 +84,14 @@ describe('useListState load', () => {
     const r = setup()
     await load(r, [mk(1, 'Milk')], [{ item_id: 1, deal_id: 9 }, { item_id: 4, deal_id: 10 }])
     expect(r.opts.setSwapsByItemId).toHaveBeenCalledTimes(1)
-    const updater = r.opts.setSwapsByItemId.mock.calls[0][0] as unknown as (p: Record<number, unknown>) => Record<number, unknown>
-    expect(updater({ 8: { item_id: 8 } })).toEqual({ 8: { item_id: 8 }, 1: { item_id: 1, deal_id: 9 }, 4: { item_id: 4, deal_id: 10 } })
+    // The server's answer replaces held offers, so a stale one (item 8) is dropped.
+    expect(r.opts.setSwapsByItemId.mock.calls[0][0]).toEqual({ 1: { item_id: 1, deal_id: 9 }, 4: { item_id: 4, deal_id: 10 } })
+  })
+
+  it('an empty answer clears stale held deals', async () => {
+    const r = setup()
+    await load(r, [mk(1, 'Milk')], [])
+    expect(r.opts.setSwapsByItemId).toHaveBeenCalledWith({})
   })
 
   it('a deals failure never blocks the list', async () => {

@@ -173,11 +173,13 @@ export function useListState(options: UseListStateOptions) {
         return depts
       })
     }
-    // Restore pending swaps from server
-    if (Array.isArray(swaps) && swaps.length > 0) {
+    // Pending swaps come from the server, which drops any it would no longer
+    // show (deals turned off, an allergen, a changed item). A good answer
+    // replaces what the app held; a failed read keeps it.
+    if (Array.isArray(swaps)) {
       const byItem: Record<number, SwapOffer> = {}
       for (const s of swaps) byItem[(s as SwapOffer).item_id] = s as SwapOffer
-      optRef.current.setSwapsByItemId(prev => ({ ...prev, ...byItem }))
+      optRef.current.setSwapsByItemId(byItem)
     }
     setListLoading(false)
   }

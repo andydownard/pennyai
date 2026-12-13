@@ -74,6 +74,8 @@ export function useSettingsState(options: UseSettingsStateOptions) {
   const [pennySlider, setPennySlider] = useState(35)
   const [pennyAutotune, setPennyAutotune] = useState(true)
   const [storeOrderEnabled, setStoreOrderEnabled] = useState(true)
+  // "Show sponsored deals" (penny_deals). Off until the server says otherwise.
+  const [pennyDeals, setPennyDeals] = useState(false)
 
   // --- Auto-save refs ---
   const settingsSaveTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -106,6 +108,7 @@ export function useSettingsState(options: UseSettingsStateOptions) {
           if (data.penny_slider != null) setPennySlider(data.penny_slider as number)
           if (data.penny_autotune != null) setPennyAutotune(data.penny_autotune as boolean)
           if (data.store_order_enabled != null) setStoreOrderEnabled(data.store_order_enabled as boolean)
+          if (data.penny_deals != null) setPennyDeals(data.penny_deals as boolean)
           if (data.swap_credits_cents != null) {
             onEarningsTotalCentsRef.current?.(data.swap_credits_cents as number)
           }
@@ -293,6 +296,18 @@ export function useSettingsState(options: UseSettingsStateOptions) {
     })
   }
 
+  const toggleDeals = () => {
+    const next = !pennyDeals
+    setPennyDeals(next)
+    fetchAction('/api/settings', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ penny_deals: next }),
+    }).then(r => {
+      if (!r.ok && r.status !== 401) { setPennyDeals(!next); showToastRef.current('Something went wrong. Try again.', 'error') }
+    })
+  }
+
   // =========================================================================
   // EFFECTS
   // =========================================================================
@@ -336,6 +351,7 @@ export function useSettingsState(options: UseSettingsStateOptions) {
     pennySlider, setPennySlider,
     pennyAutotune,
     storeOrderEnabled,
+    pennyDeals,
 
     // Handlers
     loadSettings,
@@ -346,5 +362,6 @@ export function useSettingsState(options: UseSettingsStateOptions) {
     handleShareInviteLink,
     toggleAutotune,
     toggleStoreOrder,
+    toggleDeals,
   }
 }
