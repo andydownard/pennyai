@@ -436,7 +436,7 @@ func scanListItem(scanner interface{ Scan(dest ...interface{}) error }) (ListIte
 	var claimedByID sql.NullString
 	var claimedByName sql.NullString
 	var checkedByID, checkedByName sql.NullString
-	err := scanner.Scan(&item.ID, &item.Name, &item.Brand, &item.Department, &item.Quantity, &item.Size, &item.Notes, &item.Source, &checked, &urgent, &item.CreatedAt, &addedByName, &claimedByID, &claimedByName, &item.SwapSavingsCents, &item.Emoji, &checkedByID, &checkedByName)
+	err := scanner.Scan(&item.ID, &item.Name, &item.Brand, &item.Department, &item.Quantity, &item.Size, &item.Notes, &item.Source, &checked, &urgent, &item.CreatedAt, &addedByName, &claimedByID, &claimedByName, &item.SwapSavingsCents, &item.Emoji, &checkedByID, &checkedByName, &item.Version)
 	if err != nil {
 		return ListItem{}, err
 	}
@@ -490,6 +490,32 @@ func ensureListItem(db *PGDB, userID string, name, brand, department, size strin
 // happens to an existing unchecked item: true adds the quantities, false keeps
 // it (see ensureListItem).
 func upsertListItemMode(db *PGDB, userID string, name, brand, department, size string, quantity int, source, notes, emoji string, mergeQuantity bool) (ListItem, bool, error) {
+	// Get household user IDs before the transaction (uses its own query)
+	whereClause, whereArgs := householdItemsWhereClause(db, userID)
+
+	tx, err := db.Begin()
+	if err != nil {
+		return ListItem{}, false, fmt.Errorf("starting transaction: %w", err)
+	}
+	defer tx.Rollback()
+
+	itemID, isNew, err := upsertListItemTx(tx, whereClause, whereArgs, userID, name, brand, department, size, quantity, source, notes, emoji, mergeQuantity)
+	if err != nil {
+		return ListItem{}, false, err
+	}
+	if err := tx.Commit(); err != nil {
+		return ListItem{}, false, fmt.Errorf("committing upsert: %w", err)
+	}
+
+	item, err := getItemByID(db, itemID, userID)
+	return item, isNew, err
+}
+
+// upsertListItemTx is the body of upsertListItemMode on a transaction the
+// caller owns and commits, so several upserts can land or fail together.
+// whereClause and whereArgs come from householdItemsWhereClause, read before
+// the transaction began. It returns the item's id and whether it is new.
+func upsertListItemTx(tx *PGTx, whereClause string, whereArgs []interface{}, userID, name, brand, department, size string, quantity int, source, notes, emoji string, mergeQuantity bool) (int, bool, error) {
 	if quantity < 1 {
 		quantity = 1
 	}
@@ -499,15 +525,6 @@ func upsertListItemMode(db *PGDB, userID string, name, brand, department, size s
 	if source == "" {
 		source = "app"
 	}
-
-	// Get household user IDs before the transaction (uses its own query)
-	whereClause, whereArgs := householdItemsWhereClause(db, userID)
-
-	tx, err := db.Begin()
-	if err != nil {
-		return ListItem{}, false, fmt.Errorf("starting transaction: %w", err)
-	}
-	defer tx.Rollback()
 
 	// Serialise concurrent upserts for the same list. The look-up below followed
 	// by an INSERT is check-then-act: under READ COMMITTED two requests can both
@@ -523,7 +540,7 @@ func upsertListItemMode(db *PGDB, userID string, name, brand, department, size s
 		lockKey = fmt.Sprintf("list_items:h:%d", hid)
 	}
 	if _, err := tx.Exec("SELECT pg_advisory_xact_lock(hashtext(?))", lockKey); err != nil {
-		return ListItem{}, false, fmt.Errorf("locking list for upsert: %w", err)
+		return 0, false, fmt.Errorf("locking list for upsert: %w", err)
 	}
 
 	// Look for an existing item with the same name across household (checked or unchecked)
@@ -532,7 +549,7 @@ func upsertListItemMode(db *PGDB, userID string, name, brand, department, size s
 	var existingQty int
 	var existingBrand, existingSize, existingNotes string
 	var existingChecked int
-	err = tx.QueryRow(
+	err := tx.QueryRow(
 		"SELECT id, quantity, brand, size, checked, COALESCE(notes, '') FROM list_items WHERE "+whereClause+" AND LOWER(name) = LOWER(?)",
 		queryArgs...,
 	).Scan(&existingID, &existingQty, &existingBrand, &existingSize, &existingChecked, &existingNotes)
@@ -557,7 +574,7 @@ func upsertListItemMode(db *PGDB, userID string, name, brand, department, size s
 				quantity, newBrand, newSize, notes, newEmoji, newEmoji, existingID,
 			)
 			if err != nil {
-				return ListItem{}, false, fmt.Errorf("updating existing item: %w", err)
+				return 0, false, fmt.Errorf("updating existing item: %w", err)
 			}
 			recordModification(tx, existingID, userID, "re-added", "", source)
 			itemID = existingID
@@ -575,7 +592,7 @@ func upsertListItemMode(db *PGDB, userID string, name, brand, department, size s
 				brand, size, notes, emoji, existingID,
 			)
 			if err != nil {
-				return ListItem{}, false, fmt.Errorf("updating existing item: %w", err)
+				return 0, false, fmt.Errorf("updating existing item: %w", err)
 			}
 			itemID = existingID
 			isNew = false
@@ -599,7 +616,7 @@ func upsertListItemMode(db *PGDB, userID string, name, brand, department, size s
 				newQty, newBrand, newSize, mergeNotes, emoji, emoji, existingID,
 			)
 			if err != nil {
-				return ListItem{}, false, fmt.Errorf("updating existing item: %w", err)
+				return 0, false, fmt.Errorf("updating existing item: %w", err)
 			}
 			detail := fmt.Sprintf("quantity %d → %d", existingQty, newQty)
 			recordModification(tx, existingID, userID, "quantity_changed", detail, source)
@@ -619,7 +636,7 @@ func upsertListItemMode(db *PGDB, userID string, name, brand, department, size s
 			userID, name, brand, department, quantity, size, source, notes, emoji,
 		)
 		if err != nil {
-			return ListItem{}, false, fmt.Errorf("inserting item: %w", err)
+			return 0, false, fmt.Errorf("inserting item: %w", err)
 		}
 		id, _ := result.LastInsertId()
 		recordModification(tx, int(id), userID, "added", "", source)
@@ -627,12 +644,7 @@ func upsertListItemMode(db *PGDB, userID string, name, brand, department, size s
 		isNew = true
 	}
 
-	if err := tx.Commit(); err != nil {
-		return ListItem{}, false, fmt.Errorf("committing upsert: %w", err)
-	}
-
-	item, err := getItemByID(db, itemID, userID)
-	return item, isNew, err
+	return itemID, isNew, nil
 }
 
 // stripBrandFromName removes the brand name from the item name if it appears

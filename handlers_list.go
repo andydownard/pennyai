@@ -778,15 +778,24 @@ func (s *Server) handleListDelete(w http.ResponseWriter, r *http.Request, id int
 	whereClause, whereArgs := householdItemsWhereClause(s.db, session.UserID)
 	// ON DELETE CASCADE handles item_modifications cleanup
 	args := append([]interface{}{id}, whereArgs...)
-	result, err := s.db.Exec(
-		"DELETE FROM list_items WHERE id = ? AND "+whereClause,
-		args...,
-	)
+	query := "DELETE FROM list_items WHERE id = ? AND " + whereClause
+	// A swipe delete is sent after the Undo window and carries the version the
+	// user saw. If a housemate changed the item meanwhile, it stays (409).
+	version := r.URL.Query().Get("version")
+	if version != "" {
+		query += " AND xmin::text = ?"
+		args = append(args, version)
+	}
+	result, err := s.db.Exec(query, args...)
 	if err != nil {
 		dbError(w, err, "We couldn't remove that item. Please try again.")
 		return
 	}
 	if rows, _ := result.RowsAffected(); rows == 0 {
+		if _, err := getItemByID(s.db, id, session.UserID); version != "" && err == nil {
+			writeJSON(w, http.StatusConflict, map[string]string{"error": "This item changed. Reload and try again."})
+			return
+		}
 		writeNotFound(w, "Item not found")
 		return
 	}
@@ -1092,61 +1101,60 @@ func readClearIDs(w http.ResponseWriter, r *http.Request) (ids []int64, hasIDs b
 	return *body.IDs, true, true
 }
 
-// takeClearedStash reads the user's undo stash and empties it in one
-// transaction. The row lock makes the take atomic: of two undos at once, one
-// gets the items and the other finds the stash empty, so nothing is restored
-// twice. A stash of '[]' or JSON null is nothing to restore.
-func takeClearedStash(db *PGDB, userID string) ([]ParsedItem, error) {
+// restoreClearedStash puts the user's undo stash back on the list and
+// empties the stash in one transaction, so the items and the stash land or
+// fail together: an undo that is interrupted or fails part way restores
+// nothing and keeps every item undoable. The row lock makes the take atomic:
+// of two undos at once, one gets the items and the other finds the stash
+// empty, so nothing is restored twice. A stash of '[]' or JSON null is
+// nothing to restore (found is false). It returns the items added; one
+// already on the list is merged and not counted.
+func restoreClearedStash(db *PGDB, userID string) (added []ListItem, found bool, err error) {
+	whereClause, whereArgs := householdItemsWhereClause(db, userID)
 	tx, err := db.Begin()
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	defer tx.Rollback()
 	var raw string
 	if err := tx.QueryRow("SELECT COALESCE(last_cleared_items,'[]') FROM users WHERE id = ? FOR UPDATE", userID).Scan(&raw); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	var stashed []ParsedItem
 	if err := json.Unmarshal([]byte(raw), &stashed); err != nil || len(stashed) == 0 {
-		return nil, err
+		return nil, false, err
 	}
-	if _, err := tx.Exec("UPDATE users SET last_cleared_items = '[]' WHERE id = ?", userID); err != nil {
-		return nil, err
-	}
-	if err := tx.Commit(); err != nil {
-		return nil, err
-	}
-	return stashed, nil
-}
-
-// restoreClearedItems puts a taken stash back on the list. Items whose insert
-// fails go back into the stash, so a failed undo can be tried again; the
-// write only lands while the stash is still empty, so it never overwrites a
-// newer clear. It returns the items added and how many failed.
-func restoreClearedItems(db *PGDB, userID string, stashed []ParsedItem) ([]ListItem, int) {
-	var added []ListItem
-	var failed []ParsedItem
+	var addedIDs []int
 	for _, p := range stashed {
 		if strings.TrimSpace(p.Name) == "" {
 			continue
 		}
-		a, sk := addParsedItems(db, userID, []ParsedItem{p}, "app")
-		if len(a) == 0 && len(sk) == 0 {
-			failed = append(failed, p)
-			continue
+		name := stripBrandFromName(p.Name, p.Brand)
+		emoji := p.Emoji
+		if emoji == "" {
+			emoji = inferItemEmoji(name, p.Department)
 		}
-		added = append(added, a...)
-	}
-	if len(failed) > 0 {
-		putBack, err := json.Marshal(failed)
-		if err == nil {
-			_, err = db.Exec("UPDATE users SET last_cleared_items = ? WHERE id = ? AND last_cleared_items = '[]'", string(putBack), userID)
-		}
+		id, isNew, err := upsertListItemTx(tx, whereClause, whereArgs, userID, name, p.Brand, p.Department, p.Size, p.Quantity, "app", p.Notes, emoji, true)
 		if err != nil {
-			log.Printf("[restore] could not return %d items to the stash for user %s: %v", len(failed), userID, err)
+			log.Printf("[restore] user %s item %q: %v", userID, p.Name, err)
+			return nil, true, err
+		}
+		if isNew {
+			addedIDs = append(addedIDs, id)
 		}
 	}
-	return added, len(failed)
+	if _, err := tx.Exec("UPDATE users SET last_cleared_items = '[]' WHERE id = ?", userID); err != nil {
+		return nil, true, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, true, err
+	}
+	for _, id := range addedIDs {
+		if item, err := getItemByID(db, id, userID); err == nil {
+			added = append(added, item)
+		}
+	}
+	return added, true, nil
 }
 
 // handleListRestore handles POST /api/list/restore — bulk re-insert items (used by undo)

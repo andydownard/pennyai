@@ -1035,6 +1035,9 @@ func initDB(db *sql.DB) error {
 		return fmt.Errorf("creating user_dietary_profiles table: %w", err)
 	}
 	db.Exec("CREATE INDEX IF NOT EXISTS idx_user_dietary_user ON user_dietary_profiles(user_id)")
+	// Bumped on every save; a PATCH that carries an older revision is refused
+	// so a stale form cannot erase what another tab saved (release review #3).
+	addColumnIfNotExists(db, "user_dietary_profiles", "revision", "INTEGER NOT NULL DEFAULT 0")
 
 	// penny_context_cache: pre-computed context for Penny prompts
 	_, err = db.Exec(`
