@@ -133,11 +133,11 @@ var legalTruthGoldenPrivacy = []string{
 	`<p>Groflo is free for shoppers because brands pay to suggest products on your list. Suggestions are always labeled. Brand partners <strong>never</strong> see your name, your email, your address, or your individual list. They see aggregated, anonymized statistics about how often their products are chosen across the whole Groflo population.</p>`,
 	`<h2>7. Data retention</h2>`,
 	`<p>We keep your account data while your account is active. You can delete individual list items at any time in the app.</p>`,
-	`<p>You can delete your account in the app: open Settings and tap Delete my account. You are signed out everywhere and taken out of your household right away, and rebates not yet paid to you are canceled. Within 30 days we delete your personal data. We keep only what brand billing and the law require: the records of swaps, rebates and payouts, and the receipt lines that proved a purchase, with your name and email removed. Deleting your Groflo account does not delete your Rally sign-in, which other Rally apps use.</p>`,
+	`<p>You can delete your account in the app: open Settings and tap Delete my account. You are signed out everywhere and taken out of your household right away, and rebates not yet paid to you are canceled. Within 30 days we delete your personal data. We keep only what brand billing and the law require, with your name and email removed: the records of swaps, rebates and payouts and, for each receipt that proved a purchase, its store, date and matching lines and a fingerprint of its photo, so it cannot be used twice. Deleting your Groflo account does not delete your Rally sign-in, which other Rally apps use.</p>`,
 	`<h2>8. Security</h2>`,
 	`<p>We protect your data with encrypted connections (TLS), HttpOnly session cookies, and industry-standard server hardening. We do not store payment card numbers; Stripe does.</p>`,
 	`<h2>9. Your rights</h2>`,
-	`<p>You have the right to access, correct, export, or delete your personal data at any time. To get a copy of your data, open Settings and tap Download my data. We prepare a file with your profile, list, saved lists, swaps, rebates, payouts, receipt details, what Penny has learned about you and your settings. The download link works for 24 hours. To delete your account, open Settings and tap Delete my account. California residents have additional rights under the CCPA, including the right not to be discriminated against for exercising those rights. We do not sell or share personal information as those terms are defined under the CCPA. To exercise any other right, or if you cannot sign in, email <a href="mailto:privacy@groflo.io">privacy@groflo.io</a>.</p>`,
+	`<p>You have the right to access, correct, export, or delete your personal data at any time. To get a copy of your data, open Settings and tap Download my data. We prepare a file with your profile and settings, your list and its history, saved lists, shopping trips, swaps, rebates, payouts, redeemed points, receipt details, what Penny has learned about you and the feedback you sent. The download link works for 24 hours. To delete your account, open Settings and tap Delete my account. California residents have additional rights under the CCPA, including the right not to be discriminated against for exercising those rights. We do not sell or share personal information as those terms are defined under the CCPA. To exercise any other right, or if you cannot sign in, email <a href="mailto:privacy@groflo.io">privacy@groflo.io</a>.</p>`,
 	`<h2>10. Children</h2>`,
 	`<p>Groflo is not for children under 13 and we do not knowingly collect data from children under 13.</p>`,
 	`<h2>11. Changes</h2>`,
@@ -276,11 +276,26 @@ func TestLegalPages_DescribeInAppExportAndDeletion(t *testing.T) {
 	if !strings.Contains(string(app), "renderPageHeader('Settings', 'settings')") {
 		t.Fatal("the page with Your data is no longer titled Settings; update the legal pages and this test together")
 	}
+	// Help answers the same way the policy does.
+	help, err := os.ReadFile(filepath.Join("frontend", "src", "components", "HelpScreen.tsx"))
+	if err != nil {
+		t.Fatalf("read HelpScreen.tsx: %v", err)
+	}
+	for _, want := range []string{"Open Settings and tap Delete my account", "Open Settings and tap Download my data", "privacy@groflo.io"} {
+		if !strings.Contains(string(help), want) {
+			t.Errorf("Help must say %q", want)
+		}
+	}
+	for _, stale := range []string{"support@groflo.io", "48 hours", "All your data will be permanently deleted"} {
+		if strings.Contains(string(help), stale) {
+			t.Errorf("Help still says %q about deleting an account", stale)
+		}
+	}
 
 	privacy := legalTruthBodyOf(t, "privacy")
 	retention := legalTruthSection(t, privacy, 7)
 	for _, want := range []string{"open Settings and tap Delete my account", "Within 30 days", "rebates not yet paid to you are canceled",
-		"the receipt lines that proved a purchase", "with your name and email removed"} {
+		"with your name and email removed", "each receipt that proved a purchase", "a fingerprint of its photo"} {
 		if !strings.Contains(retention, want) {
 			t.Errorf("privacy section 7 must say %q", want)
 		}
@@ -289,7 +304,8 @@ func TestLegalPages_DescribeInAppExportAndDeletion(t *testing.T) {
 		t.Error("privacy section 7 still sends people to email to delete their account")
 	}
 	rights := legalTruthSection(t, privacy, 9)
-	for _, want := range []string{"open Settings and tap Download my data", "open Settings and tap Delete my account", "The download link works for 24 hours.", "if you cannot sign in"} {
+	for _, want := range []string{"open Settings and tap Download my data", "open Settings and tap Delete my account", "The download link works for 24 hours.", "if you cannot sign in",
+		"shopping trips", "the feedback you sent"} {
 		if !strings.Contains(rights, want) {
 			t.Errorf("privacy section 9 must say %q", want)
 		}
