@@ -1176,6 +1176,7 @@ func TestBrandDigest_RecentDigestSkipped(t *testing.T) {
 
 	// An approved brand whose last digest went out 2 days ago.
 	cookie, id := brandRegister(t, server, "brand@test.com", "password1234", "Test Brand")
+	markBrandVerified(t, server, id)
 	createTestDeal(t, server, cookie)
 	server.db.Exec("UPDATE brand_users SET last_digest_at = datetime('now', '-2 days') WHERE id = ?", id)
 

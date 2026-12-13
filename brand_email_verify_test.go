@@ -158,41 +158,79 @@ func TestBrandRegister_SendGridFailureDoesNotFailRegistration(t *testing.T) {
 	}
 }
 
-func TestBrandVerify_ValidTokenVerifiesAndIsIdempotent(t *testing.T) {
+// A mail scanner opening the link (GET) must not confirm the address; the
+// GET page only shows a button that POSTs back to the same link.
+func TestBrandVerify_GetOnlyShowsConfirmButton(t *testing.T) {
+	server := newTestServer(t)
+	_, id := brandRegister(t, server, "scan@brand.com", "password1234", "Scan Co")
+	tok := brandVerifyToken(t, server, id)
+
+	for i := 0; i < 3; i++ {
+		rr := getPath(server.handleBrandVerify, "GET", "/brand/verify?token="+tok)
+		if rr.Code != http.StatusOK {
+			t.Fatalf("GET %d: got %d, want 200: %s", i+1, rr.Code, rr.Body.String())
+		}
+		body := rr.Body.String()
+		if !strings.Contains(body, `method="POST"`) || !strings.Contains(body, "Confirm my email") {
+			t.Fatalf("GET page has no Confirm my email POST button: %s", body)
+		}
+	}
+	if v := brandVerified(t, server, id); v != 0 {
+		t.Fatalf("GET verified the account (verified = %d), want 0", v)
+	}
+}
+
+func TestBrandVerify_PostVerifiesAndIsIdempotent(t *testing.T) {
 	server := newTestServer(t)
 	_, id := brandRegister(t, server, "click@brand.com", "password1234", "Click Co")
 	tok := brandVerifyToken(t, server, id)
 
 	for i := 0; i < 2; i++ {
-		rr := getPath(server.handleBrandVerify, "GET", "/brand/verify?token="+tok)
+		rr := getPath(server.handleBrandVerify, "POST", "/brand/verify?token="+tok)
 		if rr.Code != http.StatusOK {
-			t.Fatalf("click %d: got %d, want 200: %s", i+1, rr.Code, rr.Body.String())
+			t.Fatalf("POST %d: got %d, want 200: %s", i+1, rr.Code, rr.Body.String())
 		}
 		if !strings.Contains(rr.Body.String(), "confirmed") {
-			t.Fatalf("click %d: page does not say confirmed: %s", i+1, rr.Body.String())
+			t.Fatalf("POST %d: page does not say confirmed: %s", i+1, rr.Body.String())
 		}
 	}
 	if v := brandVerified(t, server, id); v != 1 {
-		t.Fatalf("verified = %d after the link, want 1", v)
+		t.Fatalf("verified = %d after the button, want 1", v)
 	}
 }
 
 func TestBrandVerify_BadTokenVerifiesNobody(t *testing.T) {
 	server := newTestServer(t)
 	_, id := brandRegister(t, server, "bad@brand.com", "password1234", "Bad Co")
-	for _, target := range []string{
-		"/brand/verify",
-		"/brand/verify?token=",
-		"/brand/verify?token=" + strings.Repeat("0", 32),
-		"/brand/verify?token=%25",
-	} {
-		rr := getPath(server.handleBrandVerify, "GET", target)
-		if rr.Code != http.StatusBadRequest {
-			t.Errorf("%s: got %d, want 400", target, rr.Code)
+	for _, method := range []string{"GET", "POST"} {
+		for _, target := range []string{
+			"/brand/verify",
+			"/brand/verify?token=",
+			"/brand/verify?token=" + strings.Repeat("0", 32),
+			"/brand/verify?token=%25",
+		} {
+			rr := getPath(server.handleBrandVerify, method, target)
+			if rr.Code != http.StatusBadRequest {
+				t.Errorf("%s %s: got %d, want 400", method, target, rr.Code)
+			}
+			if strings.Contains(rr.Body.String(), "Confirm my email") {
+				t.Errorf("%s %s: a bad token still offers the confirm button", method, target)
+			}
 		}
 	}
 	if v := brandVerified(t, server, id); v != 0 {
 		t.Fatalf("verified = %d after bad tokens, want 0", v)
+	}
+}
+
+// One brand's token never confirms another brand.
+func TestBrandVerify_TokenConfirmsOnlyItsOwnAccount(t *testing.T) {
+	server := newTestServer(t)
+	_, a := brandRegister(t, server, "a@brand.com", "password1234", "A Co")
+	_, b := brandRegister(t, server, "b@brand.com", "password1234", "B Co")
+	getPath(server.handleBrandVerify, "POST", "/brand/verify?token="+brandVerifyToken(t, server, a))
+	if brandVerified(t, server, a) != 1 || brandVerified(t, server, b) != 0 {
+		t.Fatalf("after A's link: A=%d B=%d, want 1 and 0", brandVerified(t, server, a), brandVerified(t, server, b))
 	}
 }
 

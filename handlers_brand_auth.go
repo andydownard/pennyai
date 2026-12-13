@@ -218,13 +218,24 @@ func (s *Server) handleBrandRegister(w http.ResponseWriter, r *http.Request) {
 	log.Printf("[brand-auth] brand user %s registered (%s, %s)", brandUserID, req.Email, req.CompanyName)
 
 	// One verify email per account: this runs only after the INSERT that
-	// the UNIQUE email column lets succeed once, so it cannot repeat.
-	s.sendBrandVerifyEmail(brandUserID, req.Email, verifyToken)
+	// the UNIQUE email column lets succeed once, so it cannot repeat. A
+	// failure is logged and never fails the registration; the brand can use
+	// Resend email from the portal.
+	verifySent := false
+	if s.config.SendGridAPIKey == "" {
+		log.Printf("[brand-auth] verify email for brand user %s not sent: no SendGrid key", brandUserID)
+	} else if err := s.sendBrandVerifyEmail(req.Email, verifyToken); err != nil {
+		log.Printf("[brand-auth] verify email for brand user %s failed: %v", brandUserID, err)
+	} else {
+		verifySent = true
+		s.db.Exec("UPDATE brand_users SET verify_sent_at = NOW() WHERE id = ?", brandUserID)
+	}
 
 	writeJSON(w, http.StatusOK, map[string]interface{}{
-		"success":       true,
-		"brand_user_id": brandUserID,
-		"badge":         badge,
+		"success":           true,
+		"brand_user_id":     brandUserID,
+		"badge":             badge,
+		"verify_email_sent": verifySent,
 	})
 }
 
@@ -235,16 +246,14 @@ func (s *Server) handleBrandRegister(w http.ResponseWriter, r *http.Request) {
 const (
 	brandVerifyWindow = time.Hour
 	brandVerifyMax    = 20
+	// Resend email: at most this many tries per account per hour, and never
+	// a second email within ten minutes of the last one.
+	brandVerifyResendMax = 3
 )
 
-// sendBrandVerifyEmail mails the verify link for a new brand account. A
-// failure is logged and never fails the registration; the account simply
-// stays unverified and gets no weekly recap.
-func (s *Server) sendBrandVerifyEmail(brandUserID, email, verifyToken string) {
-	if s.config.SendGridAPIKey == "" {
-		log.Printf("[brand-auth] verify email for brand user %s not sent: no SendGrid key", brandUserID)
-		return
-	}
+// sendBrandVerifyEmail mails the verify link. Until the link's button is
+// pressed the account stays unverified and gets no weekly recap.
+func (s *Server) sendBrandVerifyEmail(email, verifyToken string) error {
 	link := s.config.AppBaseURL + "/brand/verify?token=" + url.QueryEscape(verifyToken)
 	body := fmt.Sprintf(`<!DOCTYPE html>
 <html><head><meta charset="utf-8"></head>
@@ -256,15 +265,67 @@ func (s *Server) sendBrandVerifyEmail(brandUserID, email, verifyToken string) {
   <p style="font-size:12px;color:#888;">If you did not create a Groflo brand account, ignore this email. Nothing will be sent to this address unless it is confirmed.</p>
 </div>
 </body></html>`, html.EscapeString(link))
-	if err := s.sendTransactionalEmail(email, "Confirm your Groflo brand account", body); err != nil {
-		log.Printf("[brand-auth] verify email for brand user %s failed: %v", brandUserID, err)
-	}
+	return s.sendTransactionalEmail(email, "Confirm your Groflo brand account", body)
 }
 
-// handleBrandVerify handles GET /brand/verify?token=... from the verify
-// email. Opening it twice is harmless: a verified account stays verified.
+// handleBrandVerifyResend handles POST /brand/verify/resend for a signed-in,
+// unverified brand. The claim on verify_sent_at is one conditional UPDATE, so
+// parallel clicks send one email.
+func (s *Server) handleBrandVerifyResend(w http.ResponseWriter, r *http.Request) {
+	if !requireMethod(w, r, http.MethodPost) {
+		return
+	}
+	bs, ok := s.requireBrandSession(w, r)
+	if !ok {
+		return
+	}
+	var email, verifyToken string
+	var verified int
+	if err := s.db.QueryRow("SELECT email, verified, COALESCE(verify_token, '') FROM brand_users WHERE id = ?", bs.BrandUserID).Scan(&email, &verified, &verifyToken); err != nil {
+		dbError(w, err, "Failed to load account")
+		return
+	}
+	if verified == 1 {
+		writeJSON(w, http.StatusOK, map[string]interface{}{"sent": false, "already_verified": true})
+		return
+	}
+	if s.config.SendGridAPIKey == "" || verifyToken == "" {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "Email is not available right now. Try again later."})
+		return
+	}
+	if checkRateLimitBucket(&s.parseLimiter, "brand-verify-resend:"+bs.BrandUserID, time.Hour, brandVerifyResendMax) {
+		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "Too many emails sent. Try again in an hour."})
+		return
+	}
+	res, err := s.db.Exec(`UPDATE brand_users SET verify_sent_at = NOW() WHERE id = ? AND verified = 0
+		AND (verify_sent_at IS NULL OR verify_sent_at < NOW() - INTERVAL '10 minutes')`, bs.BrandUserID)
+	if err != nil {
+		dbError(w, err, "Failed to send email")
+		return
+	}
+	if n, _ := res.RowsAffected(); n != 1 {
+		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "We sent one a few minutes ago. Check your inbox and spam folder."})
+		return
+	}
+	// Claimed before sending and never retried here: no email beats two. A
+	// failed send clears the claim so the portal does not say an email went
+	// out; the hourly cap still bounds retries.
+	if err := s.sendBrandVerifyEmail(email, verifyToken); err != nil {
+		log.Printf("[brand-auth] verify resend for brand user %s failed: %v", bs.BrandUserID, err)
+		s.db.Exec("UPDATE brand_users SET verify_sent_at = NULL WHERE id = ?", bs.BrandUserID)
+		writeJSON(w, http.StatusBadGateway, map[string]string{"error": "The email did not go out. Try again in a few minutes."})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]interface{}{"sent": true})
+}
+
+// handleBrandVerify handles /brand/verify?token=... from the verify email.
+// GET only shows a "Confirm my email" button, so a mail scanner that opens
+// the link confirms nothing; the button POSTs back to the same link and
+// confirms. Pressing it twice is harmless.
 func (s *Server) handleBrandVerify(w http.ResponseWriter, r *http.Request) {
-	if !requireMethod(w, r, http.MethodGet) {
+	if r.Method != http.MethodGet && r.Method != http.MethodPost {
+		w.WriteHeader(http.StatusMethodNotAllowed)
 		return
 	}
 	if checkRateLimitBucket(&s.parseLimiter, "brand-verify:"+getClientIP(r), brandVerifyWindow, brandVerifyMax) {
@@ -272,6 +333,21 @@ func (s *Server) handleBrandVerify(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	token := r.URL.Query().Get("token")
+	if r.Method == http.MethodGet {
+		var n int
+		if len(token) == 32 {
+			s.db.QueryRow("SELECT COUNT(*) FROM brand_users WHERE verify_token = ?", token).Scan(&n)
+		}
+		if n != 1 {
+			writeBrandPage(w, http.StatusBadRequest, "This link does not work", "Open the newest link from your Groflo email.")
+			return
+		}
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		fmt.Fprint(w, `<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Confirm your email</title></head>
+<body style="font-family:sans-serif;text-align:center;padding:60px 20px;"><h2 style="color:#35644F;">Confirm your email</h2><p>Press the button to confirm this address for your Groflo brand account.</p>
+<form method="POST"><button type="submit" style="background:#35644F;color:#fff;border:none;padding:12px 32px;border-radius:8px;font-size:15px;cursor:pointer;">Confirm my email</button></form></body></html>`)
+		return
+	}
 	matched := false
 	if len(token) == 32 {
 		res, err := s.db.Exec("UPDATE brand_users SET verified = 1 WHERE verify_token = ?", token)
@@ -386,12 +462,12 @@ func (s *Server) handleBrandMe(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var email, companyName, badge, logoData string
-	var verified int
+	var verified, verifySent int
 	var createdAt string
 	err := s.db.QueryRow(
-		"SELECT email, company_name, verified, badge, created_at, COALESCE(logo_data,'') FROM brand_users WHERE id = ?",
+		"SELECT email, company_name, verified, badge, created_at, COALESCE(logo_data,''), CASE WHEN verify_sent_at IS NULL THEN 0 ELSE 1 END FROM brand_users WHERE id = ?",
 		bs.BrandUserID,
-	).Scan(&email, &companyName, &verified, &badge, &createdAt, &logoData)
+	).Scan(&email, &companyName, &verified, &badge, &createdAt, &logoData, &verifySent)
 	if err != nil {
 		dbError(w, err, "Failed to load profile")
 		return
@@ -405,6 +481,7 @@ func (s *Server) handleBrandMe(w http.ResponseWriter, r *http.Request) {
 		"email":               email,
 		"company_name":        companyName,
 		"verified":            verified == 1,
+		"verify_email_sent":   verifySent == 1, // a verify email has actually gone out
 		"badge":               badge,
 		"balance_cents":       balanceCents,
 		"created_at":          createdAt,

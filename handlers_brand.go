@@ -23,6 +23,7 @@ const (
 	maxDealDiscountCents = 10000     // $100.00
 	maxDealBudgetCents   = 100000000 // $1,000,000.00
 	minPlatformFeeCents  = 100       // a brand cannot lower Groflo's $1.00 fee
+	maxDealPriceCents    = 100000    // $1,000.00 shelf price, a sanity cap
 )
 
 // brandDealWriteLimiter caps deal creates and edits per brand user. Keyed by
@@ -298,6 +299,12 @@ func (s *Server) createBrandDeal(w http.ResponseWriter, r *http.Request, bs Bran
 	if req.CompetitorProduct == "" || req.OfferBrand == "" || req.OfferProduct == "" {
 		writeBadRequest(w, "competitor_product, offer_brand, and offer_product are required")
 		return
+	}
+	for _, p := range []int{req.OfferPriceCents, req.CompetitorPriceCents} {
+		if p < 0 || p > maxDealPriceCents {
+			writeBadRequest(w, "Prices must be between $0.00 and $1,000.00.")
+			return
+		}
 	}
 
 	// Fully free validation

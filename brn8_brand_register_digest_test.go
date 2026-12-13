@@ -113,6 +113,7 @@ func TestBrandDigest_NewUnapprovedBrandGetsNoEmail(t *testing.T) {
 	sent := countSendGrid(t)
 
 	_, id := brandRegister(t, server, "fresh@brand.com", "password1234", "Fresh Co")
+	markBrandVerified(t, server, id) // only the missing approved deal may block it
 	server.db.Exec("UPDATE brand_users SET last_digest_at = NULL WHERE id = ?", id)
 
 	server.sendPendingBrandDigests()
@@ -127,6 +128,7 @@ func TestBrandDigest_UnapprovedDealGetsNoEmail(t *testing.T) {
 	sent := countSendGrid(t)
 
 	cookie, id := brandRegister(t, server, "pending@brand.com", "password1234", "Pending Co")
+	markBrandVerified(t, server, id)
 	dealID := createTestDeal(t, server, cookie)
 	server.db.Exec("UPDATE brand_deals SET review_status = 'pending' WHERE id = ?", dealID)
 	server.db.Exec("UPDATE brand_users SET last_digest_at = datetime('now', '-8 days') WHERE id = ?", id)
@@ -148,7 +150,8 @@ func TestBrandDigest_ApprovedBrandDueGetsExactlyOne(t *testing.T) {
 	markBrandVerified(t, server, id)
 
 	// Another approved brand that is not due must not be mailed.
-	cookieB, _ := brandRegister(t, server, "notdue@brand.com", "password1234", "NotDue Co")
+	cookieB, idB := brandRegister(t, server, "notdue@brand.com", "password1234", "NotDue Co")
+	markBrandVerified(t, server, idB)
 	createTestDeal(t, server, cookieB)
 
 	server.sendPendingBrandDigests()
@@ -175,7 +178,8 @@ func TestBrandDigest_FreshRegistrationNotDue(t *testing.T) {
 	server.config.SendGridAPIKey = "test-key"
 	sent := countSendGrid(t)
 
-	cookie, _ := brandRegister(t, server, "new@brand.com", "password1234", "New Co")
+	cookie, id := brandRegister(t, server, "new@brand.com", "password1234", "New Co")
+	markBrandVerified(t, server, id)
 	createTestDeal(t, server, cookie)
 
 	server.sendPendingBrandDigests()
@@ -190,6 +194,7 @@ func TestBrandDigest_OptOutStillRespected(t *testing.T) {
 	sent := countSendGrid(t)
 
 	cookie, id := brandRegister(t, server, "optout@brand.com", "password1234", "OptOut Co")
+	markBrandVerified(t, server, id)
 	createTestDeal(t, server, cookie)
 	server.db.Exec("UPDATE brand_users SET digest_opt_out = 1, last_digest_at = datetime('now', '-8 days') WHERE id = ?", id)
 
@@ -205,6 +210,7 @@ func TestBrandDigest_SendBrandDigestRefusesUnapprovedBrand(t *testing.T) {
 	sent := countSendGrid(t)
 
 	_, id := brandRegister(t, server, "direct@brand.com", "password1234", "Direct Co")
+	markBrandVerified(t, server, id)
 	server.db.Exec("UPDATE brand_users SET last_digest_at = datetime('now', '-8 days') WHERE id = ?", id)
 
 	if err := server.sendBrandDigest(fmt.Sprint(id), "direct@brand.com", "Direct Co"); err != nil {

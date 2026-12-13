@@ -297,6 +297,9 @@ func escapeHTML(s string) string {
 	return html.EscapeString(s)
 }
 
+// brandUnsubscribeMax caps signed unsubscribe requests per IP per hour.
+const brandUnsubscribeMax = 30
+
 // brandUnsubscribeSig signs a brand id for the recap's unsubscribe link. The
 // key is the account's own verify token, a random secret that only the
 // server and that mailbox have ever seen, so no new secret is needed.
@@ -341,6 +344,11 @@ func (s *Server) handleBrandUnsubscribe(w http.ResponseWriter, r *http.Request) 
 	}
 	var brandUserID string
 	if r.URL.Query().Has("b") || r.URL.Query().Has("s") {
+		// Public link: throttle per IP before any lookup.
+		if checkRateLimitBucket(&s.parseLimiter, "brand-unsubscribe:"+getClientIP(r), time.Hour, brandUnsubscribeMax) {
+			writeBrandPage(w, http.StatusTooManyRequests, "Too many tries", "Wait a while, then use the link again.")
+			return
+		}
 		if brandUserID = s.signedUnsubscribeBrand(r); brandUserID == "" {
 			writeBrandPage(w, http.StatusBadRequest, "This link does not work", "Use the Unsubscribe link in your newest weekly recap email.")
 			return

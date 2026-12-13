@@ -80,6 +80,7 @@ func TestBrandDigest_BrandNewApprovedAccountNotMailedEvenConcurrently(t *testing
 	server.config.SendGridAPIKey = "test-key"
 	sent := countSendGrid(t)
 	cookie, id := brandRegister(t, server, "brandnew@brand.com", "password1234", "BrandNew Co")
+	markBrandVerified(t, server, id) // only the fresh last_digest_at may block it
 	createTestDeal(t, server, cookie)
 
 	hammer(t, 3, func(int) { server.sendPendingBrandDigests() })
