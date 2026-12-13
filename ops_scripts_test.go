@@ -355,4 +355,18 @@ func TestTestPostgresScript_NeverDeletesTheCallersFolder(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(callers, "all.log")); err == nil {
 		t.Error("the logs were written straight into the caller's folder, not a child")
 	}
+
+	// A relative folder is the caller's, resolved from where the caller stands, not from
+	// the repository the script changes into.
+	work := t.TempDir()
+	cmd = exec.Command("bash", script, "rel-out")
+	cmd.Dir = work
+	cmd.Env = append(os.Environ(), "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"), "FAKE_SUITE_SRC="+suite)
+	out, code = opsRun(cmd)
+	if code != 0 {
+		t.Fatalf("relative folder: exit %d:\n%s", code, out)
+	}
+	if logs, _ := filepath.Glob(filepath.Join(work, "rel-out", "*", "all.log")); len(logs) != 1 {
+		t.Errorf("relative folder: want the logs under %s/rel-out, found %v:\n%s", work, logs, out)
+	}
 }
