@@ -206,6 +206,25 @@ describe('ClerkSessionExchange', () => {
       await asked
       expect(fetchActionMock).toHaveBeenCalledTimes(1)
     })
+
+    // Review of PR 169: a tab that never exchanged this Rally session (a fresh
+    // tab, or Clerk not mounted when sign-out ran) has no per-tab guard. The
+    // device's sign-out mark keeps the reload on the login screen; a tap still
+    // signs in.
+    it('waits for a tap, even in a fresh tab, while the device is marked signed out', async () => {
+      localStorage.setItem('groflo_signed_out', '1')
+      try {
+        render(<ClerkSessionExchange />)
+        await settle()
+        expect(fetchActionMock).not.toHaveBeenCalled()
+        expect(clerkResolving()).toBe(false)
+
+        await act(async () => { await runClerkExchange() })
+        expect(fetchActionMock).toHaveBeenCalledTimes(1)
+      } finally {
+        localStorage.removeItem('groflo_signed_out')
+      }
+    })
   })
 })
 

@@ -23,6 +23,7 @@ import {
 interface Call { url: string; method: string }
 let calls: Call[] = []
 let failLogout = false
+let logoutStatus = 200
 let me: { status: number; body: unknown } = { status: 401, body: { error: 'Not logged in' } }
 let config: unknown = { clerk_enabled: true }
 
@@ -36,7 +37,7 @@ const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => 
   if (url === '/api/config') return json(200, config)
   if (url === '/auth/logout') {
     if (failLogout) throw new Error('offline')
-    return json(200, { success: true })
+    return json(logoutStatus, logoutStatus === 200 ? { success: true } : { error: 'Bad gateway' })
   }
   if (url === '/auth/me') return json(me.status, me.body)
   if (url === '/auth/clerk/exchange') return json(200, { success: true, user_id: 'u1' })
@@ -46,11 +47,11 @@ const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => 
 const posts = (url: string) => calls.filter(c => c.url === url && c.method === 'POST').length
 const settle = () => new Promise(r => setTimeout(r, 10))
 
-function setup() {
+function setup(beforeSignOut?: () => Promise<boolean>) {
   const setScreen = vi.fn()
   const showToast = vi.fn()
   const onSignedIn = vi.fn()
-  const hook = renderHook(() => useAuthState({ setScreen, showToast, onSignedIn }))
+  const hook = renderHook(() => useAuthState({ setScreen, showToast, onSignedIn, beforeSignOut }))
   return { ...hook, setScreen, showToast, onSignedIn }
 }
 
@@ -58,6 +59,7 @@ describe('useAuthState', () => {
   beforeEach(() => {
     calls = []
     failLogout = false
+    logoutStatus = 200
     me = { status: 401, body: { error: 'Not logged in' } }
     config = { clerk_enabled: true }
     clerkAuth = { isLoaded: true, isSignedIn: true, sessionId: 'sess_1' }
@@ -200,7 +202,7 @@ describe('useAuthState', () => {
       await act(async () => { await result.current.handleLogout() })
 
       // The fresh load drops what the last person left in memory: the admin
-      // menu, their list, cached test variants.
+      // menu and their list.
       expect(order).toEqual(['rally-after-forget', 'load:/login'])
       expect(localStorage.getItem('nps_dismissed_at')).toBeNull()
       expect(localStorage.getItem('groflo_install_dismissed')).toBe('1')
@@ -222,6 +224,61 @@ describe('useAuthState', () => {
 
       expect(localStorage.getItem('ob_name')).toBe('1')
       expect(replace).not.toHaveBeenCalled()
+    })
+
+    // Review of PR 169: a 502 is not a sign-out. The session cookie is still good,
+    // so clearing and reloading would only reopen the account with its state gone.
+    it('keeps the session, the local state and the page when the logout request is refused', async () => {
+      logoutStatus = 502
+      localStorage.setItem('ob_name', '1')
+      const signOut = vi.fn(async () => {})
+      setClerkSignOut(signOut)
+      const { result, setScreen, showToast } = setup()
+
+      await act(async () => { await result.current.handleLogout() })
+
+      expect(showToast).toHaveBeenCalledWith("Couldn't sign out. Try again.", 'error')
+      expect(signOut).not.toHaveBeenCalled()
+      expect(setScreen).not.toHaveBeenCalled()
+      expect(replace).not.toHaveBeenCalled()
+      expect(localStorage.getItem('ob_name')).toBe('1')
+      expect(localStorage.getItem('groflo_signed_out')).toBeNull()
+    })
+
+    // A reload must never sign the person back in through a Rally session that
+    // outlived sign-out (ClerkSessionExchange waits while this mark is set).
+    it('marks the device signed out before it reloads', async () => {
+      const { result } = setup()
+      await act(async () => { await result.current.handleLogout() })
+      expect(localStorage.getItem('groflo_signed_out')).toBe('1')
+      expect(replace).toHaveBeenCalledWith('/login')
+    })
+
+    // Changes not yet synced would be lost with the reload: the app sends them
+    // first and asks before dropping any. "Stay signed in" keeps everything.
+    it('asks first, and a shopper who stays keeps the session and the page', async () => {
+      localStorage.setItem('ob_name', '1')
+      const beforeSignOut = vi.fn(async () => false)
+      const { result } = setup(beforeSignOut)
+
+      await act(async () => { await result.current.handleLogout() })
+
+      expect(beforeSignOut).toHaveBeenCalledTimes(1)
+      expect(posts('/auth/logout')).toBe(0)
+      expect(replace).not.toHaveBeenCalled()
+      expect(localStorage.getItem('ob_name')).toBe('1')
+    })
+
+    it('signs out once the pending changes are sent, or the shopper lets them go', async () => {
+      const order: string[] = []
+      const beforeSignOut = vi.fn(async () => { order.push(posts('/auth/logout') === 0 ? 'before-logout' : 'too-late'); return true })
+      const { result } = setup(beforeSignOut)
+
+      await act(async () => { await result.current.handleLogout() })
+
+      expect(order).toEqual(['before-logout'])
+      expect(posts('/auth/logout')).toBe(1)
+      expect(replace).toHaveBeenCalledWith('/login')
     })
   })
 

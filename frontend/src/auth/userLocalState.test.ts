@@ -7,7 +7,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 const reset = vi.fn()
 vi.mock('posthog-js', () => ({ default: { __loaded: true, reset, capture: vi.fn(), identify: vi.fn() } }))
 
-import { forgetSignedInUser } from './userLocalState'
+import { allowSignIn, forgetLeftoversAfterSignOut, forgetSignedInUser, signedOutHere } from './userLocalState'
 
 // Keys the app writes for the signed-in person (App.tsx, useChatState, useSwapState,
 // OnboardingOverlay).
@@ -69,6 +69,45 @@ describe('forgetSignedInUser', () => {
   it('never throws when storage is blocked', () => {
     vi.spyOn(Storage.prototype, 'removeItem').mockImplementation(() => { throw new Error('blocked') })
     vi.spyOn(Storage.prototype, 'key').mockImplementation(() => { throw new Error('blocked') })
+    vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('blocked') })
+    vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => { throw new Error('blocked') })
     expect(() => forgetSignedInUser()).not.toThrow()
+    expect(() => forgetLeftoversAfterSignOut()).not.toThrow()
+    expect(() => allowSignIn()).not.toThrow()
+    expect(signedOutHere()).toBe(false)
+  })
+
+  // A response that lands after sign-out, before the page reloads, can write a
+  // flag back. The device stays marked signed out, and the next page load
+  // clears the person's keys again before anything reads them.
+  it('marks the device signed out, and the next page load clears late writes again', () => {
+    forgetSignedInUser()
+    expect(signedOutHere()).toBe(true)
+    localStorage.setItem('ob_name', '1')
+    localStorage.setItem('has_added_items', '1')
+
+    forgetLeftoversAfterSignOut()
+
+    expect(localStorage.getItem('ob_name')).toBeNull()
+    expect(localStorage.getItem('has_added_items')).toBeNull()
+    expect(signedOutHere()).toBe(true)
+  })
+
+  it('a page load where nobody signed out touches nothing', () => {
+    localStorage.setItem('ob_name', '1')
+    forgetLeftoversAfterSignOut()
+    expect(localStorage.getItem('ob_name')).toBe('1')
+  })
+
+  it('a deliberate sign-in starts clean and lifts the mark', () => {
+    forgetSignedInUser()
+    localStorage.setItem('ob_share', '1') // written late, by another tab
+    localStorage.setItem('groflo_install_dismissed', '1')
+
+    allowSignIn()
+
+    expect(localStorage.getItem('ob_share')).toBeNull()
+    expect(localStorage.getItem('groflo_install_dismissed')).toBe('1')
+    expect(signedOutHere()).toBe(false)
   })
 })

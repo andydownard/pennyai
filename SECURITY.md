@@ -79,7 +79,13 @@ Clerk sign-in is on only when `CLERK_ENABLED=1`; otherwise `POST /auth/clerk/exc
 - HttpOnly cookies. SameSite=Lax. Secure on Railway.
 - Sessions expire 30 days after creation; `last_used` is updated on use.
 - Session is per app, per device — user must sign into each separately.
-- **Sign-out leaves nothing for the next person on a shared device (FIX_LIST row 25, 2026-12-13).** Once `POST /auth/logout` succeeds, the app removes what the browser kept for that person (`frontend/src/auth/userLocalState.ts`: onboarding flags, dismissed prompts, prompt counters, the first-swap flag, per-store chimes) and resets the PostHog identity, then the waiting invites, then the Rally sign-out, then loads `/login` afresh so nothing held in memory survives (the admin menu, the list, cached test variants). The device's install-sheet answer, a signed-out visitor's links and the Rally exchange guard stay. If the logout request fails, nothing is removed and the person stays signed in.
+- **Sign-out leaves nothing for the next person on a shared device (FIX_LIST row 25, 2026-12-13).**
+  - Check-offs still waiting to sync are sent first. If some cannot go, the shopper is asked ("You have N changes not synced. Sign out anyway?") and can stay signed in.
+  - Only a 2xx from `POST /auth/logout` counts. On a network error or any other status nothing is removed, the person stays signed in, and the app says "Couldn't sign out. Try again."
+  - Then the app removes what the browser kept for that person (`frontend/src/auth/userLocalState.ts`: onboarding flags, dismissed prompts, prompt counters, the first-swap flag, per-store chimes), resets the PostHog identity, forgets waiting invites, ends the Rally session and loads `/login` afresh, so nothing held in memory survives (the admin menu, the list).
+  - The device is marked signed out (`groflo_signed_out`) until someone taps "Continue with Rally". While it is set, a Rally session that outlived sign-out (Clerk not mounted, a fresh tab) is not traded for a Groflo session on its own, and every page load clears the person's keys again, so a response that landed after sign-out cannot carry a flag over to the next person.
+  - The device's install-sheet answer, a signed-out visitor's links and the per-tab Rally exchange guard stay.
+  - The app keeps no copy of an A/B variant: the server assigns by household and reads the variant where it acts.
 
 ---
 

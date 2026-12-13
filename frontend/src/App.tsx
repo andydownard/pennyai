@@ -10,9 +10,13 @@ import { clerkResolving, subscribeClerkResolving } from './auth/clerkToken'
 import { referralLink } from './appUrl'
 
 import { migrateLegacyStorage } from './storageMigration'
+import { forgetLeftoversAfterSignOut } from './auth/userLocalState'
 
 // Rename any legacy thriftly_ storage keys at load (see storageMigration.ts).
 migrateLegacyStorage()
+// After a sign-out here, clear the last person's keys again before anything reads
+// them: a late response may have written one back before the reload (userLocalState.ts).
+forgetLeftoversAfterSignOut()
 
 import { QRCodeCanvas } from 'qrcode.react'
 import { fetchAPI, fetchAction, setSessionExpiredHandler } from './api'
@@ -491,6 +495,7 @@ function AppInner() {
     handleToggle, handleUrgentToggle, handleClaim,
     handleSwipeDelete, commitPendingDelete, pendingUndoMessage,
     handleClearList, handleDeptClick,
+    syncPendingToggles,
   } = useListState({
     currentUserId,
     showToast: (msg, type) => { if (type === 'error') haptic.error(); _showToast(msg, type) },
@@ -960,10 +965,20 @@ function AppInner() {
     if (shared === 'expired') showToast('This link has expired. Ask the sender to share again.', 'error')
   }
 
+  // Sign-out reloads the page. Check-offs still waiting to sync are sent first,
+  // and the shopper chooses before any that cannot go are lost (FIX_LIST row 25).
+  const sendOrDropUnsynced = async (): Promise<boolean> => {
+    const left = await syncPendingToggles()
+    return left === 0 || window.confirm(
+      `You have ${left} change${left === 1 ? '' : 's'} not synced. Sign out anyway? ${left === 1 ? 'It' : 'They'} will be lost.`,
+    )
+  }
+
   const auth = useAuthState({
     setScreen: (s: string, replace?: boolean) => setScreen(s as Screen, replace),
     showToast: _showToast,
     onSignedIn: enterApp,
+    beforeSignOut: sendOrDropUnsynced,
   })
 
   // Destructure auth state for use in JSX and handlers
