@@ -402,7 +402,7 @@ func scanListItem(scanner interface{ Scan(dest ...interface{}) error }) (ListIte
 	var claimedByID sql.NullString
 	var claimedByName sql.NullString
 	var checkedByID, checkedByName sql.NullString
-	err := scanner.Scan(&item.ID, &item.Name, &item.Brand, &item.Department, &item.Quantity, &item.Size, &item.Notes, &item.Source, &checked, &urgent, &item.CreatedAt, &addedByName, &claimedByID, &claimedByName, &item.SwapSavingsCents, &item.Emoji, &checkedByID, &checkedByName)
+	err := scanner.Scan(&item.ID, &item.Name, &item.Brand, &item.Department, &item.Quantity, &item.Size, &item.Notes, &item.Source, &checked, &urgent, &item.CreatedAt, &addedByName, &claimedByID, &claimedByName, &item.SwapSavingsCents, &item.Emoji, &checkedByID, &checkedByName, &item.Version)
 	if err != nil {
 		return ListItem{}, err
 	}

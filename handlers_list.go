@@ -737,15 +737,24 @@ func (s *Server) handleListDelete(w http.ResponseWriter, r *http.Request, id int
 	whereClause, whereArgs := householdItemsWhereClause(s.db, session.UserID)
 	// ON DELETE CASCADE handles item_modifications cleanup
 	args := append([]interface{}{id}, whereArgs...)
-	result, err := s.db.Exec(
-		"DELETE FROM list_items WHERE id = ? AND "+whereClause,
-		args...,
-	)
+	query := "DELETE FROM list_items WHERE id = ? AND " + whereClause
+	// A swipe delete is sent after the Undo window and carries the version the
+	// user saw. If a housemate changed the item meanwhile, it stays (409).
+	version := r.URL.Query().Get("version")
+	if version != "" {
+		query += " AND xmin::text = ?"
+		args = append(args, version)
+	}
+	result, err := s.db.Exec(query, args...)
 	if err != nil {
 		dbError(w, err, "We couldn't remove that item. Please try again.")
 		return
 	}
 	if rows, _ := result.RowsAffected(); rows == 0 {
+		if _, err := getItemByID(s.db, id, session.UserID); version != "" && err == nil {
+			writeJSON(w, http.StatusConflict, map[string]string{"error": "This item changed. Reload and try again."})
+			return
+		}
 		writeNotFound(w, "Item not found")
 		return
 	}
