@@ -13,6 +13,8 @@ import { swapGate } from '../swapGate'
 // is only a fallback.
 function swapAcceptedLine(swap: SwapOffer | undefined, serverBy: string, serverLine: string): string {
   if (!swap) return serverLine || 'Swapped.'
+  // fully_free: the server's own line names its reservation window (PANEL-C).
+  if (swap.deal_type === 'fully_free' && serverLine) return serverLine
   const head = swap.deal_type === 'trial' ? `Added a free trial of ${swap.offer_brand}.` : `Swapped to ${swap.offer_brand}.`
   const cents = rebateCents(swap)
   if (cents <= 0) return head

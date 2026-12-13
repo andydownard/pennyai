@@ -51,13 +51,13 @@ async function offerSwapOnMilk(page: Page, dealType: string, acceptBody: Record<
 test.describe('swap accept line', () => {
   test.beforeEach(async ({ page }) => { await login(page) })
 
-  test('first fully_free swap: the receipt line is typed last and nothing celebrates', async ({ page }) => {
+  test('first fully_free swap: the server 24-hour line is typed last and nothing celebrates', async ({ page }) => {
     const accept = await offerSwapOnMilk(page, 'fully_free', { message: FF_LINE, penny_line: FF_LINE })
     await accept.click()
-    await expect(penny(page)).toContainText(ACCEPT_LINE, { timeout: 10_000 })
+    await expect(penny(page)).toContainText(FF_LINE, { timeout: 10_000 })
     // Nothing types over it afterwards.
     await page.waitForTimeout(2500)
-    await expect(penny(page)).toContainText(ACCEPT_LINE)
+    await expect(penny(page)).toContainText(FF_LINE)
     await expect(penny(page)).not.toContainText('Your first swap')
   })
 

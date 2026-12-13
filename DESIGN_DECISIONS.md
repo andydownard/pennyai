@@ -2,6 +2,12 @@
 
 Documented product decisions that inform implementation. These override default assumptions.
 
+## 2026-12-12 owner decisions (prototype v2, lane swap-ux)
+
+**Decision:** Trip Planner replaced by Store Mode. One interruption at a time on Home: milestones speak through Penny's line (`useMilestoneLine`), Wrapped is a link on Balance ("See your monthly recap" on the Savings screen), no confetti or share card at accept, NPS after a receipt only (`useNpsPrompt`). The header shows the available balance (`available_cents`) only.
+
+**Implementation:** see DESIGN_SPEC.md (Swap accept, Sponsored swaps, Home header, One interruption at a time) and PR 159.
+
 ## SMS Opt-In Checkbox (Phone Login Screen)
 
 **Decision:** The phone login screen includes a checkbox labeled "I want to SMS with Penny" that must be checked before the user can submit their phone number. If unchecked, the Continue button is disabled (opacity 0.35, not clickable).

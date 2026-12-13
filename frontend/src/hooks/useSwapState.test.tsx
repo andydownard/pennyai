@@ -148,12 +148,22 @@ describe('brand swap accept', () => {
     expect(opts.typePennyHome).toHaveBeenCalledWith('Swapped to Magic Spoon. Take a photo of your receipt to get up to $1.50 back.')
   })
 
-  it('uses the fully free rebate cap as the amount back', async () => {
-    fetchMock.mockResolvedValue(jsonRes(201, { penny_line: 'server line' }))
+  it('uses the fully free rebate cap as the amount back when the server sends no line', async () => {
+    fetchMock.mockResolvedValue(jsonRes(201, {}))
     const { result, opts } = setup()
     act(() => result.current.setSwapsByItemId({ 2: { ...swap, deal_type: 'fully_free', discount_cents: 0, max_rebate_cents: 349 } }))
     await act(async () => { await result.current.handleSwapAccept(7, 2) })
     expect(opts.typePennyHome).toHaveBeenCalledWith('Swapped to Magic Spoon. Take a photo of your receipt to get up to $3.49 back.')
+  })
+
+  it('prefers the server penny_line on a fully_free accept', async () => {
+    const FF = 'Nice swap! Snap your receipt within 24 hours to get your rebate.'
+    fetchMock.mockResolvedValue(jsonRes(201, { penny_line: FF, receipt_by: '2030-12-19T12:00:00Z' }))
+    const { result, opts } = setup()
+    act(() => result.current.setSwapsByItemId({ 2: { ...swap, deal_type: 'fully_free', max_rebate_cents: 349 } }))
+    await act(async () => { await result.current.handleSwapAccept(7, 2) })
+    expect(opts.typePennyHome).toHaveBeenCalledTimes(1)
+    expect(opts.typePennyHome).toHaveBeenCalledWith(FF)
   })
 
   it('falls back to the server penny_line when the offer is not on screen', async () => {

@@ -34,6 +34,8 @@ import { ConfirmModal } from './components/ConfirmModal'
 import { NPSSurveyModal } from './components/NPSSurveyModal'
 import { useNpsPrompt } from './hooks/useNpsPrompt'
 import { useEarningsSummary } from './hooks/useEarningsSummary'
+import { useMilestoneLine } from './hooks/useMilestoneLine'
+import { WrappedCard } from './components/WrappedCard'
 import { ErrorBoundary } from './components/ErrorBoundary'
 import { type SwapOffer } from './components/SwapCard'
 import { ItemRow, type ListItem } from './components/ItemRow'
@@ -626,6 +628,10 @@ function AppInner() {
 
   // Wire refs for chat state
   typePennyHomeRef.current = typePennyHome
+
+  // Milestones speak through Penny's line, once (one interruption at a time).
+  useMilestoneLine(screen === 'home' && currentUserId !== null, (line) => typePennyHomeRef.current(line))
+  const [showWrapped, setShowWrapped] = useState(false)
   // The buttons in Penny's bar now, for showChimeIn: an ambient chime that arrives later (the
   // quote fetch) must see the bar as it is then.
   const homePennyBtnsRef = useRef(homePennyBtns)
@@ -2328,9 +2334,16 @@ function AppInner() {
             onGoToList={() => setScreen('home')}
             onEarningsLoaded={(cents) => setEarningsTotalCents(cents)}
           />
+          {/* Wrapped stays reachable as a quiet link, never an automatic popup (owner decision 2026-12-12). */}
+          <button
+            type="button"
+            onClick={() => setShowWrapped(true)}
+            style={{ ...buttons.reset, display: 'block', minHeight: '44px', margin: '0 16px 16px', color: 'var(--brand)', fontFamily: FONT, fontSize: FONT_BASE, fontWeight: 600 }}
+          >See your monthly recap</button>
         </div>
         {renderNavMenu()}
       </div>
+      {showWrapped && <WrappedCard onClose={() => setShowWrapped(false)} />}
       </ScreenTransition>
     )
   }
