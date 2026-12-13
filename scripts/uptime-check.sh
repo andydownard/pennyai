@@ -11,7 +11,8 @@
 #   up       HTTP 200.
 #   blocked  HTTP 403 or 429 carrying a Cloudflare header (cf-mitigated, or server: cloudflare),
 #            or a 403, 429 or 503 whose body is Cloudflare's challenge page ("Attention
-#            Required! | Cloudflare", "Just a moment...", /cdn-cgi/challenge-platform/).
+#            Required! | Cloudflare", "Just a moment...", _cf_chl_opt, cf-chl-). The generic
+#            /cdn-cgi/challenge-platform/ script alone is not enough: Cloudflare adds it to ordinary pages.
 #            Cloudflare serves its challenge to GitHub's runners, so this says nothing about the
 #            app: its health is unknown, which is not an outage.
 #   down     Everything else: no answer (000, a timeout), any 5xx (52x are Cloudflare's own
@@ -55,7 +56,7 @@ from_cloudflare() {
 
 # Cloudflare's challenge page, known by its body even when the headers above are missing.
 challenge_page() {
-  grep -qiE 'Attention Required! \| Cloudflare|<title>Just a moment\.\.\.</title>|/cdn-cgi/challenge-platform/' "$BODY" 2>/dev/null
+  grep -qiE 'Attention Required! \| Cloudflare|<title>Just a moment\.\.\.</title>|_cf_chl_opt|cf-chl-' "$BODY" 2>/dev/null
 }
 
 case "$HTTP_CODE" in

@@ -284,6 +284,11 @@ func TestUptimeCheck_ChallengePageBodyIsBlocked(t *testing.T) {
 		{"managed challenge on 503", "503", "<title>Just a moment...</title><script src=\"/cdn-cgi/challenge-platform/x\"></script>", "blocked"},
 		{"plain 403 from the origin", "403", "Forbidden", "down"},
 		{"real 503 from the origin", "503", "service unavailable", "down"},
+		{"chl opt marker", "403", "<script>window._cf_chl_opt={cvId:'3'}</script>", "blocked"},
+		// Negative: Cloudflare injects its bot-detection script into ordinary pages too, so the
+		// challenge-platform path alone is not a challenge. A real outage page carrying it is down.
+		{"503 outage page with the generic cf script", "503", "<h1>Service Unavailable</h1><script src=\"/cdn-cgi/challenge-platform/scripts/jsd/main.js\"></script>", "down"},
+		{"403 with only the generic cf script", "403", "<h1>Forbidden</h1><script src=\"/cdn-cgi/challenge-platform/scripts/jsd/main.js\"></script>", "down"},
 		{"200 never becomes blocked", "200", "<title>Attention Required! | Cloudflare</title>", "up"},
 	}
 	for _, c := range cases {
