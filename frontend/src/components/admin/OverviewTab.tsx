@@ -133,14 +133,15 @@ export function OverviewTab({
                     const res = await fetch('/api/admin/payouts', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
                     if (res.ok) {
                       onPayoutsChange(prev => prev.filter(x => x.user_id !== p.user_id))
-                      showToast(`Marked $${(p.total_cents / 100).toFixed(2)} as paid for ${p.name || 'user'}`)
-                    } else { showToast('Failed to mark as paid', 'error') }
+                      // Not paid yet: the payout is Sending until its Venmo transfer id is recorded below.
+                      showToast(`Started a $${(p.total_cents / 100).toFixed(2)} payout for ${p.name || 'user'}. Send it in Venmo, then mark it sent.`)
+                    } else { showToast('Failed to start payout', 'error') }
                   } finally {
                     setPaying(prev => { const n = new Set(prev); n.delete(p.user_id); return n })
                   }
                 }}
                 style={{ fontSize: '12px', padding: '6px 12px', borderRadius: '6px', border: '1px solid var(--brand)', backgroundColor: 'var(--surface)', cursor: paying.has(p.user_id) ? 'default' : 'pointer', opacity: paying.has(p.user_id) ? 0.5 : 1, fontFamily: FONT, color: 'var(--brand)', fontWeight: 600, flexShrink: 0 }}
-              >{paying.has(p.user_id) ? 'Marking…' : 'Mark Paid'}</button>
+              >{paying.has(p.user_id) ? 'Starting…' : 'Start payout'}</button>
             </div>
           ))}
         </>

@@ -1,0 +1,59 @@
+import { describe, it, expect, vi, afterEach } from 'vitest'
+import { render, screen, fireEvent, waitFor } from '@testing-library/react'
+import { OpenPayouts, type OpenPayout } from './OpenPayouts'
+
+const open = (over: Partial<OpenPayout> = {}): OpenPayout => ({
+  id: 5, user_id: 'u1', name: 'Pat', email: 'pat@example.com', amount_cents: 400,
+  venmo_username: 'alexm', created_at: '2026-12-12T00:00:00Z', rebate_count: 2, ...over,
+})
+
+function stub(routes: Record<string, () => Partial<Response>>) {
+  const f = vi.fn((url: string) => Promise.resolve({ json: () => Promise.resolve([]), ...(routes[url] || (() => ({ ok: true })))() } as Response))
+  vi.stubGlobal('fetch', f)
+  return f
+}
+
+describe('OpenPayouts', () => {
+  afterEach(() => vi.unstubAllGlobals())
+
+  it('lists sending payouts with the Venmo username to pay', async () => {
+    stub({ '/api/admin/payouts/open': () => ({ ok: true, json: () => Promise.resolve([open()]) }) })
+    render(<OpenPayouts refreshKey={0} showToast={vi.fn()} />)
+    expect(await screen.findByText('Pat · $4.00 to @alexm')).toBeInTheDocument()
+    expect(screen.getByText(/Payout #5 · 2 rebates/)).toBeInTheDocument()
+  })
+
+  it('renders nothing when no payout is open', async () => {
+    const f = stub({ '/api/admin/payouts/open': () => ({ ok: true, json: () => Promise.resolve([]) }) })
+    const { container } = render(<OpenPayouts refreshKey={0} showToast={vi.fn()} />)
+    await waitFor(() => expect(f).toHaveBeenCalled())
+    expect(container).toBeEmptyDOMElement()
+  })
+
+  it('Mark sent needs the transfer id and posts it', async () => {
+    const f = stub({ '/api/admin/payouts/open': () => ({ ok: true, json: () => Promise.resolve([open()]) }) })
+    const toast = vi.fn()
+    render(<OpenPayouts refreshKey={0} showToast={toast} />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Mark sent' }))
+    expect(toast).toHaveBeenCalledWith('Enter the Venmo transfer id first', 'error')
+    expect(f).toHaveBeenCalledTimes(1)
+
+    fireEvent.change(screen.getByLabelText('Venmo transfer id for payout 5'), { target: { value: ' 314159 ' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Mark sent' }))
+    await waitFor(() => expect(toast).toHaveBeenCalledWith('Marked $4.00 paid for Pat'))
+    expect(f).toHaveBeenCalledWith('/api/admin/payouts/5/sent', expect.objectContaining({ method: 'POST', body: JSON.stringify({ transfer_ref: '314159' }) }))
+    expect(screen.queryByText('Pat · $4.00 to @alexm')).not.toBeInTheDocument()
+  })
+
+  it('Mark failed returns the money and shows the server refusal on error', async () => {
+    stub({
+      '/api/admin/payouts/open': () => ({ ok: true, json: () => Promise.resolve([open()]) }),
+      '/api/admin/payouts/5/failed': () => ({ ok: false, json: () => Promise.resolve({ error: 'This payout is already paid.' }) }),
+    })
+    const toast = vi.fn()
+    render(<OpenPayouts refreshKey={0} showToast={toast} />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Mark failed' }))
+    await waitFor(() => expect(toast).toHaveBeenCalledWith('This payout is already paid.', 'error'))
+    expect(screen.getByText('Pat · $4.00 to @alexm')).toBeInTheDocument()
+  })
+})

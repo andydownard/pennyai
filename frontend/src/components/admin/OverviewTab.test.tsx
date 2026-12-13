@@ -114,47 +114,47 @@ describe('OverviewTab', () => {
       expect(screen.queryByText('Pending Payouts')).not.toBeInTheDocument()
     })
 
-    it('Mark Paid posts the user once, removes the row and toasts', async () => {
+    it('Start payout posts the user once, removes the row and toasts', async () => {
       const f = stubFetch(() => ({ ok: true }))
       const p = setup({ payouts: [payout()] })
-      fireEvent.click(screen.getByRole('button', { name: 'Mark Paid' }))
+      fireEvent.click(screen.getByRole('button', { name: 'Start payout' }))
       await waitFor(() => expect(p.onPayoutsChange).toHaveBeenCalledTimes(1))
       expect(f).toHaveBeenCalledTimes(1)
       expect(f).toHaveBeenCalledWith('/api/admin/payouts', expect.objectContaining({ method: 'POST', body: JSON.stringify({ user_id: 9, expected_total_cents: 1250 }) }))
       const updater = vi.mocked(p.onPayoutsChange).mock.calls[0][0]
       expect(updater([payout(), payout({ user_id: 10 })])).toEqual([payout({ user_id: 10 })])
-      expect(p.showToast).toHaveBeenCalledWith('Marked $12.50 as paid for Pat')
+      expect(p.showToast).toHaveBeenCalledWith('Started a $12.50 payout for Pat. Send it in Venmo, then mark it sent.')
     })
 
-    it('Mark Paid sends the rebate ids it showed', async () => {
+    it('Start payout sends the rebate ids it showed', async () => {
       const f = stubFetch(() => ({ ok: true }))
       const shown = { ...payout({ total_cents: 1200 }), rebate_ids: [3, 4] }
       const p = setup({ payouts: [shown] })
-      fireEvent.click(screen.getByRole('button', { name: 'Mark Paid' }))
+      fireEvent.click(screen.getByRole('button', { name: 'Start payout' }))
       await waitFor(() => expect(p.onPayoutsChange).toHaveBeenCalledTimes(1))
       expect(f).toHaveBeenCalledTimes(1)
       expect(JSON.parse(f.mock.calls[0][1]!.body as string)).toEqual({ user_id: 9, rebate_ids: [3, 4], expected_total_cents: 1200 })
     })
 
-    it('a double-click on Mark Paid sends one request', async () => {
+    it('a double-click on Start payout sends one request', async () => {
       let release: (v: Response) => void = () => {}
       const f = vi.fn(() => new Promise<Response>(r => { release = r }))
       vi.stubGlobal('fetch', f)
       setup({ payouts: [payout()] })
-      const btn = screen.getByRole('button', { name: 'Mark Paid' })
+      const btn = screen.getByRole('button', { name: 'Start payout' })
       fireEvent.click(btn)
       fireEvent.click(btn)
       expect(f).toHaveBeenCalledTimes(1)
-      expect(screen.getByRole('button', { name: 'Marking…' })).toBeDisabled()
+      expect(screen.getByRole('button', { name: 'Starting…' })).toBeDisabled()
       release({ ok: true } as Response)
-      await waitFor(() => expect(screen.queryByRole('button', { name: 'Marking…' })).toBeNull())
+      await waitFor(() => expect(screen.queryByRole('button', { name: 'Starting…' })).toBeNull())
     })
 
-    it('a failed Mark Paid toasts an error and keeps the row', async () => {
+    it('a failed Start payout toasts an error and keeps the row', async () => {
       stubFetch(() => ({ ok: false }))
       const p = setup({ payouts: [payout()] })
-      fireEvent.click(screen.getByRole('button', { name: 'Mark Paid' }))
-      await waitFor(() => expect(p.showToast).toHaveBeenCalledWith('Failed to mark as paid', 'error'))
+      fireEvent.click(screen.getByRole('button', { name: 'Start payout' }))
+      await waitFor(() => expect(p.showToast).toHaveBeenCalledWith('Failed to start payout', 'error'))
       expect(p.onPayoutsChange).not.toHaveBeenCalled()
     })
   })

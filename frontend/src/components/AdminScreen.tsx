@@ -14,6 +14,7 @@ import {
   FeedbackTab,
   OverviewTab,
 } from './admin'
+import { OpenPayouts } from './admin/OpenPayouts'
 import type {
   AdminData, AnalyticsData, Deal, Payout,
   BusinessMetricsData, ChurnRiskData, CohortData,
@@ -60,6 +61,8 @@ export function AdminScreen({
   const [analyticsData, setAnalyticsData] = useState<AnalyticsData | null>(null)
   const [adminDeals, setAdminDeals] = useState<Deal[]>([])
   const [adminPayouts, setAdminPayouts] = useState<Payout[]>([])
+  // Bumped when a payout starts, so the Sending list reloads.
+  const [openPayoutsKey, setOpenPayoutsKey] = useState(0)
   const [deepDiveDealId, setDeepDiveDealId] = useState<number | null>(null)
 
   // Tab navigation
@@ -292,11 +295,12 @@ export function AdminScreen({
             deals={adminDeals}
             payouts={adminPayouts}
             onDealsChange={setAdminDeals}
-            onPayoutsChange={setAdminPayouts}
+            onPayoutsChange={u => { setAdminPayouts(u); setOpenPayoutsKey(k => k + 1) }}
             onDeepDive={setDeepDiveDealId}
             showToast={showToast}
           />
         )}
+        {activeTab === 'overview' && adminData && <OpenPayouts refreshKey={openPayoutsKey} showToast={showToast} />}
       </div>
       {renderToast()}
       {deepDiveDealId !== null && (
