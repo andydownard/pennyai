@@ -234,7 +234,7 @@ func (s *Server) retryEnrichItems(userID string) {
 
 	for _, item := range items {
 		// Re-parse each item individually via Claude
-		cmd, err := parseCommandWithClaude(s.config.AnthropicAPIKey, item.name, nil, "", "")
+		cmd, err := s.parseCommand(s.config.AnthropicAPIKey, item.name, nil, "", "")
 		if err != nil {
 			log.Printf("[enrich-retry] failed for item %d (%s): %v", item.id, item.name, err)
 			// Mark as no longer needing enrichment after 1 failed retry
@@ -265,6 +265,9 @@ func (s *Server) retryEnrichItems(userID string) {
 			s.db.Exec("UPDATE list_items SET needs_enrichment = 0 WHERE id = ?", item.id)
 		}
 	}
+	// Every branch above rewrote a row (new xmin), so clients must reload or
+	// their next versioned swipe delete is refused for a change never shown.
+	s.broadcastListUpdate(getUserHouseholdID(s.db, userID), userID)
 }
 
 // checkImageDimensions analyzes base64 image data for AI-generation signals.
