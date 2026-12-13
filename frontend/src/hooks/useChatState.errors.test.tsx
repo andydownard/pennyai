@@ -64,7 +64,6 @@ function makeOptions(over: Record<string, unknown> = {}) {
     setPendingImages: vi.fn(),
     setFloatingLabels: vi.fn(),
     setShowDoneToast: vi.fn(),
-    setShowFireworks: vi.fn(),
     receiptInputRef: { current: null } as Any,
     setEarningsTotalCents: vi.fn(),
     ...over,

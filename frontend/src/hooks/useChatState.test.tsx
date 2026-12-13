@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { renderHook, act } from '@testing-library/react'
 import { useChatState } from './useChatState'
 import { pennyAwaitsAnswer } from '../pennyBar'
+import { swapGate } from '../swapGate'
 import type { ListItem } from '../components/ItemRow'
 
 vi.mock('../api', () => ({ fetchAction: vi.fn(), fetchAPI: vi.fn() }))
@@ -55,7 +56,6 @@ function makeOptions(over: Record<string, unknown> = {}) {
     setPendingImages: vi.fn(),
     setFloatingLabels: vi.fn(),
     setShowDoneToast: vi.fn(),
-    setShowFireworks: vi.fn(),
     receiptInputRef: { current: null } as Any,
     setEarningsTotalCents: vi.fn(),
     ...over,
@@ -679,6 +679,17 @@ describe('processParseResult: add', () => {
     const updater = opts.setSwapsByItemId.mock.calls[0][0] as (p: Record<number, unknown>) => Record<number, unknown>
     expect(updater({})).toEqual({ 1: swap })
     expect(track).toHaveBeenCalledWith('swap_offered', { deal_id: 9, offer_brand: 'Magic Spoon', discount_cents: 150 })
+  })
+
+  // Review #6: an answer (sync or by stream) to a send made before sponsored
+  // deals were turned off does not bring an offer back.
+  it('race: drops a pending offer from an answer older than the opt-out', () => {
+    const { result, opts } = setup()
+    swapGate.bump()
+    const swap = { item_id: 1, deal_id: 9, offer_brand: 'Magic Spoon', discount_cents: 150 }
+    run(() => result.current.processParseResult({ action: 'add', items: [eggs], added: 1, message: 'a', pending_swap: swap }))
+    expect(opts.setSwapsByItemId).not.toHaveBeenCalled()
+    expect(opts.setLastAdded).toHaveBeenCalledWith([eggs])
   })
 
   it('warns about household duplicates', () => {
