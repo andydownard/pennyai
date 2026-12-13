@@ -2036,7 +2036,7 @@ function AppInner() {
   // This product has NO functional feedback widget until the unified one ships.
   //
   // This wrapper also draws the toast for the screens that do not draw their own (Profile, Settings,
-  // Help, Savings). Before, an error raised on one of them was never seen.
+  // Help, Balance). Before, an error raised on one of them was never seen.
   const withFeedbackFAB = (content: React.ReactNode) => (
     <>
       {content}
@@ -2052,7 +2052,7 @@ function AppInner() {
     'Dashboard': <PageIcon name="dashboard" />,
     'My Lists': <PageIcon name="lists" />,
     'Profile': <PageIcon name="profile" />,
-    'Savings': <PageIcon name="savings" />,
+    'Balance': <PageIcon name="savings" />,
     'Help': <PageIcon name="help" />,
     'Receipts': <PageIcon name="receipts" />,
   }
@@ -2337,7 +2337,7 @@ function AppInner() {
     return withFeedbackFAB(
       <ScreenTransition style={transitionStyle}>
       <div style={listStyles.page}>
-        {renderPageHeader('Savings', 'earnings')}
+        {renderPageHeader('Balance', 'earnings')}
         <div style={{ flex: 1, overflowY: 'auto', overscrollBehavior: 'none', WebkitOverflowScrolling: 'touch' }}>
           <EarningsScreen
             onBack={() => setScreen('home')}

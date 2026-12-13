@@ -74,7 +74,7 @@ curl -s https://groflo.rallytasks.com/health
 - **Platform:** Railway, project `rally`, service `pennyai` (auto-deploy from `main`; `railway.toml` selects the Dockerfile builder)
 - **URL:** `https://groflo.rallytasks.com`
 - **Not attached to any service:** `app.groflo.io`, `brands.groflo.io`, `penny.rallytasks.com`, `groflo.io`. The marketing site therefore has no host. The brand portal is served at `https://groflo.rallytasks.com/brand/` (owner decision 2026-12-13); Stripe Checkout returns and brand email links point there.
-- **Service worker** (`frontend/public/sw.js`): same-origin GET only; cross-origin requests (Clerk, image CDNs) and non-GET requests are never intercepted. Cache name `groflo-v8`: bump it whenever the caching policy changes, because activation purges every other cache. Only ok responses are cached (navigations: ok; stale-while-revalidate images: ok and basic).
+- **Service worker** (`frontend/public/sw.js`): same-origin GET only; cross-origin requests (Clerk, image CDNs) and non-GET requests are never intercepted. Cache name `groflo-v8`: bump it whenever the caching policy changes, because activation purges every other cache. Only ok responses are cached (navigations: ok; stale-while-revalidate images: ok and basic). It also shows household nudges (`push`: the payload's `title`, or "Groflo" when unreadable) and opens the app when one is tapped (`notificationclick`: focuses an open Groflo window, else opens `/`). See Household nudges below.
 - **List stream:** `GET /api/list/stream` (SSE). The frontend hook `useListStream` (`enabled`, `epoch`, `onListUpdate`, `onCommandResult`) leaves the browser's own retry alone while the stream is CONNECTING; once it is CLOSED it opens a new stream after 1 s, doubling to 30 s, one attempt at a time, and reloads the list after an error to catch up. A 401 cannot be seen on an EventSource; the next ordinary request handles it.
 
 ### Schema additions (2026-12-02)
@@ -98,6 +98,40 @@ Money, swap and payout endpoints: [TECH_DESIGN_PENNY_SWAPS.md](./TECH_DESIGN_PEN
 - **`POST /api/list/brand-resolve`**: 60 calls per user per hour (429 over that).
 - **`POST /api/saved-lists`**: 400 for more than 500 items ("Too many items.") or a name over 200 bytes ("Name is too long"). **`POST /api/saved-lists/{id}/merge`**: 400 for more than 500 items. Both skip any item whose name is over 200 bytes.
 - **Natural-language update:** an update that leaves out the department or quantity keeps the item's current values; an update naming an invalid department is ignored instead of moving the item to Other.
+
+### Household nudges (web push, 2026-12-13)
+
+FIX_LIST build requirement 8; owner decision: household only, opt-in, off by default, two nudges and nothing else (`household_push.go`).
+
+- **"Someone in your household is at the store"**: sent when a member opens Store Mode. At most one per member per recipient per 2 hours, so reopening Store Mode on one trip does not nudge twice. Sent urgent, and a push service drops it after 30 minutes.
+- **"Someone in your household added N items"**: list adds, grouped. A one-minute job reads `item_modifications` (`added` and `re-added`, which every add path records) on the database clock, waits until the member has added nothing for 3 minutes, and nudges each opted-in member once per 30 minutes. N is what that person has not been told yet: the items added since the last such nudge reached them (over the last 30 minutes for the first one), so adds held back by the 30 minutes go out together and none is counted twice. Only items now on the member's household list count; check-offs, edits and quantity changes do not. The job looks only at members with someone in their household who opts in.
+- A nudge names no one (it shows on a lock screen) and never guesses "partner": Groflo stores no relationships.
+- Each person gets a nudge once on each device that has the switch on. Right before each push, the server checks again that both still share the household and that device is still registered.
+
+| Table | Columns | Purpose |
+|---|---|---|
+| `push_subscriptions` | `endpoint TEXT PK`, `user_id TEXT REFERENCES users ON DELETE CASCADE`, `p256dh`, `auth`, `registered_at` | One row per device with the switch on. Deleted when the switch is turned off, when that device signs out, and when the push service answers 404 or 410. At most 10 per user; a new one replaces the oldest. |
+| `household_nudges` | PK `(kind, sender_id, recipient_id)`, `sent_at` | When a nudge of each kind from one member last reached another. The dedupe: `claimNudge` writes it in the same statement that checks both still share the household and the recipient still has a device. |
+
+API:
+
+- **`GET /api/household/nudges?device=`** → `{public_key, on}`: the VAPID public key, and whether the caller has a device whose endpoint has this SHA-256 (hex). The endpoint itself never travels in a URL. **`PUT`** with the browser's `PushSubscription.toJSON()` registers this device (idempotent). The endpoint must be https on a known push service (FCM, Mozilla, Apple, Windows), with a path and no fragment, else 400; keys are stored unpadded. An endpoint registered to another account answers 409, and the app then makes a fresh subscription: a device never changes hands. **`DELETE`** `{endpoint}` removes it (idempotent; another user's device is never touched). PUT and DELETE have separate allowances of 20 per user per hour, so turning on never blocks turning off. All three answer 404 while push is off.
+- **`POST /api/household/at-store`** with a JSON body `{}` sends the at-store nudge. The JSON body means another site cannot fire it with a plain form post. 200 always, including while push is off; 20 per user per hour.
+- **Store Mode hook (PR 164):** when Store Mode opens it should send, once and fire-and-forget, next to its `PUT /api/household/store`: `fetchAction('/api/household/at-store', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })`. The server does the deduping.
+- **Sign-out** (`POST /auth/logout`, optional JSON body `{endpoint}`) removes the caller's device with that endpoint, the browser signing out, before it ends the session; the person's other devices keep their nudges (owner decision 2026-12-13). No body removes no device. If the removal fails it answers 500 and keeps the session, and the app says it could not sign out. After a sign-out the app also drops this browser's push subscription.
+
+**Turning it on.** Set all three variables on the `pennyai` service (see Required Environment Variables). Unset means fully off: no job, no sends, the endpoints above answer 404 (at-store answers 200 and does nothing), and the switch is hidden. A partial or invalid set logs one boot warning ("Household nudges are off: ...") and stays off. Generate the key pair once, on your own machine:
+
+```sh
+openssl ecparam -name prime256v1 -genkey -noout -out vapid.pem
+# VAPID_PRIVATE_KEY (43 characters, a secret)
+openssl ec -in vapid.pem -outform DER 2>/dev/null | tail -c +8 | head -c 32 | base64 | tr '+/' '-_' | tr -d '=\n'; echo
+# VAPID_PUBLIC_KEY (87 characters)
+openssl ec -in vapid.pem -pubout -outform DER 2>/dev/null | tail -c 65 | base64 | tr '+/' '-_' | tr -d '=\n'; echo
+rm vapid.pem
+```
+
+Any VAPID generator that prints base64url keys works too (for example `npx web-push generate-vapid-keys`). `VAPID_SUBJECT` is a `mailto:` address or an `https` URL where a push service can reach Groflo. Keep the same keys for good: changing them strands every device, and each person must turn Household nudges off and on again. Rotate only if the private key leaks.
 
 ---
 
@@ -191,9 +225,35 @@ NPS_INTERVAL_DAYS=
 SENTRY_DSN=
 POSTHOG_API_KEY=
 
+# Household nudges (web push). All three or none; none keeps nudges fully
+# off. How to make the keys: "Household nudges" above. The private key is a
+# secret.
+VAPID_PUBLIC_KEY=
+VAPID_PRIVATE_KEY=
+VAPID_SUBJECT=
+
 # Leave unset on Railway (see below)
 REFERRAL_REDEEM_ENABLED=
+
+# Shopper Cash out to Venmo. Off unless exactly 1. Set it only after the
+# legacy rows are reconciled (see "Opening shopper Cash out" below).
+SHOPPER_CASHOUT_ENABLED=
 ```
+
+### Opening shopper Cash out
+
+While `SHOPPER_CASHOUT_ENABLED` is unset, the Balance page shows the balance and "Cash out opens soon" instead of the button, and `POST /api/earnings/cashout` answers 403 (`cashout_closed`). Admin Start payout works either way.
+
+Before setting `SHOPPER_CASHOUT_ENABLED=1`:
+
+1. As an admin, open `GET /api/admin/payouts/legacy`. It lists two groups to reconcile:
+   - `issued`: rows the old one-step Mark Paid marked issued. They have no payout, and nothing says whether the money was actually sent. For each row, check Venmo. If it was paid, set `status='paid', paid_at=issued_at`. If it was not paid, set `status='pending'` (a pending rebate with a verified receipt) or `status='verified'` (fully_free), with `issued_at=NULL` and `issued_by=''`.
+   - `verified`: fully_free rebates verified before the brand ledger. They are grandfathered and keep the old payable rules. Check each row's receipt proof. A row without proof should be set to `status='ended'`.
+   - `pending` and `pending_purchase`: rebates of brand-owned or retired demo deals accepted before the ledger. Once a receipt proves them, they become payable with no funding check. For each one, confirm that the brand funded it. If it did not, set `ledger_required=TRUE`, which makes the rebate wait for a `rebate_paid` ledger entry.
+2. Confirm that no admin has an unrecorded manual Venmo transfer outstanding.
+3. Set `SHOPPER_CASHOUT_ENABLED=1`. Rollback: unset it. Payouts already started stay in the admin's Sending list.
+
+Payout safety, for reference: an admin claims a payout ("I'm sending this") before sending anything in Venmo. The recipient is frozen at claim. Mark sent (the Venmo transaction id) and Mark failed both need the caller's own active claim (30 minutes). Another admin's expired claim is taken over only after confirming, with a listed reason, that it was not sent.
 
 **Never set on Railway:**
 
@@ -222,7 +282,7 @@ Frontend build values (`VITE_CLERK_PUBLISHABLE_KEY`, `VITE_CLERK_SIGN_IN_URL`, `
 
 ### Boot warnings
 
-The server logs a warning, and still boots, when `EMAIL_WEBHOOK_SECRET` is empty outside `TEST_MODE`, and when `STRIPE_SECRET_KEY` is set without `STRIPE_WEBHOOK_SECRET` ("deposits will be charged but never credited").
+The server logs a warning, and still boots, when `EMAIL_WEBHOOK_SECRET` is empty outside `TEST_MODE`, when `STRIPE_SECRET_KEY` is set without `STRIPE_WEBHOOK_SECRET` ("deposits will be charged but never credited"), and when the `VAPID_*` settings are partly set or invalid ("Household nudges are off: ..."; nudges stay off).
 
 ### Operator actions after the 2026-12-02 remediation
 

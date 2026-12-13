@@ -13,6 +13,7 @@ import { useState, useRef, useEffect, useCallback } from 'react'
 import { clerkSignOut, setClerkExchangeHandler, setClerkResolving } from '../auth/clerkToken'
 import { forgetSignedInUser } from '../auth/userLocalState'
 import { clearPendingInvites } from '../auth/pendingLinks'
+import { forgetThisDevice, thisDeviceEndpoint } from '../householdPush'
 
 /** GET /auth/me for a signed-in user. */
 export interface MeResponse {
@@ -198,9 +199,11 @@ export function useAuthState(options: UseAuthStateOptions) {
   // Once the Groflo session has ended, what this browser kept for the person
   // (userLocalState.ts) and the household invites a visitor left waiting are
   // forgotten, so the next person to sign in on a shared device inherits
-  // neither. That is done before the Rally sign-out, which may leave the page.
-  // Last, /login is loaded afresh, so nothing held in memory survives either:
-  // not the admin menu or the list (FIX_LIST row 25).
+  // neither, and this browser drops its push subscription, so it takes no
+  // household nudges (the sign-out request names it, so the server removes this
+  // device and no other). That is done before the Rally sign-out, which may
+  // leave the page. Last, /login is loaded afresh, so nothing held in memory
+  // survives either: not the admin menu or the list (FIX_LIST row 25).
   //
   // Nothing here can loop: ClerkSessionExchange exchanges automatically once
   // per Clerk session, and that session is either gone or already spent. The
@@ -217,7 +220,12 @@ export function useAuthState(options: UseAuthStateOptions) {
       if (beforeSignOutRef.current && !(await beforeSignOutRef.current())) return
       let ended = false
       try {
-        ended = (await fetch('/auth/logout', { method: 'POST' })).ok
+        const res = await fetch('/auth/logout', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ endpoint: await thisDeviceEndpoint() }),
+        })
+        ended = res.ok
       } catch {
         // Unreachable server: the session may still be good.
       }
@@ -226,6 +234,7 @@ export function useAuthState(options: UseAuthStateOptions) {
         return
       }
       forgetSignedInUser()
+      await forgetThisDevice()
       clearPendingInvites()
       await clerkSignOut()
       setError('')
