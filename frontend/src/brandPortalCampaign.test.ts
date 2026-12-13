@@ -1,0 +1,171 @@
+// The brand portal (frontend-brand) has no test runner of its own, so the
+// words of its deal (campaign) page are tested from here. The server works out
+// every amount and count; these helpers only write them.
+import { describe, it, expect } from 'vitest'
+import { formatCents, formatChange } from '../../frontend-brand/src/money'
+import {
+  statementRow, formatWhen, billingLine, campaignBanner, resultFigures, swapPreview,
+  type StatementLine,
+} from '../../frontend-brand/src/campaign'
+
+const line = (l: Partial<StatementLine>): StatementLine => ({
+  kind: 'accepted', acceptance_id: 82, created_at: '2026-12-12T17:42:00Z',
+  fee_cents: 0, held_cents: 0, paid_cents: 0, released_cents: 0, change_cents: 0, ...l,
+})
+
+describe('brand portal money', () => {
+  it('writes dollars with thousands and a minus sign', () => {
+    expect(formatCents(0)).toBe('$0.00')
+    expect(formatCents(150)).toBe('$1.50')
+    expect(formatCents(125000)).toBe('$1,250.00')
+    expect(formatCents(-350)).toBe('−$3.50')
+  })
+
+  it('signs a change to funds', () => {
+    expect(formatChange(100)).toBe('+$1.00')
+    expect(formatChange(-550)).toBe('−$5.50')
+    expect(formatChange(0)).toBe('$0.00')
+  })
+})
+
+describe('brand portal statement rows', () => {
+  it('names the fee and the hold of an acceptance', () => {
+    expect(statementRow(line({ kind: 'accepted', fee_cents: 150, held_cents: 400, change_cents: -550 }))).toEqual({
+      event: 'Swap accepted', note: '#82 · $1.50 fee · $4.00 held', change: '−$5.50', tone: 'debit',
+    })
+  })
+
+  it('shows a partial rebate paid from its hold, the rest released as a credit', () => {
+    expect(statementRow(line({ kind: 'paid', paid_cents: 300, held_cents: 400, released_cents: 100, change_cents: 100 }))).toEqual({
+      event: 'Rebate paid', note: '#82 · $3.00 paid from $4.00 held · $1.00 released', change: '+$1.00', tone: 'credit',
+    })
+  })
+
+  it('shows a full rebate paid from its hold with no change to funds', () => {
+    expect(statementRow(line({ kind: 'paid', paid_cents: 400, held_cents: 400, change_cents: 0 }))).toEqual({
+      event: 'Rebate paid', note: '#82 · $4.00 paid from $4.00 held', change: '$0.00', tone: 'none',
+    })
+  })
+
+  it('shows a rebate paid from funds after the hold was released', () => {
+    expect(statementRow(line({ kind: 'paid', paid_cents: 300, held_cents: 400, late: true, change_cents: -300 }))).toEqual({
+      event: 'Rebate paid', note: '#82 · $3.00 paid from your funds after the deadline', change: '−$3.00', tone: 'debit',
+    })
+  })
+
+  it('shows a released hold as a credit', () => {
+    expect(statementRow(line({ kind: 'released', held_cents: 400, released_cents: 400, change_cents: 400 }))).toEqual({
+      event: 'Hold released', note: '#82 · No matching receipt by the deadline · $4.00 released', change: '+$4.00', tone: 'credit',
+    })
+  })
+
+  it('shows a deposit with no reference', () => {
+    expect(statementRow(line({ kind: 'deposit', acceptance_id: undefined, change_cents: 10000 }))).toEqual({
+      event: 'Deposit', note: '', change: '+$100.00', tone: 'credit',
+    })
+  })
+
+  it('reads a server date and refuses a bad one', () => {
+    expect(formatWhen('2026-12-12T17:42:00Z')).toMatch(/^Dec 1[23], \d{1,2}:\d{2} [AP]M$/)
+    expect(formatWhen('not a date')).toBe('')
+  })
+})
+
+describe('brand portal billing line', () => {
+  it('states the fee, the hold and what is returned', () => {
+    expect(billingLine(150, 400)).toBe(
+      "You pay $1.50 when a shopper swaps, even if they don't buy. We hold up to $4.00 until the receipt deadline. We pay only verified rebates and return the rest.",
+    )
+  })
+})
+
+describe('brand portal campaign banner', () => {
+  const base = { status: 'active', pausedForFunds: false, outOfBudget: false, paymentReceived: false, oneSwapCents: 550 }
+
+  it('says nothing for a live, funded deal', () => {
+    expect(campaignBanner(base)).toBeNull()
+  })
+
+  it('confirms a payment first, unless the deal is paused', () => {
+    expect(campaignBanner({ ...base, paymentReceived: true })).toEqual({
+      tone: 'success', title: 'Payment received.', body: 'It can take a minute to show in your funds.',
+    })
+    expect(campaignBanner({ ...base, status: 'pending_review', paymentReceived: true })?.title).toBe('Payment received.')
+    expect(campaignBanner({ ...base, status: 'paused', paymentReceived: true })?.title).toBe('New swaps are paused.')
+  })
+
+  it('tells the deal status', () => {
+    expect(campaignBanner({ ...base, status: 'paused' })).toEqual({
+      tone: 'neutral', title: 'New swaps are paused.', body: 'Shoppers who already swapped still get paid.',
+    })
+    expect(campaignBanner({ ...base, status: 'pending_review' })?.body).toContain('your funds stay in your account')
+    expect(campaignBanner({ ...base, status: 'rejected', reviewNote: 'Claims need proof.' })?.body).toBe(
+      'Your funds stay in your account. Our note: Claims need proof.',
+    )
+  })
+
+  it('says new swaps paused for funds only when the server says so', () => {
+    expect(campaignBanner({ ...base, pausedForFunds: true })).toEqual({
+      tone: 'warning', title: 'New swaps are paused.',
+      body: 'Left to spend is below $5.50, one fee plus one hold. Add funds to restart.',
+    })
+  })
+
+  it('says a used-up budget, and that Resume alone will not restart the deal', () => {
+    expect(campaignBanner({ ...base, status: 'paused', outOfBudget: true })).toEqual({
+      tone: 'warning', title: 'New swaps are paused.',
+      body: 'This deal has used its budget. Raise the budget below, then resume.',
+    })
+    expect(campaignBanner({ ...base, outOfBudget: true, pausedForFunds: true })?.body).toBe(
+      'This deal has used its budget. Raise the budget below to restart.',
+    )
+    expect(campaignBanner({ ...base, status: 'pending_review', outOfBudget: true })?.tone).toBe('info')
+  })
+})
+
+describe('brand portal results', () => {
+  it('waits for shoppers, and for five of them', () => {
+    expect(resultFigures({ accepted: 0, proven: 0, cost_per_proven_cents: null })).toEqual({
+      waiting: 'Results show here once shoppers accept your swap.',
+    })
+    expect(resultFigures({ accepted: null, proven: null, cost_per_proven_cents: null })).toEqual({
+      waiting: 'Results show here once 5 shoppers accept your swap.',
+    })
+  })
+
+  it('shows what the server sends and words what it withheld', () => {
+    expect(resultFigures({ accepted: 94, proven: 30, cost_per_proven_cents: 642 })).toEqual({
+      accepted: '94', proven: '30', provenShare: '(32%)', costPerProven: '$6.42',
+    })
+    expect(resultFigures({ accepted: 12, proven: null, cost_per_proven_cents: null })).toEqual({
+      accepted: '12', proven: 'Under 5', provenShare: '', costPerProven: 'Hidden',
+    })
+    expect(resultFigures({ accepted: 12, proven: 0, cost_per_proven_cents: null })).toEqual({
+      accepted: '12', proven: '0', provenShare: '(0%)', costPerProven: 'None yet',
+    })
+  })
+})
+
+describe('brand portal swap preview', () => {
+  const deal = {
+    offer_brand: "Sir Kensington's", offer_product: 'Classic Mayonnaise', offer_size: '12 oz',
+    competitor_product: "Hellmann's", competitor_size: '12 oz', offer_price_cents: 549, competitor_price_cents: 429,
+  }
+
+  it("matches the shopper's card", () => {
+    expect(swapPreview(deal, 400)).toEqual({
+      sponsor: "Sponsored · Sir Kensington's",
+      name: "Sir Kensington's Classic Mayonnaise, 12 oz",
+      instead: "Instead of Hellmann's, 12 oz, $4.29",
+      price: 'Pay $5.49 at the store. Up to $4.00 back after Penny checks your receipt.',
+      why: "Hellmann's is on your list. Sir Kensington's pays Groflo when you swap. Brands never see your name or your list.",
+    })
+  })
+
+  it('leaves out what the deal does not say', () => {
+    const bare = swapPreview({ offer_brand: 'Acme', offer_product: 'Milk', competitor_product: 'milk' }, 200)
+    expect(bare.name).toBe('Acme Milk')
+    expect(bare.instead).toBe('Instead of milk')
+    expect(bare.price).toBe('Up to $2.00 back after Penny checks your receipt.')
+  })
+})

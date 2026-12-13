@@ -1,6 +1,10 @@
 import { useState, useEffect, useCallback, useRef } from 'react'
 import { saveFieldError } from './fieldSave'
-import { parseDollarsToCents, tidyDollars, DOLLARS_HINT } from './money'
+import { parseDollarsToCents, tidyDollars, DOLLARS_HINT, formatCents } from './money'
+import {
+  statementRow, formatWhen, billingLine, campaignBanner, resultFigures, swapPreview,
+  type StatementLine, type Results, type BannerTone,
+} from './campaign'
 
 // =============================================================================
 // DESIGN TOKENS
@@ -10,11 +14,21 @@ const BRAND = '#35644F'
 const BRAND_LIGHT = '#EEF7F2'
 const TEXT = '#1A1A1A'
 const TEXT_SEC = '#666'
+const TEXT_TER = '#707070'
 const BORDER = '#E0E0E0'
 const WHITE = '#FFF'
 const BG = '#FAFAFA'
 const ERROR = '#D32F2F'
 const FONT = "'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif"
+// Notice colors, from the Groflo design tokens (each pair meets WCAG AA).
+const SUCCESS = '#276749'
+const NOTICE: Record<BannerTone, { fg: string; bg: string; border: string }> = {
+  success: { fg: SUCCESS, bg: '#F0FFF4', border: '#F0FFF4' },
+  neutral: { fg: TEXT, bg: WHITE, border: BORDER },
+  info: { fg: '#1E40AF', bg: '#DBEAFE', border: '#DBEAFE' },
+  warning: { fg: '#92400E', bg: '#FEF3C7', border: '#FEF3C7' },
+  error: { fg: ERROR, bg: '#FEF2F2', border: '#FEF2F2' },
+}
 
 // =============================================================================
 // TYPES
@@ -52,6 +66,10 @@ interface Deal {
   created_at: string
   review_status?: string
   review_note?: string
+  offer_size?: string
+  competitor_size?: string
+  offer_price_cents?: number
+  competitor_price_cents?: number
 }
 
 interface DashboardData {
@@ -70,12 +88,28 @@ interface DashboardData {
 }
 
 // GET /brand/funding: the brand's money as the server's ledger adds it up.
+// One pool for all the brand's deals.
 interface Funding {
   collected_cents: number
   spent_cents: number
   held_cents: number
   owed_cents: number
   available_cents: number
+  fees_cents: number
+  rebates_paid_cents: number
+}
+
+// GET /brand/statement?deal_id=N: one deal's money and results.
+interface Statement extends Results {
+  deal_id: number
+  spent_cents: number
+  held_cents: number
+  swap_fee_cents: number
+  hold_cap_cents: number
+  funded: boolean // the brand's funds cover one fee plus one hold
+  paused_for_funds: boolean
+  out_of_budget: boolean // the deal's budget has no room for one more swap
+  lines: StatementLine[]
 }
 
 // A ledger row adds to the balance (deposit, released hold) or takes from it.
@@ -167,10 +201,6 @@ export function Root() {
   return <App key={run.n} signedOutScreen={run.signedOut} onSignedOut={onSignedOut} />
 }
 
-function formatCents(cents: number): string {
-  return `$${(cents / 100).toFixed(2)}`
-}
-
 // =============================================================================
 // APP
 // =============================================================================
@@ -200,12 +230,17 @@ export function App({ signedOutScreen, onSignedOut }: { signedOutScreen: Screen;
   // Dashboard data
   const [dashboard, setDashboard] = useState<DashboardData | null>(null)
   const [deals, setDeals] = useState<Deal[]>([])
+  const [dealsLoaded, setDealsLoaded] = useState(false)
   const [transactions, setTransactions] = useState<Transaction[]>([])
   const [funding, setFunding] = useState<Funding | null>(null)
   const [dashDays, setDashDays] = useState(30)
 
   // Deal detail
   const [selectedDealId, setSelectedDealId] = useState<number | null>(null)
+  const [statement, setStatement] = useState<Statement | null>(null)
+  // The deal a payment was just made for (its page says so once).
+  const [paidDealId, setPaidDealId] = useState(0)
+  const [pausing, setPausing] = useState(false)
   const [dealPerf, setDealPerf] = useState<DealPerformanceDay[]>([])
   const [dealRecs, setDealRecs] = useState<OptimizationRec[]>([])
   const [dealDeclineReasons, setDealDeclineReasons] = useState<DeclineReason[]>([])
@@ -273,13 +308,20 @@ export function App({ signedOutScreen, onSignedOut }: { signedOutScreen: Screen;
   useEffect(() => {
     const params = new URLSearchParams(window.location.search)
     const depositStatus = params.get('deposit')
+    // Checkout started on a deal's page returns to that page.
+    const dealParam = params.get('deal_id') || ''
+    const depositDealId = /^\d{1,9}$/.test(dealParam) ? Number(dealParam) : 0
 
     setBootError('')
     setLoading(true)
     api<BrandUser>('/brand/me')
       .then(u => {
         setUser(u)
-        if (depositStatus === 'success') {
+        if (depositStatus && depositDealId > 0) {
+          if (depositStatus === 'success') setPaidDealId(depositDealId)
+          openDealDetail(depositDealId)
+          window.history.replaceState({}, '', window.location.pathname)
+        } else if (depositStatus === 'success') {
           setScreen('transactions')
           // Clean URL
           window.history.replaceState({}, '', window.location.pathname)
@@ -305,24 +347,44 @@ export function App({ signedOutScreen, onSignedOut }: { signedOutScreen: Screen;
   }, [bootKey, signedOutScreen])
 
   // Load dashboard data when screen changes
+  const loadDeals = useCallback(() => {
+    api<Deal[]>('/brand/deals').then(d => { setDeals(d); setDealsLoaded(true) }).catch(err => setLoadError(errorText(err)))
+  }, [])
+
   const loadDashboard = useCallback(() => {
     if (!user) return
     setLoadError('')
     api<DashboardData>(`/brand/dashboard?days=${dashDays}`).then(setDashboard).catch(err => setLoadError(errorText(err)))
-    api<Deal[]>('/brand/deals').then(setDeals).catch(err => setLoadError(errorText(err)))
-  }, [user, dashDays])
+    loadDeals()
+  }, [user, dashDays, loadDeals])
 
-  // An error belongs to the screen it happened on.
-  useEffect(() => setLoadError(''), [screen])
-
+  // An error belongs to the screen it happened on, and so does a payment notice.
   useEffect(() => {
+    setLoadError('')
+    if (screen !== 'deal-detail') setPaidDealId(0)
+  }, [screen])
+
+  // Only the newest statement request may write state, so a slow answer for
+  // an earlier deal never shows under the current one.
+  const statementReq = useRef(0)
+  useEffect(() => {
+    if (!user) return
     if (screen === 'dashboard' || screen === 'deals') loadDashboard()
     if (screen === 'transactions') {
       setLoadError('')
       api<Transaction[]>('/brand/transactions').then(setTransactions).catch(err => setLoadError(errorText(err)))
+    }
+    if (screen === 'transactions' || screen === 'deal-detail') {
       api<Funding>('/brand/funding').then(setFunding).catch(err => setLoadError(errorText(err)))
     }
-  }, [screen, loadDashboard, reloadKey])
+    if (screen === 'deal-detail' && selectedDealId !== null) {
+      loadDeals()
+      const req = ++statementReq.current
+      api<Statement>(`/brand/statement?deal_id=${selectedDealId}`)
+        .then(st => { if (req === statementReq.current) setStatement(st) })
+        .catch(err => { if (req === statementReq.current) setLoadError(errorText(err)) })
+    }
+  }, [screen, user, loadDashboard, loadDeals, selectedDealId, reloadKey])
 
   // Load deal detail data
   // Each detail load gets a number; only the newest one may write state, so a
@@ -355,7 +417,7 @@ export function App({ signedOutScreen, onSignedOut }: { signedOutScreen: Screen;
   const retryLoad = () => {
     setLoadError('')
     if (screen === 'deal-detail' && selectedDealId !== null) openDealDetail(selectedDealId)
-    else setReloadKey(k => k + 1)
+    setReloadKey(k => k + 1)
   }
 
   // dealAction runs a pause, resume or delete and reloads; a refusal is shown.
@@ -369,6 +431,15 @@ export function App({ signedOutScreen, onSignedOut }: { signedOutScreen: Screen;
     }
   }
 
+  // Pause new swaps, or resume them, from the deal's page. The change is the
+  // news now, so a payment notice from before it is done.
+  const togglePause = (deal: Deal) => {
+    setPausing(true)
+    setPaidDealId(0)
+    dealAction(() => api(`/brand/deals/${deal.id}`, { method: 'PUT', body: JSON.stringify({ status: deal.status === 'paused' ? 'active' : 'paused' }) }))
+      .finally(() => setPausing(false))
+  }
+
   const saveDealField = useCallback(async (dealId: number, field: string, value: number) => {
     setEditSaving(true)
     setEditError(null)
@@ -380,10 +451,11 @@ export function App({ signedOutScreen, onSignedOut }: { signedOutScreen: Screen;
       setEditError({ field, msg })
       return
     }
-    loadDashboard()
+    // Reload the deal and its statement: the discount is the hold one swap takes.
+    setReloadKey(k => k + 1)
     setEditingBudget(false)
     setEditingDiscount(false)
-  }, [loadDashboard])
+  }, [])
 
   // saveDollarField saves a typed dollar amount only when it reads exactly.
   const saveDollarField = (dealId: number, field: string, typed: string) => {
@@ -910,22 +982,34 @@ export function App({ signedOutScreen, onSignedOut }: { signedOutScreen: Screen;
         {/* ================================================================ */}
         {screen === 'deal-detail' && (() => {
           const deal = deals.find(d => d.id === selectedDealId)
-          if (!deal) return <div style={{ fontFamily: FONT, color: TEXT_SEC, textAlign: 'center', padding: '48px' }}>Deal not found. <button onClick={() => setScreen('deals')} style={linkBtn}>Back to deals</button></div>
+          if (!deal) {
+            return (
+              <div style={{ fontFamily: FONT, color: TEXT_SEC, textAlign: 'center', padding: '48px' }}>
+                {dealsLoaded ? <>Deal not found. <button onClick={() => setScreen('deals')} style={linkBtn}>Back to deals</button></> : 'Loading...'}
+              </div>
+            )
+          }
           return (
             <>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '12px', marginBottom: '16px' }}>
-                <button onClick={() => setScreen('deals')} style={{ ...linkBtn, fontSize: '14px' }}>&larr; Back</button>
-                <BrandLogo brand={deal.offer_brand} size={40} />
-                <h1 style={{ ...h1Style, flex: 1 }}>{deal.offer_brand} {deal.offer_product}</h1>
-                <span style={{ fontFamily: FONT, fontSize: '12px', fontWeight: 600, padding: '4px 8px', borderRadius: '4px', backgroundColor: deal.status === 'active' ? BRAND_LIGHT : deal.status === 'pending_review' ? '#E3F2FD' : deal.status === 'rejected' ? '#FFEBEE' : '#FFF3E0', color: deal.status === 'active' ? BRAND : deal.status === 'pending_review' ? '#1565C0' : deal.status === 'rejected' ? '#C62828' : '#E65100' }}>{deal.status === 'pending_review' ? 'In Review' : deal.status}</span>
-              </div>
+              <DealCampaign
+                key={deal.id}
+                deal={deal}
+                statement={statement?.deal_id === deal.id ? statement : null}
+                funding={funding}
+                paymentReceived={paidDealId === deal.id}
+                pausing={pausing}
+                onBack={() => setScreen('deals')}
+                onTogglePause={() => togglePause(deal)}
+                onCredited={() => {
+                  setPaidDealId(deal.id)
+                  setReloadKey(k => k + 1)
+                  api<BrandUser>('/brand/me').then(setUser).catch(err => setLoadError(errorText(err)))
+                }}
+              />
 
-              {/* Summary metrics */}
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))', gap: '12px' }}>
-                <MetricCard label="Offered" value={String(deal.offered)} />
-                <MetricCard label="Accepted" value={String(deal.accepted)} />
-                <MetricCard label="Declined" value={String(deal.declined)} />
-                <MetricCard label="Accept Rate" value={`${deal.accept_rate}%`} highlight={deal.accept_rate >= 8} />
+              {/* Budget and discount */}
+              <h2 style={{ ...h2Style, marginTop: '32px' }}>Budget and discount</h2>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))', gap: '12px', marginTop: '12px' }}>
                 {/* Editable budget */}
                 <div style={{ ...cardStyle, padding: '16px' }}>
                   <div style={{ fontFamily: FONT, fontSize: '13px', color: TEXT_SEC }}>Budget</div>
@@ -970,7 +1054,6 @@ export function App({ signedOutScreen, onSignedOut }: { signedOutScreen: Screen;
                     <div role="alert" style={{ fontFamily: FONT, fontSize: '13px', color: ERROR, marginTop: '6px' }}>{editError.msg}</div>
                   )}
                 </div>
-                <MetricCard label="Spent" value={formatCents(deal.budget_spent_cents)} />
               </div>
 
               {/* Budget utilization bar */}
@@ -1073,28 +1156,8 @@ export function App({ signedOutScreen, onSignedOut }: { signedOutScreen: Screen;
                     </div>
                   </div>
 
-                  {/* Review status banner */}
-                  {deal.status === 'pending_review' && (
-                    <div style={{ ...cardStyle, marginTop: '16px', padding: '16px', backgroundColor: '#E3F2FD', border: '1px solid #90CAF9' }}>
-                      <div style={{ fontFamily: FONT, fontSize: '14px', fontWeight: 600, color: '#1565C0' }}>Pending Review</div>
-                      <div style={{ fontFamily: FONT, fontSize: '13px', color: '#1565C0', marginTop: '4px' }}>Your deal has been submitted and is being reviewed by our team. It will go live once approved.</div>
-                    </div>
-                  )}
-                  {deal.status === 'rejected' && (
-                    <div style={{ ...cardStyle, marginTop: '16px', padding: '16px', backgroundColor: '#FFEBEE', border: '1px solid #EF9A9A' }}>
-                      <div style={{ fontFamily: FONT, fontSize: '14px', fontWeight: 600, color: '#C62828' }}>Deal Rejected</div>
-                      {deal.review_note && <div style={{ fontFamily: FONT, fontSize: '13px', color: '#C62828', marginTop: '4px' }}>{deal.review_note}</div>}
-                    </div>
-                  )}
-
-                  {/* Actions */}
+                  {/* Actions (status and Pause or Resume are at the top) */}
                   <div style={{ display: 'flex', gap: '8px', marginTop: '16px' }}>
-                    {deal.status === 'active' && (
-                      <button onClick={() => dealAction(() => api(`/brand/deals/${deal.id}`, { method: 'PUT', body: JSON.stringify({ status: 'paused' }) }))} style={secondaryBtn}>Pause Deal</button>
-                    )}
-                    {deal.status === 'paused' && (
-                      <button onClick={() => dealAction(() => api(`/brand/deals/${deal.id}`, { method: 'PUT', body: JSON.stringify({ status: 'active' }) }))} style={primaryBtn}>Resume Deal</button>
-                    )}
                     <button onClick={() => window.open(`/brand/export?type=swaps&deal_id=${deal.id}`, '_blank')} style={secondaryBtn}>Export CSV</button>
                     <button onClick={() => { if (confirm('Delete this deal?')) dealAction(() => api(`/brand/deals/${deal.id}`, { method: 'DELETE' }), () => setScreen('deals')) }} style={{ ...secondaryBtn, color: ERROR, borderColor: ERROR }}>Delete</button>
                   </div>
@@ -1607,37 +1670,307 @@ function IntelPanel({ onCreateDeal }: { onCreateDeal: () => void }) {
   )
 }
 
-function DepositForm({ user, onDeposited, onCancel }: { user: BrandUser | null; onDeposited: () => void; onCancel: () => void }) {
-  const [amount, setAmount] = useState(100)
+// DealCampaign is a deal's page, money first: its status, the brand's funds
+// with Add funds, how the deal is billed, its statement and results, and the
+// swap card shoppers see. The server works out every amount and count.
+function DealCampaign({ deal, statement, funding, paymentReceived, pausing, onBack, onTogglePause, onCredited }: {
+  deal: Deal
+  statement: Statement | null // null while it loads
+  funding: Funding | null
+  paymentReceived: boolean
+  pausing: boolean
+  onBack: () => void
+  onTogglePause: () => void
+  onCredited: () => void
+}) {
+  const [checkout, setCheckout] = useState(false)
+  const [amount, setAmount] = useState('100.00')
+  const [amountFocus, setAmountFocus] = useState(false)
+  const [whyOpen, setWhyOpen] = useState(true)
+  const [allLines, setAllLines] = useState(false)
+  const deposit = useDeposit(() => { setCheckout(false); onCredited() })
+  const amountCents = parseDollarsToCents(amount)
+  const st = statement
+  const banner = campaignBanner({
+    status: deal.status,
+    reviewNote: deal.review_note,
+    pausedForFunds: !!st?.paused_for_funds,
+    outOfBudget: !!st?.out_of_budget,
+    paymentReceived,
+    oneSwapCents: st ? st.swap_fee_cents + st.hold_cap_cents : 0,
+  })
+  const results = st ? resultFigures(st) : null
+  const preview = st ? swapPreview(deal, st.hold_cap_cents) : null
+  const lines = st ? (allLines ? st.lines : st.lines.slice(0, 10)) : []
+
+  const pay = (e: React.FormEvent) => {
+    e.preventDefault()
+    if (amountCents === null) {
+      deposit.setError(`${DOLLARS_HINT}.`)
+      return
+    }
+    deposit.submit(amountCents, deal.id)
+  }
+  const closeCheckout = () => {
+    setCheckout(false)
+    deposit.setError('')
+  }
+
+  return (
+    <>
+      <button onClick={onBack} style={{ ...linkBtn, minHeight: '44px' }}>&larr; Back</button>
+      <div style={{ display: 'flex', alignItems: 'center', gap: '16px', flexWrap: 'wrap' }}>
+        <BrandLogo brand={deal.offer_brand} size={48} />
+        <div style={{ flex: 1, minWidth: '200px' }}>
+          <div style={{ fontFamily: FONT, fontSize: '14px', color: TEXT_SEC }}>{deal.offer_brand}</div>
+          <h1 style={h1Style}>{deal.offer_product}</h1>
+        </div>
+        {(deal.status === 'active' || deal.status === 'paused') && (
+          <button onClick={onTogglePause} disabled={pausing} style={{ ...outlineBtn, opacity: pausing ? 0.6 : 1 }}>
+            {deal.status === 'paused' ? (
+              <><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinejoin="round" aria-hidden="true"><polygon points="6 4 20 12 6 20 6 4" /></svg>Resume</>
+            ) : (
+              <><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true"><line x1="9" y1="5" x2="9" y2="19" /><line x1="15" y1="5" x2="15" y2="19" /></svg>Pause new swaps</>
+            )}
+          </button>
+        )}
+      </div>
+
+      {banner && (
+        <div role="status" style={{ display: 'flex', alignItems: 'flex-start', gap: '12px', marginTop: '20px', padding: '14px 18px', borderRadius: '12px', backgroundColor: NOTICE[banner.tone].bg, border: `1px solid ${NOTICE[banner.tone].border}`, fontFamily: FONT, fontSize: '15px' }}>
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke={NOTICE[banner.tone].fg} strokeWidth="2" strokeLinecap="round" aria-hidden="true" style={{ flexShrink: 0, marginTop: '1px' }}><circle cx="12" cy="12" r="10" /><line x1="12" y1="8" x2="12" y2="12" /><line x1="12" y1="16" x2="12.01" y2="16" /></svg>
+          <div>
+            <div style={{ fontWeight: 600, color: NOTICE[banner.tone].fg }}>{banner.title}</div>
+            <div style={{ color: TEXT, marginTop: '2px', lineHeight: 1.45 }}>{banner.body}</div>
+          </div>
+        </div>
+      )}
+
+      {/* The brand's funds: one pool for all its deals (GET /brand/funding). */}
+      <div style={{ ...cardStyle, padding: '24px', marginTop: '20px' }}>
+        <div style={{ display: 'flex', alignItems: 'flex-start', gap: '24px', flexWrap: 'wrap' }}>
+          <div style={{ flex: 1, minWidth: 0 }}>
+            <h2 style={h2Style}>Your funds</h2>
+            <p style={{ ...captionStyle, margin: '2px 0 16px' }}>All your deals share these funds.</p>
+            {funding ? (
+              <div style={{ display: 'flex', alignItems: 'flex-start', gap: '20px', flexWrap: 'wrap' }}>
+                <Figure label="Added" value={formatCents(funding.collected_cents)} />
+                <Operator sign="=" />
+                <Figure label="Held for shoppers" value={formatCents(funding.held_cents)} caption="Until each receipt deadline" />
+                <Operator sign="+" />
+                <Figure label="Spent" value={formatCents(funding.spent_cents)} caption={`${formatCents(funding.fees_cents)} fees + ${formatCents(funding.rebates_paid_cents)} rebates`} />
+                <Operator sign="+" />
+                <Figure label="Left to spend" value={formatCents(funding.available_cents)}
+                  color={(st && !st.funded) || funding.available_cents < 0 ? NOTICE.warning.fg : BRAND} />
+                {funding.owed_cents > 0 && (
+                  <Figure label="Owed" value={formatCents(funding.owed_cents)} caption="Add funds to pay it" color={NOTICE.warning.fg} />
+                )}
+              </div>
+            ) : <p style={captionStyle}>Loading...</p>}
+          </div>
+          {!checkout && (
+            <button onClick={() => setCheckout(true)} style={deal.status === 'pending_review' ? outlineBtn : primaryBtn44}>
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19" /><line x1="5" y1="12" x2="19" y2="12" /></svg>
+              Add funds
+            </button>
+          )}
+        </div>
+        {checkout && (
+          <form onSubmit={pay} style={{ borderTop: `1px solid ${BORDER}`, marginTop: '20px', paddingTop: '16px' }}>
+            <h2 style={{ ...h2Style, marginBottom: '12px' }}>Add funds</h2>
+            <div style={{ display: 'flex', alignItems: 'flex-end', gap: '12px', flexWrap: 'wrap' }}>
+              <div>
+                <label htmlFor="add-funds-amount" style={labelStyle}>Amount</label>
+                <span style={{ display: 'flex', alignItems: 'center', gap: '6px', minHeight: '44px', width: '180px', padding: '0 14px', borderRadius: '12px', backgroundColor: WHITE, border: `1.5px solid ${deposit.error ? ERROR : amountFocus ? BRAND : BORDER}` }}>
+                  <span aria-hidden="true" style={{ fontFamily: FONT, fontSize: '16px', color: TEXT_SEC }}>$</span>
+                  <input id="add-funds-amount" inputMode="decimal" autoComplete="off" value={amount}
+                    aria-describedby="add-funds-help" aria-invalid={amountCents === null}
+                    onChange={e => { setAmount(e.target.value); deposit.setError('') }}
+                    onFocus={() => setAmountFocus(true)}
+                    onBlur={() => { setAmountFocus(false); setAmount(tidyDollars(amount)) }}
+                    style={{ flex: 1, minWidth: 0, border: 0, outline: 0, background: 'transparent', fontFamily: FONT, fontSize: '16px', color: TEXT, fontVariantNumeric: 'tabular-nums' }} />
+                </span>
+              </div>
+              <button type="submit" disabled={deposit.submitting} style={{ ...primaryBtn44, opacity: deposit.submitting ? 0.7 : 1 }}>
+                {deposit.submitting ? 'Opening checkout...' : amountCents !== null ? `Pay ${formatCents(amountCents)}` : 'Pay'}
+              </button>
+              <button type="button" onClick={closeCheckout} style={outlineBtn}>Cancel</button>
+            </div>
+            <p id="add-funds-help" role={deposit.error ? 'alert' : undefined} style={{ ...captionStyle, margin: '8px 0 0', color: deposit.error ? ERROR : TEXT_SEC }}>
+              {deposit.error || 'Minimum $50.00. All your deals share your funds. You pay by card on the next page.'}
+            </p>
+          </form>
+        )}
+      </div>
+
+      {st && (
+        <div style={{ display: 'flex', alignItems: 'flex-start', gap: '10px', padding: '0 4px', marginTop: '16px' }}>
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke={TEXT_SEC} strokeWidth="2" aria-hidden="true" style={{ flexShrink: 0, marginTop: '2px' }}><rect x="2" y="5" width="20" height="14" rx="2" /><line x1="2" y1="10" x2="22" y2="10" /></svg>
+          <p style={{ fontFamily: FONT, fontSize: '15px', color: TEXT, lineHeight: 1.5, margin: 0 }}>{billingLine(st.swap_fee_cents, st.hold_cap_cents)}</p>
+        </div>
+      )}
+
+      <div style={{ display: 'flex', alignItems: 'flex-start', gap: '20px', flexWrap: 'wrap', marginTop: '20px' }}>
+        {/* Statement: this deal's money events, newest first. */}
+        <div style={{ ...cardStyle, padding: 0, overflow: 'hidden', flex: '1.55 1 420px', minWidth: 0 }}>
+          <h2 style={{ ...h2Style, padding: '18px 20px 10px' }}>Statement</h2>
+          {!st ? (
+            <p style={{ ...captionStyle, margin: 0, padding: '0 20px 20px' }}>Loading...</p>
+          ) : st.lines.length === 0 ? (
+            <p style={{ fontFamily: FONT, fontSize: '15px', color: TEXT_SEC, margin: 0, padding: '16px 20px 24px' }}>No activity yet. Swaps and payments for this deal show here.</p>
+          ) : (
+            <>
+              <div style={{ overflowX: 'auto' }}>
+                <table style={{ width: '100%', minWidth: '440px', borderCollapse: 'collapse', fontFamily: FONT, fontSize: '14px', fontVariantNumeric: 'tabular-nums' }}>
+                  <thead>
+                    <tr style={{ borderBottom: `2px solid ${BORDER}` }}>
+                      <th scope="col" style={statementTh}>Date</th>
+                      <th scope="col" style={statementTh}>Event</th>
+                      <th scope="col" style={{ ...statementTh, textAlign: 'right' }}>Change</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {lines.map((l, i) => {
+                      const row = statementRow(l)
+                      return (
+                        <tr key={i} style={{ borderBottom: `1px solid ${BORDER}` }}>
+                          <td style={{ ...statementTd, color: TEXT_SEC, whiteSpace: 'nowrap' }}>{formatWhen(l.created_at)}</td>
+                          <td style={statementTd}>
+                            <div style={{ fontWeight: 600, color: TEXT }}>{row.event}</div>
+                            {row.note && <div style={{ fontSize: '13px', color: TEXT_SEC, marginTop: '1px' }}>{row.note}</div>}
+                          </td>
+                          <td style={{ ...statementTd, textAlign: 'right', whiteSpace: 'nowrap', fontWeight: 600, color: row.tone === 'credit' ? SUCCESS : row.tone === 'debit' ? TEXT : TEXT_TER }}>{row.change}</td>
+                        </tr>
+                      )
+                    })}
+                  </tbody>
+                </table>
+              </div>
+              {st.lines.length > lines.length && (
+                <button onClick={() => setAllLines(true)} style={{ ...linkBtn, minHeight: '44px', padding: '0 20px' }}>Show all</button>
+              )}
+              <p style={{ ...captionStyle, margin: 0, padding: '12px 20px 16px', lineHeight: 1.5 }}>
+                This deal has spent {formatCents(st.spent_cents)} and holds {formatCents(st.held_cents)} for shoppers. Change is what each event did to your funds, newest first.
+              </p>
+            </>
+          )}
+        </div>
+
+        <div style={{ flex: '1 1 280px', minWidth: 0, display: 'flex', flexDirection: 'column', gap: '20px' }}>
+          <div style={{ ...cardStyle, padding: '18px 20px' }}>
+            <h2 style={{ ...h2Style, marginBottom: '14px' }}>Results</h2>
+            {!results ? (
+              <p style={{ ...captionStyle, margin: 0 }}>Loading...</p>
+            ) : 'waiting' in results ? (
+              <p style={{ fontFamily: FONT, fontSize: '15px', color: TEXT_SEC, margin: 0 }}>{results.waiting}</p>
+            ) : (
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: '12px' }}>
+                {([
+                  [results.accepted, '', 'Accepted'],
+                  [results.proven, results.provenShare, 'Proven by receipt'],
+                  [results.costPerProven, '', 'Cost per proven purchase'],
+                ] as const).map(([value, share, label]) => (
+                  <div key={label} style={{ display: 'flex', flexDirection: 'column', gap: '2px', fontFamily: FONT }}>
+                    <b style={{ fontSize: '22px', fontWeight: 600, color: TEXT, fontVariantNumeric: 'tabular-nums' }}>
+                      {value}{share && <span style={{ fontSize: '14px', fontWeight: 400, color: TEXT_SEC }}> {share}</span>}
+                    </b>
+                    <span style={{ fontSize: '13px', color: TEXT_SEC }}>{label}</span>
+                  </div>
+                ))}
+              </div>
+            )}
+            <p style={{ ...captionStyle, margin: '12px 0 0', lineHeight: 1.5 }}>Counts under 5 shoppers are hidden. You never see shopper names or lists.</p>
+          </div>
+
+          {preview && (
+            <div>
+              <div style={eyebrowStyle}>What shoppers see</div>
+              <div style={{ marginTop: '8px', padding: '12px 14px 14px', border: `1px solid ${BORDER}`, borderRadius: '10px', backgroundColor: WHITE, boxShadow: '0 1px 3px rgba(0,0,0,0.08)', fontFamily: FONT }}>
+                <div style={{ fontSize: '13px', fontWeight: 600, color: TEXT_SEC }}>{preview.sponsor}</div>
+                <div style={{ display: 'flex', alignItems: 'flex-start', gap: '10px', marginTop: '6px' }}>
+                  <BrandLogo brand={deal.offer_brand} size={44} />
+                  <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                    <span style={{ fontSize: '15px', fontWeight: 600, color: TEXT }}>{preview.name}</span>
+                    <span style={{ fontSize: '14px', color: TEXT_SEC }}>{preview.instead}</span>
+                    {preview.price && <span style={{ fontSize: '14px', color: TEXT, lineHeight: 1.45 }}>{preview.price}</span>}
+                    <button onClick={() => setWhyOpen(o => !o)} aria-expanded={whyOpen} style={{ ...linkBtn, alignSelf: 'flex-start', minHeight: '44px' }}>Why this?</button>
+                  </div>
+                </div>
+                {whyOpen && (
+                  <p style={{ fontSize: '14px', color: TEXT, lineHeight: 1.5, margin: '0', padding: '10px 12px', borderRadius: '8px', backgroundColor: BG }}>{preview.why}</p>
+                )}
+                <div aria-hidden="true" style={{ display: 'flex', gap: '8px', marginTop: '10px' }}>
+                  <span style={{ flex: 1, minHeight: '44px', display: 'flex', alignItems: 'center', justifyContent: 'center', borderRadius: '10px', backgroundColor: BRAND, color: WHITE, fontSize: '15px', fontWeight: 600 }}>Swap</span>
+                  <span style={{ width: '44px', minHeight: '44px', display: 'flex', alignItems: 'center', justifyContent: 'center', borderRadius: '10px', border: `1px solid ${BORDER}`, color: TEXT_SEC }}>
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><line x1="18" y1="6" x2="6" y2="18" /><line x1="6" y1="6" x2="18" y2="18" /></svg>
+                  </span>
+                </div>
+              </div>
+              <p style={{ ...captionStyle, margin: '8px 0 0' }}>Preview only. Shoppers who turn off Show sponsored deals never see it.</p>
+            </div>
+          )}
+        </div>
+      </div>
+    </>
+  )
+}
+
+// Figure is one directly labeled amount in the funds strip.
+function Figure({ label, value, caption, color }: { label: string; value: string; caption?: string; color?: string }) {
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', minWidth: '120px', fontFamily: FONT }}>
+      <span style={{ fontSize: '13px', color: TEXT_SEC }}>{label}</span>
+      <b style={{ fontSize: '24px', fontWeight: 600, lineHeight: 1.15, color: color || TEXT, fontVariantNumeric: 'tabular-nums' }}>{value}</b>
+      {caption && <span style={{ fontSize: '13px', color: TEXT_SEC, maxWidth: '180px' }}>{caption}</span>}
+    </div>
+  )
+}
+
+// Operator sits between strip figures: Added = Held + Spent + Left to spend.
+function Operator({ sign }: { sign: '=' | '+' }) {
+  return <span aria-hidden="true" style={{ fontFamily: FONT, fontSize: '20px', color: TEXT_TER, paddingTop: '20px' }}>{sign}</span>
+}
+
+// useDeposit sends a deposit through the server: it opens Stripe Checkout,
+// or in test mode the server credits it at once (onCredited). One
+// Idempotency-Key per attempt: a retry of the same amount (double submit,
+// network retry) reuses it, so the server charges or credits it once, and a
+// new amount is a new attempt. The server enforces the $50 minimum.
+function useDeposit(onCredited: () => void) {
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState('')
-  // One key per deposit attempt: a retry of the same attempt (double submit,
-  // network retry) reuses it, so the server credits or charges it once.
-  const depositKeyRef = useRef(crypto.randomUUID())
+  const attempt = useRef<{ key: string; cents: number } | null>(null)
 
-  const handleDeposit = async (e: React.FormEvent) => {
-    e.preventDefault()
+  const submit = async (amountCents: number, dealId?: number) => {
+    let a = attempt.current
+    if (!a || a.cents !== amountCents) a = attempt.current = { key: crypto.randomUUID(), cents: amountCents }
     setError('')
     setSubmitting(true)
     try {
-      const data = await api<{ checkout_url?: string; message?: string }>('/brand/deposit', {
+      const data = await api<{ checkout_url?: string }>('/brand/deposit', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'Idempotency-Key': depositKeyRef.current },
-        body: JSON.stringify({ amount_cents: amount * 100 }),
+        headers: { 'Content-Type': 'application/json', 'Idempotency-Key': a.key },
+        body: JSON.stringify({ amount_cents: amountCents, deal_id: dealId }),
       })
-      depositKeyRef.current = crypto.randomUUID() // the next deposit is a new attempt
-      if (data.checkout_url) {
-        // Stripe Checkout redirect
-        window.location.href = data.checkout_url
-      } else {
-        // Dev/test mode: direct credit
-        onDeposited()
-      }
+      attempt.current = null // the next deposit is a new attempt
+      if (data.checkout_url) window.location.href = data.checkout_url
+      else onCredited()
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Deposit failed')
+      setError(errorText(err))
     } finally {
       setSubmitting(false)
     }
+  }
+  return { submit, submitting, error, setError }
+}
+
+function DepositForm({ user, onDeposited, onCancel }: { user: BrandUser | null; onDeposited: () => void; onCancel: () => void }) {
+  const [amount, setAmount] = useState(100)
+  const { submit, submitting, error } = useDeposit(onDeposited)
+
+  const handleDeposit = (e: React.FormEvent) => {
+    e.preventDefault()
+    submit(amount * 100)
   }
 
   return (
@@ -1867,6 +2200,36 @@ const labelStyle: React.CSSProperties = {
 
 const h1Style: React.CSSProperties = {
   fontFamily: FONT, fontSize: '24px', fontWeight: 700, color: TEXT,
+}
+
+const h2Style: React.CSSProperties = {
+  fontFamily: FONT, fontSize: '16px', fontWeight: 600, color: TEXT,
+}
+
+const captionStyle: React.CSSProperties = {
+  fontFamily: FONT, fontSize: '13px', color: TEXT_SEC,
+}
+
+const eyebrowStyle: React.CSSProperties = {
+  fontFamily: FONT, fontSize: '12px', fontWeight: 600, color: TEXT_SEC, letterSpacing: '0.5px', textTransform: 'uppercase',
+}
+
+// The deal page's buttons: 44px tall, the primary filled, the other outlined.
+const primaryBtn44: React.CSSProperties = {
+  ...primaryBtn, minHeight: '44px', padding: '10px 20px', fontSize: '15px',
+  display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: '8px', whiteSpace: 'nowrap',
+}
+
+const outlineBtn: React.CSSProperties = {
+  ...primaryBtn44, backgroundColor: WHITE, color: BRAND, border: `1.5px solid ${BRAND}`,
+}
+
+const statementTh: React.CSSProperties = {
+  textAlign: 'left', padding: '10px 20px', fontSize: '12px', fontWeight: 600, color: TEXT_SEC, letterSpacing: '0.5px', textTransform: 'uppercase',
+}
+
+const statementTd: React.CSSProperties = {
+  padding: '10px 20px', verticalAlign: 'top',
 }
 
 const thStyle: React.CSSProperties = {
