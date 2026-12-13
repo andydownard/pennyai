@@ -489,8 +489,12 @@ func (s *Server) processChurnSignals() {
 		rows.Close()
 	}
 
-	// --- Write all signals ---
+	// --- Write all signals --- (none about an account that asked to be deleted)
+	deleted := deletedAccounts(s.db)
 	for _, sig := range signals {
+		if deleted[sig.userID] {
+			continue
+		}
 		_, err := s.db.Exec(`
 			INSERT INTO churn_signals (user_id, signal_type, signal_value, risk_score, computed_at)
 			VALUES (?, ?, ?, ?, datetime('now'))
@@ -653,8 +657,12 @@ func (s *Server) processUserCohorts() {
 		cohorts = append(cohorts, cr)
 	}
 
-	// Write all cohort rows
+	// Write all cohort rows (none about an account that asked to be deleted)
+	deleted := deletedAccounts(s.db)
 	for _, cr := range cohorts {
+		if deleted[cr.userID] {
+			continue
+		}
 		_, err := s.db.Exec(`
 			INSERT INTO user_cohorts (user_id, cohort_week, signup_source, first_swap_at, total_swaps, total_savings_cents, last_active, is_churned)
 			VALUES (?, ?, ?, ?, ?, ?, ?, ?)

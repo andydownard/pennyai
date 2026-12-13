@@ -192,15 +192,21 @@ export function useAuthState(options: UseAuthStateOptions) {
 
   const loggingOutRef = useRef(false)
 
-  const handleLogout = async () => {
+  // signOut ends the Groflo session first unless the server already has (a
+  // deleted account: its sessions are gone and its cookie cleared, so a
+  // network blip on /auth/logout must not leave it on screen, still signed in
+  // to Rally).
+  const signOut = async (grofloSessionEnded: boolean) => {
     if (loggingOutRef.current) return
     loggingOutRef.current = true
     try {
-      try {
-        await fetch('/auth/logout', { method: 'POST' })
-      } catch {
-        showToastRef.current("Couldn't sign out — check your connection and try again", 'error')
-        return
+      if (!grofloSessionEnded) {
+        try {
+          await fetch('/auth/logout', { method: 'POST' })
+        } catch {
+          showToastRef.current("Couldn't sign out — check your connection and try again", 'error')
+          return
+        }
       }
       clearPendingInvites()
       await clerkSignOut()
@@ -211,6 +217,9 @@ export function useAuthState(options: UseAuthStateOptions) {
     }
   }
 
+  const handleLogout = () => signOut(false)
+  const handleAccountDeleted = () => signOut(true)
+
   return {
     error, setError,
     checking, setChecking,
@@ -218,6 +227,7 @@ export function useAuthState(options: UseAuthStateOptions) {
     clerkEnabled,
     loginPennyText,
     handleLogout,
+    handleAccountDeleted,
     startLoginTypewriter,
   }
 }

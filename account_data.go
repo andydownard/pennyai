@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"crypto/rand"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
@@ -25,8 +26,8 @@ import (
 //	GET  /api/account/export           the file: none, preparing or ready
 //	POST /api/account/export           ask for the file (one at a time)
 //	GET  /api/account/export/download  the file, by its link (no session needed)
-//	POST /api/account/delete           without confirm: the alert's copy (409);
-//	                                   with {"confirm": true}: delete the account
+//	GET  /api/account/delete           the delete alert's copy and its confirm token
+//	POST /api/account/delete           {"confirm": token}: delete the account
 //
 // A background job (buildPendingExports) writes the file: one JSON document of
 // the shopper's own profile, list items, saved lists, swaps, rebates, receipt
@@ -37,17 +38,19 @@ import (
 // Deleting signs the account out everywhere at once: its sessions go, and its
 // Rally identity, email and referral code are detached, so no Clerk token,
 // inbound email or referral reaches it again (a new Rally sign-in makes a new
-// account). It leaves its household, and its unpaid rebates end, with any
-// brand hold for them released. After accountPurgeDelay, purgeDueAccounts
-// deletes its data and empties its users row. The money records that brand
-// settlement and payouts need stay, pointing at that row, which names no one.
+// account). It leaves its household, its share links and claims end, and its
+// unpaid rebates end, with any brand hold for them released. Within
+// accountPurgeDelay, purgeDueAccounts deletes its data and empties its users
+// row. The money records that brand settlement and payouts need stay, pointing
+// at that row, which names no one.
 
 const (
 	accountExportTTL        = 24 * time.Hour
 	accountPurgeDelay       = 30 * 24 * time.Hour
-	accountCallsPerHour     = 10 // per user, for each of the two POSTs (a delete's ask and confirm both count)
+	accountCallsPerHour     = 10 // per user, for each of the two POSTs
 	accountExportBuildEvery = 5 * time.Second
 	accountPurgeEvery       = time.Hour
+	accountJobBatch         = 100 // rows one run of a job takes on
 )
 
 // earningsAttachmentsDir is where POST /api/earnings/{id}/upload saves files.
@@ -105,6 +108,54 @@ func (s *Server) accountRateLimited(w http.ResponseWriter, action, userID string
 	}
 	writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "Too many tries. Wait a while and try again."})
 	return true
+}
+
+// queryColumn returns the first column of every row query returns.
+func queryColumn[T any](q dbExecer, query string, args ...interface{}) ([]T, error) {
+	rows, err := q.Query(query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []T
+	for rows.Next() {
+		var v T
+		if err := rows.Scan(&v); err != nil {
+			return nil, err
+		}
+		out = append(out, v)
+	}
+	return out, rows.Err()
+}
+
+// refuseDeletedAccount answers 401 and returns true when userID has asked to
+// delete their account. A request that signed in just before a delete
+// committed calls it while holding the user's row lock, which it gets only
+// after the delete, so it never writes to a deleted account.
+func refuseDeletedAccount(w http.ResponseWriter, q dbExecer, userID string) bool {
+	var deleted bool
+	if err := q.QueryRow("SELECT EXISTS (SELECT 1 FROM account_deletions WHERE user_id = ?)", userID).Scan(&deleted); err != nil {
+		dbError(w, err, "Failed to check your account")
+		return true
+	}
+	if deleted {
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "Not logged in"})
+	}
+	return deleted
+}
+
+// deletedAccounts returns the accounts that asked to be deleted, for
+// background jobs that must not write about them. On error it returns none.
+func deletedAccounts(q dbExecer) map[string]bool {
+	ids, err := queryColumn[string](q, "SELECT user_id FROM account_deletions")
+	if err != nil {
+		log.Printf("[account] reading deleted accounts failed: %v", err)
+	}
+	out := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		out[id] = true
+	}
+	return out
 }
 
 // =============================================================================
@@ -165,11 +216,14 @@ func (s *Server) handleAccountExport(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		// A waiting or still-valid file is kept, so a repeat request returns
-		// it. Only an expired one is replaced.
-		if _, err := s.db.Exec(`INSERT INTO account_exports (user_id) VALUES (?)
+		// it; only an expired one is replaced. An account that asked to be
+		// deleted gets no file.
+		if _, err := s.db.Exec(`INSERT INTO account_exports (user_id)
+			SELECT ? WHERE NOT EXISTS (SELECT 1 FROM account_deletions WHERE user_id = ?)
 			ON CONFLICT (user_id) DO UPDATE SET status = 'preparing', requested_at = NOW(), ready_at = NULL,
 				expires_at = NULL, token = NULL, file_json = NULL, emailed_at = NULL
-			WHERE account_exports.status = 'ready' AND account_exports.expires_at <= NOW()`, session.UserID); err != nil {
+			WHERE account_exports.status = 'ready' AND account_exports.expires_at <= NOW()`,
+			session.UserID, session.UserID); err != nil {
 			dbError(w, err, "Failed to start your file")
 			return
 		}
@@ -213,7 +267,9 @@ func (s *Server) handleAccountExportDownload(w http.ResponseWriter, r *http.Requ
 
 // accountExportSQL builds the file for one user (its one "?") in one
 // statement, so every section comes from the same snapshot. Each section reads
-// only rows the user owns.
+// only rows the user owns. Swaps are the ones the shopper saw: offers Penny
+// made, accepts, and declines of an offered deal (a decline can name any deal,
+// and other actions, such as an auction's losing bids, were never shown).
 const accountExportSQL = `WITH me AS (SELECT * FROM users WHERE id = ?)
 SELECT json_build_object(
 	'exported_at', NOW(),
@@ -242,7 +298,9 @@ SELECT json_build_object(
 	'swaps', COALESCE((SELECT json_agg(json_build_object(
 		'action', se.action, 'brand', bd.offer_brand, 'product', bd.offer_product,
 		'instead_of', bd.competitor_product, 'at', se.created_at) ORDER BY se.id)
-		FROM swap_events se JOIN me ON se.user_id = me.id JOIN brand_deals bd ON bd.id = se.deal_id), '[]'::json),
+		FROM swap_events se JOIN me ON se.user_id = me.id JOIN brand_deals bd ON bd.id = se.deal_id
+		WHERE se.action IN ('offered', 'accepted') OR (se.action = 'declined' AND EXISTS (SELECT 1 FROM swap_events o
+			WHERE o.user_id = se.user_id AND o.deal_id = se.deal_id AND o.action = 'offered' AND o.id < se.id))), '[]'::json),
 	'rebates', COALESCE((SELECT json_agg(json_build_object(
 		'amount_cents', sr.amount_cents, 'status', sr.status, 'brand', bd.offer_brand,
 		'product', bd.offer_product, 'created_at', sr.created_at, 'verified_at', sr.verified_at,
@@ -264,34 +322,43 @@ SELECT json_build_object(
 		FROM brand_preferences bp JOIN me ON bp.user_id = me.id), '[]'::json)
 )`
 
-// buildPendingExports writes every waiting file, one transaction each, and
-// returns how many it wrote. Each file is taken with SKIP LOCKED, so any
-// number of instances may run it at once.
+// buildPendingExports writes the waiting files and returns how many it wrote.
+// Each file is built in its own transaction that takes it with SKIP LOCKED, so
+// several instances may run this at once, and a file that fails is left
+// waiting for the next run without holding up the files after it.
 func (s *Server) buildPendingExports() int {
+	ids, err := queryColumn[string](s.db, "SELECT user_id FROM account_exports WHERE status = 'preparing' ORDER BY requested_at LIMIT ?", accountJobBatch)
+	if err != nil {
+		log.Printf("[account] listing waiting data files failed: %v", err)
+		return 0
+	}
 	built := 0
-	for built < 100 {
-		ok, err := s.buildOneExport()
+	for _, id := range ids {
+		ok, err := s.buildExport(id)
 		if err != nil {
-			log.Printf("[account] building a data file failed: %v", err)
-			break
+			log.Printf("[account] building the data file of %s failed: %v", id, err)
+			continue
 		}
-		if !ok {
-			break
+		if ok {
+			built++
 		}
-		built++
 	}
 	return built
 }
 
-func (s *Server) buildOneExport() (bool, error) {
+// buildExport builds userID's file if it is still waiting and nobody else
+// holds it.
+func (s *Server) buildExport(userID string) (bool, error) {
 	tx, err := s.db.Begin()
 	if err != nil {
 		return false, err
 	}
 	defer tx.Rollback()
-	var userID, email string
-	err = tx.QueryRow(`SELECT e.user_id, u.email FROM account_exports e JOIN users u ON u.id = e.user_id
-		WHERE e.status = 'preparing' ORDER BY e.requested_at LIMIT 1 FOR UPDATE OF e SKIP LOCKED`).Scan(&userID, &email)
+	var email string
+	err = tx.QueryRow(`SELECT u.email FROM account_exports e JOIN users u ON u.id = e.user_id
+		WHERE e.user_id = ? AND e.status = 'preparing'
+		  AND NOT EXISTS (SELECT 1 FROM account_deletions d WHERE d.user_id = e.user_id)
+		FOR UPDATE OF e SKIP LOCKED`, userID).Scan(&email)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
@@ -300,7 +367,7 @@ func (s *Server) buildOneExport() (bool, error) {
 	}
 	var raw []byte
 	if err := tx.QueryRow(accountExportSQL, userID).Scan(&raw); err != nil {
-		return false, fmt.Errorf("data file for %s: %w", userID, err)
+		return false, err
 	}
 	var file bytes.Buffer
 	if err := json.Indent(&file, raw, "", "  "); err != nil {
@@ -386,36 +453,59 @@ func accountDeleteNotice(availableCents, comingCents int) string {
 // nothing.
 const unpaidRebateSQL = "sr.status IN ('pending', 'pending_purchase', 'verified')"
 
-// handleAccountDelete handles POST /api/account/delete. Without
-// {"confirm": true} it changes nothing and answers 409 with the alert's copy,
-// from the shopper's money as it stands now. With it the account is deleted.
+// accountDeleteTerms reads userID's money through q and returns the delete
+// alert's copy and the token that confirms exactly that alert for this
+// account.
+func accountDeleteTerms(q dbExecer, userID string) (notice, token string, err error) {
+	var available, coming int
+	if err := q.QueryRow(`SELECT COALESCE(SUM(CASE WHEN `+payableRebateSQL+` THEN sr.amount_cents END), 0),
+		COALESCE(SUM(CASE WHEN `+payableRebateSQL+` THEN NULL ELSE sr.amount_cents END), 0)
+		FROM swap_rebates sr WHERE sr.user_id = ? AND `+unpaidRebateSQL,
+		rebateHoldCutoff(), rebateHoldCutoff(), userID).Scan(&available, &coming); err != nil {
+		return "", "", err
+	}
+	notice = accountDeleteNotice(available, coming)
+	sum := sha256.Sum256([]byte(userID + "\x00" + notice))
+	return notice, hex.EncodeToString(sum[:16]), nil
+}
+
+// errDeleteTermsChanged: the alert the shopper confirmed no longer describes
+// the signed-in account (its money changed, or another account signed in).
+var errDeleteTermsChanged = errors.New("the confirmed delete alert is out of date")
+
+// handleAccountDelete handles /api/account/delete. GET answers the delete
+// alert's copy, written from the shopper's money as it stands, with a token
+// for it. POST {"confirm": token} deletes the account, but only while that
+// alert still holds for the signed-in account; otherwise 409.
 func (s *Server) handleAccountDelete(w http.ResponseWriter, r *http.Request) {
-	if !requireMethod(w, r, http.MethodPost) {
+	if r.Method != http.MethodGet && r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "Method not allowed"})
 		return
 	}
 	session, ok := s.requireSession(w, r)
 	if !ok {
 		return
 	}
+	if r.Method == http.MethodGet {
+		notice, token, err := accountDeleteTerms(s.db, session.UserID)
+		if err != nil {
+			dbError(w, err, "Failed to load your account")
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]string{"notice": notice, "confirm": token})
+		return
+	}
 	if s.accountRateLimited(w, "delete", session.UserID) {
 		return
 	}
 	var req struct {
-		Confirm bool `json:"confirm"`
+		Confirm string `json:"confirm"`
 	}
 	if !decodeJSON(w, r, &req) {
 		return
 	}
-	if !req.Confirm {
-		var available, coming int
-		if err := s.db.QueryRow(`SELECT COALESCE(SUM(CASE WHEN `+payableRebateSQL+` THEN sr.amount_cents END), 0),
-			COALESCE(SUM(CASE WHEN `+payableRebateSQL+` THEN NULL ELSE sr.amount_cents END), 0)
-			FROM swap_rebates sr WHERE sr.user_id = ? AND `+unpaidRebateSQL,
-			rebateHoldCutoff(), rebateHoldCutoff(), session.UserID).Scan(&available, &coming); err != nil {
-			dbError(w, err, "Failed to load your account")
-			return
-		}
-		writeJSON(w, http.StatusConflict, map[string]interface{}{"needs_confirm": true, "error": accountDeleteNotice(available, coming)})
+	if req.Confirm == "" {
+		writeBadRequest(w, "Confirm the delete first.")
 		return
 	}
 	// Ending unpaid rebates releases brand holds, and money moves only while
@@ -423,40 +513,55 @@ func (s *Server) handleAccountDelete(w http.ResponseWriter, r *http.Request) {
 	if !s.moneyGuardsOK(w) {
 		return
 	}
-	if err := s.deleteAccount(session.UserID); err != nil {
+	err := s.deleteAccount(session.UserID, req.Confirm)
+	if errors.Is(err, errDeleteTermsChanged) {
+		writeConflict(w, "Something changed. Open Delete my account again.")
+		return
+	}
+	if err != nil {
 		dbError(w, err, "Failed to delete your account")
 		return
 	}
 	// The sessions are gone from the database; drop the cached ones too.
 	s.sessions.DeleteUserSessions(session.UserID)
+	s.releaseDeletedAccountHolds(session.UserID)
+	clearSessionCookie(w, s.config)
 	log.Printf("[account] user %s deleted their account", session.UserID)
 	writeJSON(w, http.StatusOK, map[string]interface{}{"success": true})
 }
 
-// deleteAccount records userID's deletion request and, the first time, takes
-// the account out of reach, in one transaction. A repeat (a double tap that
-// raced the first) only deletes sessions again.
-func (s *Server) deleteAccount(userID string) error {
+// deleteAccount records userID's deletion request and takes the account out
+// of reach, in one transaction, if the alert confirmed by token still holds.
+// A repeat (a double tap that got past sign-in before the first committed)
+// only deletes sessions again.
+func (s *Server) deleteAccount(userID, token string) error {
 	tx, err := s.db.Begin()
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	// The users row lock orders this after a concurrent delete, leave or join.
+	// The users row lock orders this after a concurrent delete, leave, join,
+	// accept or Rally sign-in.
 	var householdID int64
 	if err := tx.QueryRow("SELECT COALESCE(household_id, 0) FROM users WHERE id = ? FOR UPDATE", userID).Scan(&householdID); err != nil {
 		return err
 	}
-	res, err := tx.Exec("INSERT INTO account_deletions (user_id, purge_after) VALUES (?, NOW() + make_interval(secs => ?)) ON CONFLICT (user_id) DO NOTHING",
-		userID, accountPurgeDelay.Seconds())
-	if err != nil {
+	var already bool
+	if err := tx.QueryRow("SELECT EXISTS (SELECT 1 FROM account_deletions WHERE user_id = ?)", userID).Scan(&already); err != nil {
 		return err
 	}
-	first, err := res.RowsAffected()
-	if err != nil {
-		return err
-	}
-	if first == 1 {
+	if !already {
+		if _, want, err := accountDeleteTerms(tx, userID); err != nil {
+			return err
+		} else if want != token {
+			return errDeleteTermsChanged
+		}
+		// Due an hour early, so the hourly purge always runs within the 30 days
+		// the alert and the privacy policy promise.
+		if _, err := tx.Exec("INSERT INTO account_deletions (user_id, purge_after) VALUES (?, NOW() + make_interval(secs => ?)) ON CONFLICT (user_id) DO NOTHING",
+			userID, (accountPurgeDelay - accountPurgeEvery).Seconds()); err != nil {
+			return err
+		}
 		if err := detachFromHousehold(tx, userID); err != nil {
 			return err
 		}
@@ -468,12 +573,17 @@ func (s *Server) deleteAccount(userID string) error {
 		if err := endUnpaidRebates(tx, userID); err != nil {
 			return err
 		}
-		// No Rally sign-in, inbound email or referral code reaches the account
-		// again, and "Learn from my choices" is off, so nothing learns about it.
-		if _, err := tx.Exec("UPDATE users SET clerk_user_id = NULL, email = '', referral_code = NULL, penny_autotune = 0 WHERE id = ?", userID); err != nil {
-			return err
-		}
-		for _, q := range []string{"DELETE FROM auth_methods WHERE user_id = ?", "DELETE FROM account_exports WHERE user_id = ?"} {
+		for _, q := range []string{
+			// No Rally sign-in, inbound email or referral code reaches the
+			// account again, and "Learn from my choices" is off, so nothing
+			// learns about it.
+			"UPDATE users SET clerk_user_id = NULL, email = '', referral_code = NULL, penny_autotune = 0 WHERE id = ?",
+			"DELETE FROM auth_methods WHERE user_id = ?",
+			"DELETE FROM account_exports WHERE user_id = ?",
+			// Its share links stop opening and housemates see its claims end.
+			"DELETE FROM shared_links WHERE user_id = ?",
+			"UPDATE list_items SET claimed_by = NULL, claimed_at = NULL WHERE claimed_by = ?",
+		} {
 			if _, err := tx.Exec(q, userID); err != nil {
 				return err
 			}
@@ -486,38 +596,49 @@ func (s *Server) deleteAccount(userID string) error {
 }
 
 // endUnpaidRebates ends userID's unpaid rebates inside tx, so a deleted
-// account is never paid, and gives any brand hold still open for them back to
-// the brand. A fully_free reservation is freed by its own sweep, which
-// releases the reservation of any rebate no longer pending_purchase.
-func endUnpaidRebates(tx *PGTx, userID string) error {
-	rows, err := tx.Query(`UPDATE swap_rebates sr SET status = 'ended', ended_reason = 'account_deleted'
-		WHERE sr.user_id = ? AND `+unpaidRebateSQL+` RETURNING sr.swap_event_id`, userID)
+// account is never paid. Their brand holds go back after the commit
+// (releaseDeletedAccountHolds), and a fully_free reservation is freed by its
+// own sweep, which releases any rebate no longer pending_purchase.
+func endUnpaidRebates(tx dbExecer, userID string) error {
+	_, err := tx.Exec(`UPDATE swap_rebates sr SET status = 'ended', ended_reason = 'account_deleted'
+		WHERE sr.user_id = ? AND `+unpaidRebateSQL, userID)
+	return err
+}
+
+// releaseDeletedAccountHolds gives back to the brands every hold still open
+// for a rebate the deleted account will never be paid. Each release is its own
+// transaction, in the order the expiry sweep takes (deal, then balance), so it
+// never deadlocks with an accept or a settlement. The purge runs it again, so
+// a release that a crash missed is retried.
+func (s *Server) releaseDeletedAccountHolds(userID string) {
+	if !s.moneyGuardsOK(nil) {
+		return
+	}
+	events, err := queryColumn[int](s.db, `SELECT h.swap_event_id FROM brand_transactions h
+		JOIN swap_rebates sr ON sr.swap_event_id = h.swap_event_id
+		WHERE sr.user_id = ? AND sr.status = 'ended' AND sr.ended_reason = 'account_deleted' AND `+openHoldSQL, userID)
 	if err != nil {
-		return err
-	}
-	var events []int
-	for rows.Next() {
-		var ev int
-		if err := rows.Scan(&ev); err != nil {
-			rows.Close()
-			return err
-		}
-		events = append(events, ev)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return err
+		log.Printf("[account] listing the holds of deleted account %s failed: %v", userID, err)
+		return
 	}
 	for _, ev := range events {
-		if _, err := ledgerReleaseHold(tx, ev, false); err != nil {
-			return err
+		tx, err := s.db.Begin()
+		if err != nil {
+			log.Printf("[account] releasing the hold of swap event %d failed: %v", ev, err)
+			continue
 		}
+		if _, err = ledgerReleaseHold(tx, ev, false); err == nil {
+			err = tx.Commit()
+		}
+		if err != nil {
+			log.Printf("[account] releasing the hold of swap event %d failed: %v", ev, err)
+		}
+		tx.Rollback()
 	}
-	return nil
 }
 
 // =============================================================================
-// THE PURGE, accountPurgeDelay AFTER THE REQUEST
+// THE PURGE, WITHIN accountPurgeDelay OF THE REQUEST
 // =============================================================================
 
 // accountTombstone empties every users column that could name the person. The
@@ -533,8 +654,9 @@ var accountTombstone = []string{
 // accountPurgeSQL runs in order, in one transaction, when a deletion is due;
 // each "?" takes the account's id. It deletes what the account made, said or
 // taught Penny, then empties its users row. It keeps the money records brand
-// settlement and payouts need: accepted swaps, their rebates and receipt
-// claims, the receipts and lines those claims rest on, and redemptions.
+// settlement and payouts need: accepted swaps and their rebates, the receipt
+// claims for which money moved (the brand paid or the shopper was paid) with
+// the receipts and lines they rest on, and redemptions.
 var accountPurgeSQL = []string{
 	// The list and what hangs off it.
 	"DELETE FROM item_modifications WHERE user_id = ?",
@@ -544,10 +666,13 @@ var accountPurgeSQL = []string{
 	"DELETE FROM saved_lists WHERE user_id = ?",
 	"DELETE FROM shared_links WHERE user_id = ?",
 	"DELETE FROM shopping_trips WHERE user_id = ?",
-	// Swaps that moved no money, and receipts and lines no claim rests on.
+	// Swaps and receipt proof that moved no money.
 	"DELETE FROM swap_events se WHERE se.user_id = ? AND se.action <> 'accepted' AND NOT EXISTS (SELECT 1 FROM swap_rebates sr WHERE sr.swap_event_id = se.id)",
 	"DELETE FROM swap_suppressions WHERE user_id = ?",
 	"DELETE FROM swap_propagations WHERE source_user_id = ? OR adopter_user_id = ?",
+	`DELETE FROM swap_claims c WHERE c.user_id = ?
+		AND NOT EXISTS (SELECT 1 FROM brand_transactions bt WHERE bt.swap_event_id = c.swap_event_id AND bt.type = 'rebate_paid')
+		AND NOT EXISTS (SELECT 1 FROM swap_rebates sr WHERE sr.swap_event_id = c.swap_event_id AND sr.status IN ('issued', 'paid'))`,
 	"DELETE FROM receipt_line_items li USING receipts r WHERE li.receipt_id = r.id AND r.user_id = ? AND NOT EXISTS (SELECT 1 FROM swap_claims c WHERE c.line_item_id = li.id)",
 	"DELETE FROM receipts r WHERE r.user_id = ? AND NOT EXISTS (SELECT 1 FROM swap_claims c WHERE c.receipt_id = r.id)",
 	"DELETE FROM receipt_uploads WHERE user_id = ?",
@@ -584,37 +709,43 @@ var accountPurgeSQL = []string{
 	"UPDATE users SET " + strings.Join(accountTombstone, ", ") + " WHERE id = ?",
 }
 
-// purgeDueAccounts purges every account whose deletion is due, one
-// transaction each, and returns how many it purged.
+// purgeDueAccounts purges the accounts whose deletion is due and returns how
+// many it purged. Each account is purged in its own transaction that takes it
+// with SKIP LOCKED; one that fails is left due for the next run without
+// holding up the accounts after it.
 func (s *Server) purgeDueAccounts() int {
-	// Ending rebates releases brand holds: money moves only while its guards exist.
+	// Ending rebates moves brand money: only while its guards exist.
 	if !s.moneyGuardsOK(nil) {
 		return 0
 	}
+	ids, err := queryColumn[string](s.db, "SELECT user_id FROM account_deletions WHERE purged_at IS NULL AND purge_after <= NOW() ORDER BY purge_after LIMIT ?", accountJobBatch)
+	if err != nil {
+		log.Printf("[account] listing due deletions failed: %v", err)
+		return 0
+	}
 	purged := 0
-	for purged < 100 {
-		ok, err := s.purgeOneAccount()
+	for _, id := range ids {
+		ok, err := s.purgeAccount(id)
 		if err != nil {
-			log.Printf("[account] purge failed: %v", err)
-			break
+			log.Printf("[account] purging deleted account %s failed: %v", id, err)
+			continue
 		}
-		if !ok {
-			break
+		if ok {
+			purged++
 		}
-		purged++
 	}
 	return purged
 }
 
-func (s *Server) purgeOneAccount() (bool, error) {
+func (s *Server) purgeAccount(userID string) (bool, error) {
 	tx, err := s.db.Begin()
 	if err != nil {
 		return false, err
 	}
 	defer tx.Rollback()
-	var userID string
-	err = tx.QueryRow(`SELECT user_id FROM account_deletions WHERE purged_at IS NULL AND purge_after <= NOW()
-		ORDER BY purge_after LIMIT 1 FOR UPDATE SKIP LOCKED`).Scan(&userID)
+	var due bool
+	err = tx.QueryRow(`SELECT TRUE FROM account_deletions WHERE user_id = ? AND purged_at IS NULL AND purge_after <= NOW()
+		FOR UPDATE SKIP LOCKED`, userID).Scan(&due)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
@@ -625,27 +756,17 @@ func (s *Server) purgeOneAccount() (bool, error) {
 	if err := endUnpaidRebates(tx, userID); err != nil {
 		return false, err
 	}
-	rows, err := tx.Query("SELECT attachment_path FROM swap_rebates WHERE user_id = ? AND attachment_path <> ''", userID)
+	rebates, err := queryColumn[string](tx, "SELECT CAST(id AS TEXT) FROM swap_rebates WHERE user_id = ?", userID)
 	if err != nil {
 		return false, err
 	}
-	var attachments []string
-	for rows.Next() {
-		var p string
-		if err := rows.Scan(&p); err != nil {
-			rows.Close()
-			return false, err
-		}
-		attachments = append(attachments, p)
-	}
-	rows.Close()
 	for _, q := range accountPurgeSQL {
 		args := make([]interface{}, strings.Count(q, "?"))
 		for i := range args {
 			args[i] = userID
 		}
 		if _, err := tx.Exec(q, args...); err != nil {
-			return false, fmt.Errorf("purging %s (%s): %w", userID, q, err)
+			return false, fmt.Errorf("%s: %w", q, err)
 		}
 	}
 	if _, err := tx.Exec("UPDATE account_deletions SET purged_at = NOW() WHERE user_id = ?", userID); err != nil {
@@ -654,21 +775,34 @@ func (s *Server) purgeOneAccount() (bool, error) {
 	if err := tx.Commit(); err != nil {
 		return false, err
 	}
-	for _, p := range attachments {
-		removeEarningsAttachment(p)
-	}
+	s.releaseDeletedAccountHolds(userID)
+	removeEarningsAttachments(rebates)
 	log.Printf("[account] purged the data of deleted account %s", userID)
 	return true, nil
 }
 
-// removeEarningsAttachment deletes an uploaded earnings attachment, and only a
-// file inside earningsAttachmentsDir. Best effort: no row names it any more.
-func removeEarningsAttachment(path string) {
-	rel, err := filepath.Rel(earningsAttachmentsDir, filepath.Clean(path))
-	if err != nil || rel == "." || strings.HasPrefix(rel, "..") {
+// removeEarningsAttachments deletes every file uploaded for these rebates. The
+// upload names each one rebate_<id>_<time>, so a file a later upload replaced
+// goes too. Best effort: no row names them any more.
+func removeEarningsAttachments(rebateIDs []string) {
+	if len(rebateIDs) == 0 {
 		return
 	}
-	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
-		log.Printf("[account] removing an earnings attachment failed: %v", err)
+	entries, err := os.ReadDir(earningsAttachmentsDir)
+	if err != nil {
+		return // no folder: nothing was uploaded here
+	}
+	mine := make(map[string]bool, len(rebateIDs))
+	for _, id := range rebateIDs {
+		mine[id] = true
+	}
+	for _, e := range entries {
+		parts := strings.SplitN(e.Name(), "_", 3)
+		if len(parts) != 3 || parts[0] != "rebate" || !mine[parts[1]] {
+			continue
+		}
+		if err := os.Remove(filepath.Join(earningsAttachmentsDir, e.Name())); err != nil && !os.IsNotExist(err) {
+			log.Printf("[account] removing an earnings attachment failed: %v", err)
+		}
 	}
 }

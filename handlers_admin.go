@@ -917,7 +917,7 @@ func handlePrivacyPolicy(w http.ResponseWriter, r *http.Request) {
 
 <h2>7. Data retention</h2>
 <p>We keep your account data while your account is active. You can delete individual list items at any time in the app.</p>
-<p>You can delete your account in the app: open Settings and tap Delete my account. You are signed out everywhere and taken out of your household right away, and rebates not yet paid to you are canceled. Within 30 days we delete your personal data. We keep only the records of swaps, rebates and payouts that brand billing and the law require, with your name and email removed. Deleting your Groflo account does not delete your Rally sign-in, which other Rally apps use.</p>
+<p>You can delete your account in the app: open Settings and tap Delete my account. You are signed out everywhere and taken out of your household right away, and rebates not yet paid to you are canceled. Within 30 days we delete your personal data. We keep only what brand billing and the law require: the records of swaps, rebates and payouts, and the receipt lines that proved a purchase, with your name and email removed. Deleting your Groflo account does not delete your Rally sign-in, which other Rally apps use.</p>
 
 <h2>8. Security</h2>
 <p>We protect your data with encrypted connections (TLS), HttpOnly session cookies, and industry-standard server hardening. We do not store payment card numbers; Stripe does.</p>

@@ -122,13 +122,37 @@ func adDownload(server *Server, url string) (int, string) {
 	return rr.Code, rr.Body.String()
 }
 
-func adDelete(server *Server, cookie *http.Cookie, confirm bool) (int, map[string]interface{}) {
-	body := map[string]interface{}{}
-	if confirm {
-		body["confirm"] = true
-	}
-	rr := doRequest(server.handleAccountDelete, "POST", "/api/account/delete", body, []*http.Cookie{cookie})
+// adAsk is GET /api/account/delete: the alert's copy and its confirm token.
+func adAsk(server *Server, cookie *http.Cookie) (int, map[string]interface{}) {
+	rr := doRequest(server.handleAccountDelete, "GET", "/api/account/delete", nil, []*http.Cookie{cookie})
 	return rr.Code, parseJSON(rr)
+}
+
+// adConfirm is POST /api/account/delete with confirm.
+func adConfirm(server *Server, cookie *http.Cookie, confirm interface{}) (int, map[string]interface{}) {
+	rr := doRequest(server.handleAccountDelete, "POST", "/api/account/delete", map[string]interface{}{"confirm": confirm}, []*http.Cookie{cookie})
+	return rr.Code, parseJSON(rr)
+}
+
+// adDelete asks for the alert and confirms it, as the app does.
+func adDelete(server *Server, cookie *http.Cookie) (int, map[string]interface{}) {
+	code, ask := adAsk(server, cookie)
+	if code != http.StatusOK {
+		return code, ask
+	}
+	return adConfirm(server, cookie, ask["confirm"])
+}
+
+// adDeleteNow deletes userID's account as a confirmed delete does.
+func adDeleteNow(t *testing.T, server *Server, userID string) {
+	t.Helper()
+	_, token, err := accountDeleteTerms(server.db, userID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := server.deleteAccount(userID, token); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // adReadyFile requests a file for cookie, runs the job and returns the
@@ -158,6 +182,7 @@ func TestAccountData_RequireSessionAndMethod(t *testing.T) {
 	}{
 		{server.handleAccountExport, "GET", "/api/account/export"},
 		{server.handleAccountExport, "POST", "/api/account/export"},
+		{server.handleAccountDelete, "GET", "/api/account/delete"},
 		{server.handleAccountDelete, "POST", "/api/account/delete"},
 	} {
 		if rr := doRequest(c.h, c.method, c.path, map[string]interface{}{}, nil); rr.Code != http.StatusUnauthorized {
@@ -168,8 +193,8 @@ func TestAccountData_RequireSessionAndMethod(t *testing.T) {
 	if rr := doRequest(server.handleAccountExport, "DELETE", "/api/account/export", nil, []*http.Cookie{cookie}); rr.Code != http.StatusMethodNotAllowed {
 		t.Errorf("DELETE /api/account/export: %d, want 405", rr.Code)
 	}
-	if rr := doRequest(server.handleAccountDelete, "GET", "/api/account/delete", nil, []*http.Cookie{cookie}); rr.Code != http.StatusMethodNotAllowed {
-		t.Errorf("GET /api/account/delete: %d, want 405", rr.Code)
+	if rr := doRequest(server.handleAccountDelete, "PUT", "/api/account/delete", nil, []*http.Cookie{cookie}); rr.Code != http.StatusMethodNotAllowed {
+		t.Errorf("PUT /api/account/delete: %d, want 405", rr.Code)
 	}
 	if rr := doRequest(server.handleAccountExportDownload, "POST", "/api/account/export/download?token=x", nil, nil); rr.Code != http.StatusMethodNotAllowed {
 		t.Errorf("POST download: %d, want 405", rr.Code)
@@ -194,6 +219,19 @@ func TestAccountExport_FileHoldsOwnDataOnly(t *testing.T) {
 	deal := adHouseDeal(t, server, 80)
 	adExec(t, server, "INSERT INTO swap_events (user_id, deal_id, item_id, action) VALUES (?, ?, 0, 'offered')", alex, deal)
 	adAcceptedSwap(t, server, alex, deal, 80, "pending")
+	// Brand data the shopper never saw: a decline that names a deal Penny
+	// never offered, and an auction's losing bid.
+	var unseen, outbid int
+	server.db.QueryRow(`INSERT INTO brand_deals (competitor_product, offer_brand, offer_product, discount_cents, status)
+		VALUES ('Cheerios', 'Unreleased Crunch', 'Unreleased Crunch Oats', 90, 'paused') RETURNING id`).Scan(&unseen)
+	server.db.QueryRow(`INSERT INTO brand_deals (competitor_product, offer_brand, offer_product, discount_cents, status)
+		VALUES ('Jif', 'Losing Bid Co', 'Losing Bid Spread', 70, 'active') RETURNING id`).Scan(&outbid)
+	adExec(t, server, "INSERT INTO swap_events (user_id, deal_id, item_id, action) VALUES (?, ?, 0, 'declined')", alex, unseen)
+	adExec(t, server, "INSERT INTO swap_events (user_id, deal_id, item_id, action) VALUES (?, ?, 0, 'outbid')", alex, outbid)
+	// A decline of a deal Penny did offer is the shopper's own history.
+	seen := adHouseDeal(t, server, 60)
+	adExec(t, server, "INSERT INTO swap_events (user_id, deal_id, item_id, action) VALUES (?, ?, 0, 'offered')", alex, seen)
+	adExec(t, server, "INSERT INTO swap_events (user_id, deal_id, item_id, action) VALUES (?, ?, 0, 'declined')", alex, seen)
 	adExec(t, server, "INSERT INTO receipts (user_id, image_hash, store_name, total_cents) VALUES (?, 'h1', 'Kroger Main St', 1234)", alex)
 	adExec(t, server, "INSERT INTO penny_learnings (scope, scope_id, key, value) VALUES ('user', ?, 'shop_day', 'Thursday')", alex)
 	adExec(t, server, "INSERT INTO penny_learnings (scope, scope_id, key, value) VALUES ('user', ?, 'shop_day', 'Sunday-sam')", sam)
@@ -289,7 +327,8 @@ func TestAccountExport_FileHoldsOwnDataOnly(t *testing.T) {
 	if len(file.SavedLists) != 1 || file.SavedLists[0].Name != "Weekly" || len(file.SavedLists[0].Items) != 1 || file.SavedLists[0].Items[0].Name != "Eggs" {
 		t.Errorf("saved lists %+v", file.SavedLists)
 	}
-	if len(file.Swaps) != 2 || file.Swaps[0].Action != "offered" || file.Swaps[1].Action != "accepted" || file.Swaps[1].Brand != "Justin's" {
+	if len(file.Swaps) != 4 || file.Swaps[0].Action != "offered" || file.Swaps[1].Action != "accepted" || file.Swaps[1].Brand != "Justin's" ||
+		file.Swaps[2].Action != "offered" || file.Swaps[3].Action != "declined" {
 		t.Errorf("swaps %+v", file.Swaps)
 	}
 	if len(file.Rebates) != 1 || file.Rebates[0].AmountCents != 80 || file.Rebates[0].Status != "pending" {
@@ -304,9 +343,10 @@ func TestAccountExport_FileHoldsOwnDataOnly(t *testing.T) {
 	if len(file.BrandPreferences) != 1 || file.BrandPreferences[0].Brand != "Horizon" {
 		t.Errorf("brand preferences %+v", file.BrandPreferences)
 	}
-	// Nothing of Sam's, and no brand-side or sign-in fields.
+	// Nothing of Sam's, no deal the shopper never saw, and no brand-side or
+	// sign-in fields.
 	for _, leak := range []string{"Sourdough", "sam@example.com", "Sunday-sam", "sesame-sam", sam,
-		"budget", "brand_user_id", "clerk", "phone", "token"} {
+		"Unreleased Crunch", "Losing Bid", "outbid", "budget", "brand_user_id", "clerk", "phone", "token"} {
 		if strings.Contains(raw, leak) {
 			t.Errorf("file contains %q:\n%s", leak, raw)
 		}
@@ -467,9 +507,9 @@ func TestAccountDelete_NoticeCopy(t *testing.T) {
 	}
 }
 
-// Without confirm the server answers the alert's copy, with the shopper's
-// money as it stands, and changes nothing.
-func TestAccountDelete_AsksFirstWithMoneyNotice(t *testing.T) {
+// The alert's copy comes from the shopper's money as it stands. Asking, or a
+// POST without the alert's token, changes nothing.
+func TestAccountDelete_AlertCopyFromTheMoneyAsItStands(t *testing.T) {
 	server := newTestServer(t)
 	cookie, alex := adShopper(t, server, "Alex")
 	deal := adHouseDeal(t, server, 400)
@@ -479,12 +519,18 @@ func TestAccountDelete_AsksFirstWithMoneyNotice(t *testing.T) {
 	adAcceptedSwap(t, server, alex, adHouseDeal(t, server, 99), 99, "paid")    // settled
 	adAcceptedSwap(t, server, alex, adHouseDeal(t, server, 77), 77, "ended")   // worth nothing
 
-	code, body := adDelete(server, cookie, false)
-	if code != http.StatusConflict || body["needs_confirm"] != true {
-		t.Fatalf("unconfirmed delete: %d %v, want 409 needs_confirm", code, body)
+	code, ask := adAsk(server, cookie)
+	if code != http.StatusOK || ask["confirm"] == "" {
+		t.Fatalf("ask: %d %v", code, ask)
 	}
-	if want := accountDeleteNotice(400, 80); body["error"] != want {
-		t.Errorf("notice %q, want %q", body["error"], want)
+	if want := accountDeleteNotice(400, 80); ask["notice"] != want {
+		t.Errorf("notice %q, want %q", ask["notice"], want)
+	}
+	if code, _ := adConfirm(server, cookie, ""); code != http.StatusBadRequest {
+		t.Errorf("POST without confirm: %d, want 400", code)
+	}
+	if code, _ := adConfirm(server, cookie, "not-the-token"); code != http.StatusConflict {
+		t.Errorf("POST with a wrong token: %d, want 409", code)
 	}
 	if n := adCount(t, server, "SELECT COUNT(*) FROM account_deletions"); n != 0 {
 		t.Errorf("an unconfirmed delete recorded %d requests", n)
@@ -494,8 +540,44 @@ func TestAccountDelete_AsksFirstWithMoneyNotice(t *testing.T) {
 	}
 
 	cookie3, _ := adShopper(t, server, "Robin")
-	if _, b := adDelete(server, cookie3, false); b["error"] != accountDeleteNotice(0, 0) {
-		t.Errorf("no money: %q", b["error"])
+	if _, b := adAsk(server, cookie3); b["notice"] != accountDeleteNotice(0, 0) {
+		t.Errorf("no money: %q", b["notice"])
+	}
+}
+
+// The token confirms one alert for one account. Another account signed in on
+// the same browser since, or money that changed since, gets 409 and keeps its
+// account; asking again shows the new copy.
+func TestAccountDelete_ConfirmHoldsOnlyForTheAlertShown(t *testing.T) {
+	server := newTestServer(t)
+	cookie, alex := adShopper(t, server, "Alex")
+	cookieR, robin := adShopper(t, server, "Robin")
+	_, ask := adAsk(server, cookie)
+
+	// Robin signed in on this browser after Alex opened the alert.
+	if code, b := adConfirm(server, cookieR, ask["confirm"]); code != http.StatusConflict || b["error"] != "Something changed. Open Delete my account again." {
+		t.Fatalf("another account confirming Alex's alert: %d %v, want 409", code, b)
+	}
+	if n := adCount(t, server, "SELECT COUNT(*) FROM account_deletions WHERE user_id = ?", robin); n != 0 {
+		t.Fatal("Robin's account was deleted by Alex's alert")
+	}
+
+	// Money became available after Alex looked.
+	deal := adHouseDeal(t, server, 400)
+	ev := adAcceptedSwap(t, server, alex, deal, 400, "pending")
+	adProve(t, server, alex, deal, ev, time.Now().Add(-time.Hour))
+	if code, _ := adConfirm(server, cookie, ask["confirm"]); code != http.StatusConflict {
+		t.Fatalf("stale alert: %d, want 409", code)
+	}
+	if n := adCount(t, server, "SELECT COUNT(*) FROM account_deletions WHERE user_id = ?", alex); n != 0 {
+		t.Fatal("deleted on a stale alert")
+	}
+	_, fresh := adAsk(server, cookie)
+	if fresh["notice"] != accountDeleteNotice(400, 0) {
+		t.Errorf("fresh notice %q", fresh["notice"])
+	}
+	if code, _ := adConfirm(server, cookie, fresh["confirm"]); code != http.StatusOK {
+		t.Errorf("confirming the fresh alert: %d, want 200", code)
 	}
 }
 
@@ -514,9 +596,13 @@ func TestAccountDelete_SignsOutEverywhere(t *testing.T) {
 	adStatus(t, server, cookie)
 	adStatus(t, server, second)
 
-	code, body := adDelete(server, cookie, true)
-	if code != http.StatusOK || body["success"] != true {
-		t.Fatalf("delete: %d %v", code, body)
+	_, ask := adAsk(server, cookie)
+	rr := doRequest(server.handleAccountDelete, "POST", "/api/account/delete", map[string]interface{}{"confirm": ask["confirm"]}, []*http.Cookie{cookie})
+	if rr.Code != http.StatusOK || parseJSON(rr)["success"] != true {
+		t.Fatalf("delete: %d %s", rr.Code, rr.Body.String())
+	}
+	if c := getSessionCookie(rr); c == nil || c.MaxAge >= 0 || c.Value != "" {
+		t.Errorf("the delete did not clear the session cookie: %+v", c)
 	}
 	for i, c := range []*http.Cookie{cookie, second} {
 		if rr := doRequest(server.handleAccountExport, "GET", "/api/account/export", nil, []*http.Cookie{c}); rr.Code != http.StatusUnauthorized {
@@ -549,8 +635,10 @@ func TestAccountDelete_SignsOutEverywhere(t *testing.T) {
 	if err := server.db.QueryRow("SELECT EXTRACT(EPOCH FROM purge_after - requested_at) FROM account_deletions WHERE user_id = ?", alex).Scan(&purgeIn); err != nil {
 		t.Fatalf("no deletion request recorded: %v", err)
 	}
-	if time.Duration(purgeIn)*time.Second != accountPurgeDelay || accountPurgeDelay != 30*24*time.Hour {
-		t.Errorf("purge after %vs, want 30 days", purgeIn)
+	// Due an hour early, so the hourly job always purges within the 30 days
+	// the alert and the policy promise.
+	if time.Duration(purgeIn)*time.Second != accountPurgeDelay-accountPurgeEvery || accountPurgeDelay != 30*24*time.Hour || accountPurgeEvery != time.Hour {
+		t.Errorf("purge due %vs after the request, want 30 days less the hourly job's interval", purgeIn)
 	}
 }
 
@@ -559,9 +647,7 @@ func TestAccountDelete_SignsOutEverywhere(t *testing.T) {
 func TestAccountDelete_SessionWrittenDuringTheDeleteOpensNothing(t *testing.T) {
 	server := newTestServer(t)
 	_, alex := adShopper(t, server, "Alex")
-	if err := server.deleteAccount(alex); err != nil {
-		t.Fatal(err)
-	}
+	adDeleteNow(t, server, alex)
 	tok, err := server.sessions.CreateSession(alex, "", "clerk")
 	if err != nil {
 		t.Fatal(err)
@@ -587,9 +673,18 @@ func TestAccountDelete_LeavesHousehold(t *testing.T) {
 	adExec(t, server, "INSERT INTO list_items (user_id, name) VALUES (?, 'Bread')", sam)
 	adExec(t, server, "INSERT INTO invites (household_id, code, created_by, expires_at) VALUES (?, 'alexcode', ?, NOW() + INTERVAL '7 days')", hid, alex)
 	adExec(t, server, "INSERT INTO penny_context_cache (user_id) VALUES (?)", sam)
+	// Alex claimed Sam's milk and shared a saved list by link.
+	adExec(t, server, "INSERT INTO list_items (user_id, name, claimed_by, claimed_at) VALUES (?, 'Milk', ?, NOW())", sam, alex)
+	adExec(t, server, "INSERT INTO shared_links (code, user_id, expires_at) VALUES ('alexshare', ?, NOW() + INTERVAL '7 days')", alex)
 
-	if code, body := adDelete(server, cookie, true); code != http.StatusOK {
+	if code, body := adDelete(server, cookie); code != http.StatusOK {
 		t.Fatalf("delete: %d %v", code, body)
+	}
+	if n := adCount(t, server, "SELECT COUNT(*) FROM list_items WHERE claimed_by = ?", alex); n != 0 {
+		t.Error("Sam still sees the deleted account's claim")
+	}
+	if n := adCount(t, server, "SELECT COUNT(*) FROM shared_links WHERE code = 'alexshare'"); n != 0 {
+		t.Error("the deleted account's share link still opens")
 	}
 	ids, _ := getHouseholdUserIDs(server.db, sam)
 	if len(ids) != 1 || ids[0] != sam {
@@ -615,7 +710,7 @@ func TestAccountDelete_LeavesHousehold(t *testing.T) {
 	cookieR, robin := adShopper(t, server, "Robin")
 	rhid := getUserHouseholdID(server.db, robin)
 	adExec(t, server, "UPDATE households SET name = 'Robin list' WHERE id = ?", rhid)
-	if code, _ := adDelete(server, cookieR, true); code != http.StatusOK {
+	if code, _ := adDelete(server, cookieR); code != http.StatusOK {
 		t.Fatal(code)
 	}
 	if n := adCount(t, server, "SELECT COUNT(*) FROM households WHERE id = ? AND name = ''", rhid); n != 1 {
@@ -652,7 +747,7 @@ func TestAccountDelete_EndsUnpaidRebatesAndReleasesHolds(t *testing.T) {
 	adAcceptedSwap(t, server, alex, adHouseDeal(t, server, 425), 425, "issued")
 	adAcceptedSwap(t, server, alex, adHouseDeal(t, server, 500), 500, "paid")
 
-	if code, body := adDelete(server, cookie, true); code != http.StatusOK {
+	if code, body := adDelete(server, cookie); code != http.StatusOK {
 		t.Fatalf("delete: %d %v", code, body)
 	}
 	if n := adCount(t, server, "SELECT COUNT(*) FROM swap_rebates WHERE user_id = ? AND status = 'ended' AND ended_reason = 'account_deleted'", alex); n != 4 {
@@ -679,15 +774,14 @@ func TestAccountDelete_EndsUnpaidRebatesAndReleasesHolds(t *testing.T) {
 func TestAccountDelete_Idempotent(t *testing.T) {
 	server := newTestServer(t)
 	cookie, alex := adShopper(t, server, "Alex")
-	if err := server.deleteAccount(alex); err != nil {
-		t.Fatal(err)
-	}
+	adDeleteNow(t, server, alex)
 	var due string
 	server.db.QueryRow("SELECT purge_after::text FROM account_deletions WHERE user_id = ?", alex).Scan(&due)
-	// What the first delete ended stays as it is: a repeat does not run again.
+	// What the first delete ended stays as it is: a repeat does not run again,
+	// whatever token it carries.
 	adAcceptedSwap(t, server, alex, adHouseDeal(t, server, 100), 100, "pending")
 
-	if err := server.deleteAccount(alex); err != nil {
+	if err := server.deleteAccount(alex, "the alert the double tap saw"); err != nil {
 		t.Fatalf("repeat delete: %v", err)
 	}
 	var dueAfter string
@@ -701,7 +795,7 @@ func TestAccountDelete_Idempotent(t *testing.T) {
 	if n := adCount(t, server, "SELECT COUNT(*) FROM sessions WHERE user_id = ?", alex); n != 0 {
 		t.Errorf("repeat delete left %d sessions", n)
 	}
-	if code, _ := adDelete(server, cookie, true); code != http.StatusUnauthorized {
+	if code, _ := adDelete(server, cookie); code != http.StatusUnauthorized {
 		t.Errorf("delete with the deleted account's session: %d, want 401", code)
 	}
 }
@@ -712,7 +806,7 @@ func TestAccountDelete_ConcurrentTapsDeleteOnce(t *testing.T) {
 	_, sam := adShopper(t, server, "Sam")
 	adJoin(t, server, alex, sam)
 	codes := make([]int, 6)
-	hammer(t, len(codes), func(i int) { codes[i], _ = adDelete(server, cookie, true) })
+	hammer(t, len(codes), func(i int) { codes[i], _ = adDelete(server, cookie) })
 	ok := 0
 	for _, c := range codes {
 		switch c {
@@ -739,7 +833,7 @@ func TestAccountDelete_EndsTheDownloadLink(t *testing.T) {
 	server := newTestServer(t)
 	cookie, alex := adShopper(t, server, "Alex")
 	url := adReadyFile(t, server, cookie)
-	if code, _ := adDelete(server, cookie, true); code != http.StatusOK {
+	if code, _ := adDelete(server, cookie); code != http.StatusOK {
 		t.Fatal(code)
 	}
 	if code, body := adDownload(server, url); code != http.StatusNotFound || strings.Contains(body, "alex") {
@@ -752,14 +846,21 @@ func TestAccountDelete_EndsTheDownloadLink(t *testing.T) {
 
 func TestAccountDelete_RateLimited(t *testing.T) {
 	server := newTestServer(t)
-	cookie, _ := adShopper(t, server, "Alex")
+	cookie, alex := adShopper(t, server, "Alex")
 	for i := 0; i < accountCallsPerHour; i++ {
-		if code, _ := adDelete(server, cookie, false); code != http.StatusConflict {
-			t.Fatalf("ask %d: %d", i, code)
+		if code, _ := adConfirm(server, cookie, "stale"); code != http.StatusConflict {
+			t.Fatalf("POST %d: %d", i, code)
 		}
 	}
-	if code, _ := adDelete(server, cookie, true); code != http.StatusTooManyRequests {
-		t.Errorf("call %d in an hour: %d, want 429", accountCallsPerHour+1, code)
+	if code, _ := adDelete(server, cookie); code != http.StatusTooManyRequests {
+		t.Errorf("POST %d in an hour: %d, want 429", accountCallsPerHour+1, code)
+	}
+	if n := adCount(t, server, "SELECT COUNT(*) FROM account_deletions WHERE user_id = ?", alex); n != 0 {
+		t.Error("a refused call deleted the account")
+	}
+	// Asking for the alert is a read and is not limited.
+	if code, _ := adAsk(server, cookie); code != http.StatusOK {
+		t.Errorf("ask after the limit: %d, want 200", code)
 	}
 }
 
@@ -768,7 +869,7 @@ func TestAccountDelete_RefusedWhileMoneyGuardsDown(t *testing.T) {
 	server := newTestServer(t)
 	cookie, alex := adShopper(t, server, "Alex")
 	server.moneyIndexesMissing = []string{"idx_brand_transactions_event_type"}
-	if code, _ := adDelete(server, cookie, true); code != http.StatusServiceUnavailable {
+	if code, _ := adDelete(server, cookie); code != http.StatusServiceUnavailable {
 		t.Errorf("delete with money guards down: %d, want 503", code)
 	}
 	if n := adCount(t, server, "SELECT COUNT(*) FROM account_deletions WHERE user_id = ?", alex); n != 0 {
@@ -850,8 +951,13 @@ func TestAccountPurge_After30DaysKeepsOnlyMoneyRecords(t *testing.T) {
 	keptReceipt, keptLine, acceptedEv := adFullAccount(t, server, alex, sam)
 	adExec(t, server, "INSERT INTO list_items (user_id, name) VALUES (?, 'Sam milk')", sam)
 	adExec(t, server, "INSERT INTO penny_learnings (scope, scope_id, key, value) VALUES ('user', ?, 'shop_day', 'Sunday')", sam)
+	// A receipt proved a swap that moved no money before the delete ended it
+	// (or a receipt still being read proved it after): that proof goes too.
+	unpaidDeal := adHouseDeal(t, server, 120)
+	unpaidEv := adAcceptedSwap(t, server, alex, unpaidDeal, 120, "pending")
+	unpaidReceipt := adProve(t, server, alex, unpaidDeal, unpaidEv, time.Now().Add(time.Hour))
 
-	if code, body := adDelete(server, cookie, true); code != http.StatusOK {
+	if code, body := adDelete(server, cookie); code != http.StatusOK {
 		t.Fatalf("delete: %d %v", code, body)
 	}
 	// Not due yet: nothing is purged.
@@ -933,6 +1039,15 @@ func TestAccountPurge_After30DaysKeepsOnlyMoneyRecords(t *testing.T) {
 	if n := adCount(t, server, "SELECT COUNT(*) FROM receipt_line_items WHERE receipt_id = ?", keptReceipt); n != 1 {
 		t.Errorf("kept receipt still holds %d lines, want only the claimed one", n)
 	}
+	if n := adCount(t, server, "SELECT COUNT(*) FROM swap_claims WHERE swap_event_id = ?", unpaidEv); n != 0 {
+		t.Error("kept the proof of a swap that moved no money")
+	}
+	if n := adCount(t, server, "SELECT COUNT(*) FROM receipts WHERE id = ?", unpaidReceipt); n != 0 {
+		t.Error("kept the receipt of a swap that moved no money")
+	}
+	if n := adCount(t, server, "SELECT COUNT(*) FROM swap_rebates WHERE swap_event_id = ? AND status = 'ended'", unpaidEv); n != 1 {
+		t.Error("the unpaid rebate's record should stay, ended")
+	}
 	if n := adCount(t, server, `SELECT COUNT(*) FROM users WHERE id = ? AND email = '' AND name = '' AND display_name = '' AND address = ''
 		AND phone IS NULL AND clerk_user_id IS NULL AND referral_code IS NULL AND profile_photo = '' AND household_id IS NULL
 		AND onboarding_flags = '{}'::jsonb AND last_cleared_items = '[]'::jsonb`, alex); n != 1 {
@@ -961,7 +1076,7 @@ func TestAccountPurge_After30DaysKeepsOnlyMoneyRecords(t *testing.T) {
 func TestAccountPurge_EndsRebatesThatCameBack(t *testing.T) {
 	server := newTestServer(t)
 	cookie, alex := adShopper(t, server, "Alex")
-	if code, _ := adDelete(server, cookie, true); code != http.StatusOK {
+	if code, _ := adDelete(server, cookie); code != http.StatusOK {
 		t.Fatal(code)
 	}
 	adAcceptedSwap(t, server, alex, adHouseDeal(t, server, 100), 100, "pending")
@@ -972,42 +1087,51 @@ func TestAccountPurge_EndsRebatesThatCameBack(t *testing.T) {
 	}
 }
 
-// Earnings attachments the shopper uploaded are removed from disk.
+// Earnings attachments the shopper uploaded are removed from disk, including
+// one a later upload replaced; another shopper's file stays.
 func TestAccountPurge_RemovesUploadedAttachments(t *testing.T) {
 	server := newTestServer(t)
 	cookie, alex := adShopper(t, server, "Alex")
+	_, sam := adShopper(t, server, "Sam")
 	dir := earningsAttachmentsDir
 	if err := os.MkdirAll(dir, 0755); err != nil {
 		t.Fatal(err)
 	}
-	path := filepath.Join(dir, fmt.Sprintf("rebate_ad_%d.jpg", time.Now().UnixNano()))
-	if err := os.WriteFile(path, []byte("jpeg"), 0644); err != nil {
-		t.Fatal(err)
+	rebateOf := func(userID string) int {
+		ev := adAcceptedSwap(t, server, userID, adHouseDeal(t, server, 100), 100, "paid")
+		return adCount(t, server, "SELECT id FROM swap_rebates WHERE swap_event_id = ?", ev)
+	}
+	mine, theirs := rebateOf(alex), rebateOf(sam)
+	// The upload names each file rebate_<id>_<time>; the second replaced the first.
+	first := filepath.Join(dir, fmt.Sprintf("rebate_%d_1.jpg", mine))
+	second := filepath.Join(dir, fmt.Sprintf("rebate_%d_2.jpg", mine))
+	other := filepath.Join(dir, fmt.Sprintf("rebate_%d_1.jpg", theirs))
+	for _, p := range []string{first, second, other} {
+		if err := os.WriteFile(p, []byte("jpeg"), 0644); err != nil {
+			t.Fatal(err)
+		}
 	}
 	t.Cleanup(func() {
-		os.Remove(path)
+		for _, p := range []string{first, second, other} {
+			os.Remove(p)
+		}
 		os.Remove(dir) // only when empty, as the upload tests leave it
 		os.Remove("data")
 	})
-	ev := adAcceptedSwap(t, server, alex, adHouseDeal(t, server, 100), 100, "paid")
-	adExec(t, server, "UPDATE swap_rebates SET attachment_path = ? WHERE swap_event_id = ?", path, ev)
-	outside := filepath.Join(t.TempDir(), "keep.jpg")
-	if err := os.WriteFile(outside, []byte("x"), 0644); err != nil {
-		t.Fatal(err)
-	}
-	ev2 := adAcceptedSwap(t, server, alex, adHouseDeal(t, server, 100), 100, "paid")
-	adExec(t, server, "UPDATE swap_rebates SET attachment_path = ? WHERE swap_event_id = ?", outside, ev2)
+	adExec(t, server, "UPDATE swap_rebates SET attachment_path = ? WHERE id = ?", second, mine)
 
-	if code, _ := adDelete(server, cookie, true); code != http.StatusOK {
+	if code, _ := adDelete(server, cookie); code != http.StatusOK {
 		t.Fatal(code)
 	}
 	adExec(t, server, "UPDATE account_deletions SET purge_after = NOW() WHERE user_id = ?", alex)
 	server.purgeDueAccounts()
-	if _, err := os.Stat(path); !os.IsNotExist(err) {
-		t.Errorf("uploaded attachment still on disk (%v)", err)
+	for _, p := range []string{first, second} {
+		if _, err := os.Stat(p); !os.IsNotExist(err) {
+			t.Errorf("uploaded attachment %s still on disk (%v)", p, err)
+		}
 	}
-	if _, err := os.Stat(outside); err != nil {
-		t.Errorf("a file outside the attachments folder was touched: %v", err)
+	if _, err := os.Stat(other); err != nil {
+		t.Errorf("another shopper's attachment was removed: %v", err)
 	}
 	if n := adCount(t, server, "SELECT COUNT(*) FROM swap_rebates WHERE user_id = ? AND attachment_path <> ''", alex); n != 0 {
 		t.Errorf("%d rebates still name an attachment", n)
@@ -1021,7 +1145,6 @@ func TestAccountPurge_EveryUserColumnIsClassified(t *testing.T) {
 	server := newTestServer(t)
 	keptOnPurpose := map[string]string{
 		"swap_rebates.user_id":         "money record: brand settlement and payouts",
-		"swap_claims.user_id":          "money record: the purchase proof a brand paid for",
 		"redemptions.user_id":          "money record: a points payout",
 		"swap_rebates.issued_by":       "the admin who paid it",
 		"brand_deals.reviewed_by":      "the admin who reviewed a brand deal",
@@ -1093,6 +1216,206 @@ func TestAccountPurge_EveryUserColumnIsClassified(t *testing.T) {
 		cols.Scan(&col)
 		if cleared[col] == keepUsersCols[col] {
 			t.Errorf("users.%s must be either emptied by accountTombstone or kept on purpose (cleared=%v kept=%v)", col, cleared[col], keepUsersCols[col])
+		}
+	}
+}
+
+// =============================================================================
+// Races with the delete (panel review)
+// =============================================================================
+
+// adSignedInBeforeTheDelete returns a session that signed in, and was cached,
+// before userID's delete committed: what a request already past sign-in
+// carries while the delete runs.
+func adSignedInBeforeTheDelete(t *testing.T, server *Server, userID string, cookie *http.Cookie) *http.Cookie {
+	t.Helper()
+	if _, ok := server.sessions.GetSession(cookie.Value); !ok {
+		t.Fatal("session not live before the delete")
+	}
+	adExec(t, server, "INSERT INTO account_deletions (user_id, purge_after) VALUES (?, NOW() + INTERVAL '30 days')", userID)
+	return cookie
+}
+
+// A request that signed in just before the delete committed writes nothing
+// after it: no file, no join, no accepted swap.
+func TestAccountData_RequestsInFlightDuringTheDeleteWriteNothing(t *testing.T) {
+	server := newTestServer(t)
+	cookie, alex := adShopper(t, server, "Alex")
+	_, sam := adShopper(t, server, "Sam")
+	adExec(t, server, "INSERT INTO invites (household_id, code, created_by, expires_at) VALUES (?, 'samcode', ?, NOW() + INTERVAL '7 days')",
+		getUserHouseholdID(server.db, sam), sam)
+	stale := adSignedInBeforeTheDelete(t, server, alex, cookie)
+
+	if st := adRequestExport(t, server, stale); st["status"] != "none" {
+		t.Errorf("a file was made for a deleted account: %v", st)
+	}
+	if n := adCount(t, server, "SELECT COUNT(*) FROM account_exports WHERE user_id = ?", alex); n != 0 {
+		t.Errorf("%d export rows for a deleted account", n)
+	}
+	rr := doRequest(server.handleJoin, "POST", "/api/join", map[string]string{"code": "samcode"}, []*http.Cookie{stale})
+	if rr.Code != http.StatusUnauthorized {
+		t.Errorf("join by a deleted account: %d %s, want 401", rr.Code, rr.Body.String())
+	}
+	if ids, _ := getHouseholdUserIDs(server.db, sam); len(ids) != 1 {
+		t.Errorf("the deleted account joined Sam's household: %v", ids)
+	}
+
+	_, brandID := mlFundedBrand(t, server, "brand@race.com", 5000)
+	dealID := mlSkuDeal(t, server, brandID, 200, 10000)
+	shopper := reb10Shoppers(t, server, dealID, 1)[0]
+	adSignedInBeforeTheDelete(t, server, shopper.id, shopper.cookies[0])
+	if code, body := reb10Accept(server, dealID, shopper); code != http.StatusUnauthorized {
+		t.Errorf("accept by a deleted account: %d %v, want 401", code, body)
+	}
+	if n := adCount(t, server, "SELECT COUNT(*) FROM swap_events WHERE user_id = ? AND action = 'accepted'", shopper.id); n != 0 {
+		t.Error("a deleted account accepted a swap")
+	}
+	if n := adCount(t, server, "SELECT COUNT(*) FROM brand_transactions WHERE brand_user_id = ? AND type = 'swap_fee'", brandID); n != 0 {
+		t.Error("a brand was charged for a deleted account's accept")
+	}
+}
+
+// A Rally sign-in that runs while the delete holds the account waits for it,
+// then makes a new account: it never writes the email, auth method or a
+// household back onto the deleted one.
+func TestAccountDelete_RacingSignInMakesANewAccount(t *testing.T) {
+	server := newTestServer(t)
+	_, alex := adShopper(t, server, "Alex")
+	// The delete holds Alex's row and has unbound the identity, not yet committed.
+	tx, err := server.db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec("SELECT 1 FROM users WHERE id = ? FOR UPDATE", alex); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec("UPDATE users SET clerk_user_id = NULL, email = '' WHERE id = ?", alex); err != nil {
+		t.Fatal(err)
+	}
+	type result struct {
+		user User
+		err  error
+	}
+	done := make(chan result, 1)
+	go func() {
+		u, _, err := upsertClerkUser(server.db, ClerkIdentity{ClerkUserID: "clerk_" + alex, Email: "alex@example.com", Name: "Alex"})
+		done <- result{u, err}
+	}()
+	// Wait until the sign-in is blocked on the delete's lock.
+	deadline := time.Now().Add(10 * time.Second)
+	for adCount(t, server, "SELECT COUNT(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'") == 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("the sign-in never waited for the delete's lock")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	r := <-done
+	if r.err != nil || r.user.ID == alex {
+		t.Fatalf("racing sign-in: %+v %v, want a new account", r.user, r.err)
+	}
+	if n := adCount(t, server, "SELECT COUNT(*) FROM users WHERE id = ? AND email = '' AND clerk_user_id IS NULL", alex); n != 1 {
+		t.Error("the racing sign-in wrote its email or identity back onto the deleted account")
+	}
+}
+
+// A session lookup that read the database before the sessions were revoked
+// does not put the revoked session back in the cache.
+func TestSessions_ALookupThatRacedTheRevokeIsNotCached(t *testing.T) {
+	server := newTestServer(t)
+	_, alex := adShopper(t, server, "Alex")
+	store := server.sessions
+	tok, err := store.CreateSession(alex, "", "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cached := func() bool {
+		store.mu.RLock()
+		defer store.mu.RUnlock()
+		_, ok := store.cache[tok]
+		return ok
+	}
+	readBefore := time.Now()
+	store.DeleteUserSessions(alex)
+	store.remember(tok, Session{UserID: alex}, readBefore)
+	if cached() {
+		t.Error("a lookup that read before the revoke cached the session")
+	}
+	store.remember(tok, Session{UserID: alex}, time.Now())
+	if !cached() {
+		t.Error("a lookup after the revoke should cache as usual")
+	}
+}
+
+// One export or purge that fails is left for the next run; the others go on.
+func TestAccountJobs_OneFailureDoesNotHoldUpTheRest(t *testing.T) {
+	server := newTestServer(t)
+	_, alex := adShopper(t, server, "Alex")
+	_, sam := adShopper(t, server, "Sam")
+	adExec(t, server, "INSERT INTO list_items (user_id, name) VALUES (?, 'Oat milk')", alex)
+	adDeleteNow(t, server, alex)
+	adDeleteNow(t, server, sam)
+	adExec(t, server, "UPDATE account_deletions SET purge_after = NOW() - INTERVAL '2 hours' WHERE user_id = ?", alex)
+	adExec(t, server, "UPDATE account_deletions SET purge_after = NOW() - INTERVAL '1 hour' WHERE user_id = ?", sam)
+	// A table no purge statement knows holds on to Alex's item, so Alex's
+	// purge fails, first in line.
+	adExec(t, server, "CREATE TABLE ad_purge_blocker (item_id INTEGER REFERENCES list_items(id))")
+	adExec(t, server, "INSERT INTO ad_purge_blocker SELECT id FROM list_items WHERE user_id = ?", alex)
+	if n := server.purgeDueAccounts(); n != 1 {
+		t.Fatalf("purged %d, want Sam's 1 despite Alex's failure", n)
+	}
+	if n := adCount(t, server, "SELECT COUNT(*) FROM account_deletions WHERE user_id = ? AND purged_at IS NULL", alex); n != 1 {
+		t.Error("Alex's failed purge was marked done")
+	}
+	adExec(t, server, "DROP TABLE ad_purge_blocker")
+	if n := server.purgeDueAccounts(); n != 1 {
+		t.Errorf("the retry purged %d, want Alex's 1", n)
+	}
+
+	cookieR, robin := adShopper(t, server, "Robin")
+	cookieK, kim := adShopper(t, server, "Kim")
+	adRequestExport(t, server, cookieR)
+	adRequestExport(t, server, cookieK)
+	adExec(t, server, "UPDATE account_exports SET requested_at = NOW() - INTERVAL '1 minute' WHERE user_id = ?", robin)
+	// Another instance holds Robin's file, first in line.
+	tx, err := server.db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec("SELECT 1 FROM account_exports WHERE user_id = ? FOR UPDATE", robin); err != nil {
+		t.Fatal(err)
+	}
+	if n := server.buildPendingExports(); n != 1 {
+		t.Errorf("built %d files while one was held, want Kim's 1", n)
+	}
+	if st := adStatus(t, server, cookieK); st["status"] != "ready" {
+		t.Errorf("Kim's file waited behind Robin's: %v", st)
+	}
+	tx.Rollback()
+	if n := server.buildPendingExports(); n != 1 {
+		t.Errorf("built %d after the hold ended, want Robin's 1", n)
+	}
+	_ = kim
+}
+
+// The daily churn and cohort jobs write nothing about an account that asked
+// to be deleted, so they never undo the purge.
+func TestMetrics_NoChurnOrCohortRowsForDeletedAccounts(t *testing.T) {
+	server := newTestServer(t)
+	_, alex := adShopper(t, server, "Alex")
+	_, sam := adShopper(t, server, "Sam")
+	adDeleteNow(t, server, alex)
+	server.processChurnSignals()
+	server.processUserCohorts()
+	for _, table := range []string{"churn_signals", "user_cohorts"} {
+		if n := adCount(t, server, "SELECT COUNT(*) FROM "+table+" WHERE user_id = ?", alex); n != 0 {
+			t.Errorf("%s has %d rows for the deleted account", table, n)
+		}
+		if n := adCount(t, server, "SELECT COUNT(*) FROM "+table+" WHERE user_id = ?", sam); n == 0 {
+			t.Errorf("%s has no rows for a live account: the job did not run", table)
 		}
 	}
 }

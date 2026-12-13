@@ -972,7 +972,7 @@ function AppInner() {
     error, setError,
     checking, setChecking, isOffline,
     clerkEnabled, loginPennyText,
-    handleLogout,
+    handleLogout, handleAccountDeleted,
     startLoginTypewriter,
   } = auth
 
@@ -2132,7 +2132,7 @@ function AppInner() {
           track={track}
           showToast={showToast}
         />
-        <YourDataSection showToast={showToast} onAccountDeleted={handleLogout} />
+        <YourDataSection showToast={showToast} onAccountDeleted={handleAccountDeleted} />
       </SettingsScreen>
       {renderNavMenu()}
       </>

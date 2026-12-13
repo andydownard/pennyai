@@ -116,6 +116,21 @@ describe('useAuthState', () => {
       expect(showToast).toHaveBeenCalledWith(expect.stringMatching(/sign out/i), 'error')
     })
 
+    it('after the account is deleted, signs out of Rally and shows login without /auth/logout, even offline', async () => {
+      // The delete already ended the Groflo session and cleared its cookie.
+      failLogout = true
+      const signOut = vi.fn(async () => {})
+      const { result, setScreen, showToast } = setup()
+      setClerkSignOut(signOut)
+
+      await act(async () => { await result.current.handleAccountDeleted() })
+
+      expect(posts('/auth/logout')).toBe(0)
+      expect(signOut).toHaveBeenCalledTimes(1)
+      expect(setScreen).toHaveBeenCalledWith('login', true)
+      expect(showToast).not.toHaveBeenCalled()
+    })
+
     it('a double tap signs out once', async () => {
       const signOut = vi.fn(async () => {})
       const { result } = setup()

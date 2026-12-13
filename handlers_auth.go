@@ -182,15 +182,7 @@ func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 		s.sessions.DeleteSession(cookie.Value)
 	}
 
-	http.SetCookie(w, &http.Cookie{
-		Name:     "session",
-		Value:    "",
-		Path:     "/",
-		MaxAge:   -1,
-		HttpOnly: true,
-		Secure:   s.config.SecureCookies,
-		SameSite: http.SameSiteLaxMode,
-	})
+	clearSessionCookie(w, s.config)
 
 	writeJSON(w, http.StatusOK, map[string]bool{"success": true})
 }

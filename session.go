@@ -20,12 +20,15 @@ type SessionStore struct {
 	db    *PGDB
 	mu    sync.RWMutex
 	cache map[string]cachedSession
+	// revoked: when DeleteUserSessions last ran for a user. A session read
+	// from the database before then is never cached afterwards.
+	revoked map[string]time.Time
 }
 
 // NewSessionStore takes the PGDB wrapper, never the raw connection: its queries
 // use `?` placeholders, which only the wrapper converts for PostgreSQL.
 func NewSessionStore(db *PGDB) *SessionStore {
-	return &SessionStore{db: db, cache: make(map[string]cachedSession)}
+	return &SessionStore{db: db, cache: make(map[string]cachedSession), revoked: make(map[string]time.Time)}
 }
 
 // CreateSession generates a random 64-char hex token, stores the session
@@ -82,6 +85,7 @@ func (s *SessionStore) GetSession(token string) (Session, bool) {
 	var userID sql.NullString
 	var displayName sql.NullString
 	var email sql.NullString
+	readAt := time.Now()
 	// Join with users to get display_name and email. A deleted account has no
 	// sessions, even one a sign-in wrote while the delete ran.
 	err := s.db.QueryRow(
@@ -113,8 +117,19 @@ func (s *SessionStore) GetSession(token string) (Session, bool) {
 		s.recordActivityDay(activeUserID, now)
 	}()
 
-	// Cache the result
+	s.remember(token, session, readAt)
+	return session, true
+}
+
+// remember caches a session read from the database at readAt, unless the
+// user's sessions were revoked after that read: a lookup that raced
+// DeleteUserSessions must not put a revoked session back in the cache.
+func (s *SessionStore) remember(token string, session Session, readAt time.Time) {
 	s.mu.Lock()
+	defer s.mu.Unlock()
+	if t, ok := s.revoked[session.UserID]; ok && !readAt.After(t) {
+		return
+	}
 	s.cache[token] = cachedSession{session: session, expiresAt: time.Now().Add(sessionCacheTTL)}
 	// Evict expired entries if cache grows large
 	if len(s.cache) > 256 {
@@ -124,16 +139,20 @@ func (s *SessionStore) GetSession(token string) (Session, bool) {
 				delete(s.cache, k)
 			}
 		}
+		for u, t := range s.revoked {
+			if now.Sub(t) > sessionCacheTTL {
+				delete(s.revoked, u)
+			}
+		}
 	}
-	s.mu.Unlock()
-
-	return session, true
 }
 
 // DeleteUserSessions removes all sessions for a user (e.g. after password reset).
 func (s *SessionStore) DeleteUserSessions(userID string) {
-	// Clear cache entries for this user
+	// Clear cache entries for this user, and keep any lookup already in
+	// flight from caching one again.
 	s.mu.Lock()
+	s.revoked[userID] = time.Now()
 	for k, v := range s.cache {
 		if v.session.UserID == userID {
 			delete(s.cache, k)

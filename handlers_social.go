@@ -274,6 +274,9 @@ func (s *Server) handleJoin(w http.ResponseWriter, r *http.Request) {
 		dbError(w, err, "We couldn't join you to this household. Please try again.")
 		return
 	}
+	if refuseDeletedAccount(w, tx, session.UserID) {
+		return
+	}
 	if err := tx.QueryRow("SELECT COALESCE(household_id, 0) FROM users WHERE id = ?", session.UserID).Scan(&curHID); err != nil {
 		dbError(w, err, "We couldn't join you to this household. Please try again.")
 		return

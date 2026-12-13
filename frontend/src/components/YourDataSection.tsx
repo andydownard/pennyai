@@ -14,6 +14,13 @@ interface AccountExport {
   download_url?: string
 }
 
+/** GET /api/account/delete: the alert's copy, written by the server from the
+ * shopper's money, and the token that confirms exactly that alert. */
+interface DeleteTerms {
+  notice: string
+  confirm: string
+}
+
 /** While the file is made, ask again this often, at most EXPORT_MAX_POLLS times. */
 export const EXPORT_POLL_MS = 3000
 export const EXPORT_MAX_POLLS = 20
@@ -57,7 +64,7 @@ export function YourDataSection({ showToast, onAccountDeleted }: {
   onAccountDeleted: () => void
 }) {
   const [file, setFile] = useState<AccountExport>({ status: 'none' })
-  const [notice, setNotice] = useState<string | null>(null)
+  const [terms, setTerms] = useState<DeleteTerms | null>(null)
   const [busy, setBusy] = useState(false)
   const busyRef = useRef(false)
 
@@ -101,18 +108,31 @@ export function YourDataSection({ showToast, onAccountDeleted }: {
     else if (r && r.status !== 401) showToast(FAILED, 'error')
   }
 
-  // The first ask deletes nothing: the server answers 409 with the alert's
-  // copy, written from the shopper's money as it stands.
+  // The server writes the alert from the shopper's money as it stands, and the
+  // delete goes through only while that alert still holds for this account.
   const askDelete = async () => {
-    const r = await post('/api/account/delete', {})
-    if (r?.status === 409 && r.error) setNotice(r.error)
-    else if (r && r.status !== 401) showToast(FAILED, 'error')
+    if (busyRef.current) return
+    busyRef.current = true
+    setBusy(true)
+    try {
+      const data = await fetchAPI<DeleteTerms>('/api/account/delete')
+      if (data?.notice && data.confirm) setTerms(data)
+      else showToast(FAILED, 'error')
+    } finally {
+      busyRef.current = false
+      setBusy(false)
+    }
   }
 
+  // 409: the money changed, or another account signed in here, since the
+  // alert opened; the server says so and nothing is deleted.
   const confirmDelete = async () => {
-    setNotice(null)
-    const r = await post('/api/account/delete', { confirm: true })
+    const confirm = terms?.confirm
+    setTerms(null)
+    if (!confirm) return
+    const r = await post('/api/account/delete', { confirm })
     if (r?.ok) onAccountDeleted()
+    else if (r?.status === 409) showToast(r.error || FAILED, 'error')
     else if (r && r.status !== 401) showToast(FAILED, 'error')
   }
 
@@ -131,13 +151,13 @@ export function YourDataSection({ showToast, onAccountDeleted }: {
       )}
       <button type="button" onClick={askDelete} disabled={busy} style={{ ...buttons.destructive, minHeight: '44px', fontWeight: 600 }}>Delete my account</button>
       <ConfirmModal
-        open={notice !== null}
+        open={terms !== null}
         title="Delete your account?"
-        message={notice ?? undefined}
+        message={terms?.notice}
         confirmLabel="Delete"
         destructive
         onConfirm={confirmDelete}
-        onCancel={() => setNotice(null)}
+        onCancel={() => setTerms(null)}
       />
     </section>
   )
