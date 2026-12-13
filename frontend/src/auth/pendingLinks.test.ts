@@ -52,9 +52,10 @@ describe('pendingLinks', () => {
     it('a household invite is still pending on return', () => {
       stashInviteLink('/join/ABC123')
       // …browser goes to Rally, comes back to /login, session is exchanged…
-      expect(land('/login').screen).toBe('home')
-      // consumeLanding leaves the join code for tryJoinCode to redeem.
-      expect(localStorage.getItem(JOIN_CODE_KEY)).toBe('ABC123')
+      // consumeLanding now turns the join code into the join prompt (the person is
+      // asked); nothing redeems it behind their back, so the key is spent.
+      expect(land('/login')).toEqual({ screen: 'home', joinPrompt: { code: 'ABC123', name: '' } })
+      expect(localStorage.getItem(JOIN_CODE_KEY)).toBeNull()
     })
 
     it('a Share & Earn code is still pending on return', () => {

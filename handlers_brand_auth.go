@@ -19,6 +19,41 @@ import (
 // brandLoginIPLimiter rate-limits brand login attempts per IP.
 var brandLoginIPLimiter sync.Map
 
+// Brand registration and per-account login limits live in the server's own
+// bucket store (s.parseLimiter, pruned hourly), under prefixed keys, so each
+// test server starts clean.
+const (
+	brandRegisterWindow = time.Hour
+	brandRegisterMax    = 5
+	brandLoginWindow    = 15 * time.Minute
+	brandLoginMaxFails  = 10
+	maxEmailLen         = 254
+)
+
+// brandLogoMimes is the set of logo types the portal accepts and serves:
+// raster images only, never SVG or anything a browser could run.
+var brandLogoMimes = map[string]bool{
+	"image/png":  true,
+	"image/jpeg": true,
+	"image/webp": true,
+	"image/gif":  true,
+}
+
+// rateBucketUndo removes the newest timestamp from a bucket, giving back an
+// attempt reserved by checkRateLimitBucket (used when a login succeeds).
+func rateBucketUndo(store *sync.Map, key any) {
+	val, ok := store.Load(key)
+	if !ok {
+		return
+	}
+	bucket := val.(*rateBucket)
+	bucket.mu.Lock()
+	defer bucket.mu.Unlock()
+	if n := len(bucket.times); n > 0 {
+		bucket.times = bucket.times[:n-1]
+	}
+}
+
 // =============================================================================
 // BRAND AUTH HELPERS
 // =============================================================================
@@ -88,6 +123,10 @@ func (s *Server) handleBrandRegister(w http.ResponseWriter, r *http.Request) {
 	if !requireMethod(w, r, http.MethodPost) {
 		return
 	}
+	if checkRateLimitBucket(&s.parseLimiter, "brand-register:"+getClientIP(r), brandRegisterWindow, brandRegisterMax) {
+		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "Too many sign-ups. Try again later."})
+		return
+	}
 
 	var req struct {
 		Email       string `json:"email"`
@@ -99,7 +138,9 @@ func (s *Server) handleBrandRegister(w http.ResponseWriter, r *http.Request) {
 	}
 
 	req.Email = strings.TrimSpace(strings.ToLower(req.Email))
-	if _, err := mail.ParseAddress(req.Email); err != nil {
+	// Accept a plain address only: "Name <a@b>" parses, but its raw form
+	// is not an address we can store or mail.
+	if addr, err := mail.ParseAddress(req.Email); err != nil || addr.Address != req.Email || len(req.Email) > maxEmailLen {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid email address"})
 		return
 	}
@@ -144,9 +185,11 @@ func (s *Server) handleBrandRegister(w http.ResponseWriter, r *http.Request) {
 		badge = "founding"
 	}
 
+	// last_digest_at starts now, so a new account is not due a weekly recap
+	// for seven days.
 	result, err := s.db.Exec(
-		`INSERT INTO brand_users (email, password_hash, company_name, verified, verify_token, badge)
-		 VALUES (?, ?, ?, 1, ?, ?)`,
+		`INSERT INTO brand_users (email, password_hash, company_name, verified, verify_token, badge, last_digest_at)
+		 VALUES (?, ?, ?, 1, ?, ?, CURRENT_TIMESTAMP)`,
 		req.Email, string(hash), req.CompanyName, verifyToken, badge,
 	)
 	if err != nil {
@@ -201,6 +244,20 @@ func (s *Server) handleBrandLogin(w http.ResponseWriter, r *http.Request) {
 	}
 
 	req.Email = strings.TrimSpace(strings.ToLower(req.Email))
+	if len(req.Email) > maxEmailLen {
+		// No registered address is this long; refuse without making a key.
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "Invalid email or password"})
+		return
+	}
+
+	// Per-account limit, whatever address the attempt comes from. The
+	// attempt is reserved before the password check so a burst of parallel
+	// guesses cannot all pass a count taken first; a success gives it back.
+	accountKey := "brand-login:" + req.Email
+	if checkRateLimitBucket(&s.parseLimiter, accountKey, brandLoginWindow, brandLoginMaxFails) {
+		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "Too many login attempts"})
+		return
+	}
 
 	var brandUserID string
 	var passwordHash string
@@ -219,6 +276,7 @@ func (s *Server) handleBrandLogin(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "Invalid email or password"})
 		return
 	}
+	rateBucketUndo(&s.parseLimiter, accountKey) // successful logins do not count
 
 	token, err := s.createBrandSession(brandUserID)
 	if err != nil {
@@ -304,6 +362,9 @@ func (s *Server) handleBrandLogoUpload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// 500KB decoded is about 683KB of base64; nothing larger is read.
+	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
+
 	var req struct {
 		Image string `json:"image"` // data:image/png;base64,... or raw base64
 	}
@@ -312,8 +373,8 @@ func (s *Server) handleBrandLogoUpload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Parse data URI or raw base64
-	mime := "image/png"
+	// Parse data URI or raw base64. The MIME named in the data URI is
+	// ignored: the type comes from the bytes.
 	data := req.Image
 	if strings.HasPrefix(data, "data:") {
 		// data:image/png;base64,iVBOR...
@@ -322,14 +383,7 @@ func (s *Server) handleBrandLogoUpload(w http.ResponseWriter, r *http.Request) {
 			writeBadRequest(w, "Invalid image data")
 			return
 		}
-		header := parts[0] // data:image/png;base64
 		data = parts[1]
-		if idx := strings.Index(header, ":"); idx >= 0 {
-			mimeEnd := strings.Index(header[idx+1:], ";")
-			if mimeEnd > 0 {
-				mime = header[idx+1 : idx+1+mimeEnd]
-			}
-		}
 	}
 
 	// Validate it's actually base64 and not too large (max 500KB decoded)
@@ -343,9 +397,10 @@ func (s *Server) handleBrandLogoUpload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Only allow image types
-	if !strings.HasPrefix(mime, "image/") {
-		writeBadRequest(w, "Only image files are allowed")
+	// Raster images only, sniffed from the bytes (never SVG).
+	mime := http.DetectContentType(decoded)
+	if !brandLogoMimes[mime] {
+		writeBadRequest(w, "Logo must be a PNG, JPEG, WebP or GIF image")
 		return
 	}
 
@@ -385,8 +440,17 @@ func (s *Server) handleBrandLogoServe(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
+	// Serve raster images only. Rows stored before the upload sniffed its
+	// bytes (an SVG, or other bytes under an image label) answer 404.
+	served := http.DetectContentType(decoded)
+	if !brandLogoMimes[logoMime] || !brandLogoMimes[served] {
+		http.NotFound(w, r)
+		return
+	}
 
-	w.Header().Set("Content-Type", logoMime)
+	w.Header().Set("Content-Type", served)
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Content-Security-Policy", "default-src 'none'; sandbox")
 	w.Header().Set("Cache-Control", "public, max-age=86400") // cache 24h
 	w.Header().Set("Content-Length", strconv.Itoa(len(decoded)))
 	w.Write(decoded)

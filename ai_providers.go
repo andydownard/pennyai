@@ -141,7 +141,7 @@ func postAnthropic(apiKey, model string, body map[string]interface{}) (string, e
 
 	resp, err := aiHTTPClient.Do(req)
 	if err != nil {
-		return "", fmt.Errorf("calling Anthropic: %w", err)
+		return "", fmt.Errorf("calling Anthropic: %w", stripURLFromError(err))
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
@@ -170,6 +170,9 @@ func callAnthropicWithSearch(apiKey, model, system string, content interface{}, 
 // GOOGLE GEMINI
 // =============================================================================
 
+// geminiBaseURL is a variable so tests can point it at a local server.
+var geminiBaseURL = "https://generativelanguage.googleapis.com"
+
 func callGemini(apiKey, model, system string, content interface{}, maxTokens int) (string, error) {
 	// Convert content to Gemini format
 	parts := convertToGeminiParts(content)
@@ -193,16 +196,19 @@ func callGemini(apiKey, model, system string, content interface{}, maxTokens int
 		return "", fmt.Errorf("marshaling Gemini request: %w", err)
 	}
 
-	url := fmt.Sprintf("https://generativelanguage.googleapis.com/v1beta/models/%s:generateContent?key=%s", model, apiKey)
-	req, err := http.NewRequest("POST", url, strings.NewReader(string(bodyBytes)))
+	// The key goes in the x-goog-api-key header, never the URL: a transport
+	// error prints the URL, and that text reaches logs.
+	endpoint := fmt.Sprintf("%s/v1beta/models/%s:generateContent", geminiBaseURL, model)
+	req, err := http.NewRequest("POST", endpoint, strings.NewReader(string(bodyBytes)))
 	if err != nil {
 		return "", fmt.Errorf("creating Gemini request: %w", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("x-goog-api-key", apiKey)
 
 	resp, err := aiHTTPClient.Do(req)
 	if err != nil {
-		return "", fmt.Errorf("calling Gemini: %w", err)
+		return "", fmt.Errorf("calling Gemini: %w", stripURLFromError(err))
 	}
 	defer resp.Body.Close()
 
@@ -297,7 +303,7 @@ func callOpenAI(apiKey, model, system string, content interface{}, maxTokens int
 
 	resp, err := aiHTTPClient.Do(req)
 	if err != nil {
-		return "", fmt.Errorf("calling OpenAI: %w", err)
+		return "", fmt.Errorf("calling OpenAI: %w", stripURLFromError(err))
 	}
 	defer resp.Body.Close()
 

@@ -1,11 +1,6 @@
 import { useState, useRef, useEffect } from 'react'
 
-const ALLOWED_PHONES = ['3104861833', '6264043580']
 const API_BASE = '/.netlify/functions/feedback'
-
-function normalizePhone(input: string): string {
-  return input.replace(/\D/g, '').replace(/^1(\d{10})$/, '$1')
-}
 
 interface FeedbackItem {
   id: number
@@ -33,10 +28,8 @@ function formatDate(dateStr: string): string {
 export default function FeedbackWidget() {
   const [open, setOpen] = useState(false)
   const [phone, setPhone] = useState(() => localStorage.getItem('fb_phone') || '')
-  const [authorized, setAuthorized] = useState(() => {
-    const stored = localStorage.getItem('fb_phone')
-    return stored ? ALLOWED_PHONES.includes(normalizePhone(stored)) : false
-  })
+  // No one is admitted: a phone number is not a credential (owner decision 2026-10-07).
+  const authorized = false
   const [body, setBody] = useState('')
   const [isInsist, setIsInsist] = useState(true)
   const [sending, setSending] = useState(false)
@@ -68,14 +61,7 @@ export default function FeedbackWidget() {
   }, [sent])
 
   const handlePhoneSubmit = () => {
-    const normalized = normalizePhone(phone)
-    if (ALLOWED_PHONES.includes(normalized)) {
-      localStorage.setItem('fb_phone', normalized)
-      setAuthorized(true)
-      setError('')
-    } else {
-      setError("That number isn't authorized for feedback.")
-    }
+    setError("That number isn't authorized for feedback.")
   }
 
   const handleSubmit = async () => {
@@ -212,7 +198,6 @@ export default function FeedbackWidget() {
                 value={phone}
                 onChange={e => { setPhone(e.target.value); setError('') }}
                 onKeyDown={e => { if (e.key === 'Enter') handlePhoneSubmit() }}
-                placeholder="(310) 486-1833"
                 className="fb-phone-input"
               />
               {error && <div className="fb-error">{error}</div>}

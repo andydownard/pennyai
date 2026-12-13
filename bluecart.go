@@ -22,10 +22,14 @@ import (
 // Rate limit: 10,000 product searches/day
 // =============================================================================
 
+// bluecartBaseURL is a variable so tests can point it at a local server.
+// BlueCart accepts the key only as the api_key query parameter, so every
+// transport error from it must pass through stripURLFromError.
+var bluecartBaseURL = "https://api.bluecartapi.com/request"
+
 const (
-	bluecartBaseURL   = "https://api.bluecartapi.com/request"
-	priceCacheTTL     = 6 * time.Hour
-	bluecartTimeout   = 10 * time.Second
+	priceCacheTTL   = 6 * time.Hour
+	bluecartTimeout = 10 * time.Second
 )
 
 // BlueCartPrice holds cached pricing data for a brand+category at a zip code.
@@ -108,7 +112,7 @@ func (s *Server) fetchBrandPrice(apiKey, brand, category, zip string) (*BlueCart
 	client := &http.Client{Timeout: bluecartTimeout}
 	resp, err := client.Get(bluecartBaseURL + "?" + params.Encode())
 	if err != nil {
-		return nil, fmt.Errorf("bluecart API error: %w", err)
+		return nil, fmt.Errorf("bluecart API error: %w", stripURLFromError(err))
 	}
 	defer resp.Body.Close()
 
@@ -169,7 +173,7 @@ func (s *Server) enrichWithProductDetail(apiKey, itemID, zip string, price *Blue
 	client := &http.Client{Timeout: bluecartTimeout}
 	resp, err := client.Get(bluecartBaseURL + "?" + params.Encode())
 	if err != nil {
-		log.Printf("[bluecart] product detail error for %s: %v", itemID, err)
+		log.Printf("[bluecart] product detail error for %s: %v", itemID, stripURLFromError(err))
 		return
 	}
 	defer resp.Body.Close()

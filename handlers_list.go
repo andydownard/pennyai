@@ -1,15 +1,18 @@
 package main
 
 import (
+	"bytes"
 	"crypto/rand"
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
+	"io"
 	"log"
 	"net/http"
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 func (s *Server) handleList(w http.ResponseWriter, r *http.Request) {
@@ -73,6 +76,15 @@ func (s *Server) handleList(w http.ResponseWriter, r *http.Request) {
 	writeNotFound(w, "Not found")
 }
 
+// maxParseTextChars is the longest message POST /api/list/parse takes, counted in
+// characters so a message in any script gets the same room. Pasted recipe text is
+// the longest honest input; this leaves it room. The number is the panel's
+// (2026-12-02) and awaits Andy's.
+const maxParseTextChars = 8000
+
+// parseTextTooLongMessage is the 400 body's error for text over maxParseTextChars.
+const parseTextTooLongMessage = "That message is too long. Send it in smaller parts."
+
 // handleParseAndAdd handles POST /api/list/parse
 // Request:  { "text": "milk eggs sourdough chicken", "image": "data:image/jpeg;base64,..." }
 // Response: ParseResponse with items, added count, and updated count
@@ -102,6 +114,15 @@ func (s *Server) handleParseAndAdd(w http.ResponseWriter, r *http.Request) {
 	}
 	req.Text = strings.TrimSpace(req.Text)
 	req.Image = strings.TrimSpace(req.Image)
+	// Text goes to the model, which costs money, so a message has a size. This runs
+	// after the session and the rate limit (an over-long request still counts against
+	// both) and before every branch below, swap and receipt and image included.
+	// It logs the length and never the text.
+	if n := utf8.RuneCountInString(req.Text); n > maxParseTextChars {
+		log.Printf("[parse] text too long for user %s: %d characters", session.UserID, n)
+		writeBadRequest(w, parseTextTooLongMessage)
+		return
+	}
 	// Merge: support both single image and images array
 	images := req.Images
 	if len(images) == 0 && req.Image != "" {
@@ -185,7 +206,9 @@ func (s *Server) handleListGet(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleListSwaps returns pending (un-actioned) swap offers for the user's list items.
-// A swap is pending if it was offered but not yet accepted or declined.
+// A swap is pending if it was offered but not yet accepted or declined, and its deal
+// is still active, inside its starts_at..ends_at window and not out of budget
+// (an offer the accept path would refuse is not shown).
 func (s *Server) handleListSwaps(w http.ResponseWriter, r *http.Request) {
 	if !requireMethod(w, r, http.MethodGet) {
 		return
@@ -208,6 +231,9 @@ func (s *Server) handleListSwaps(w http.ResponseWriter, r *http.Request) {
 		JOIN brand_deals bd ON bd.id = se.deal_id
 		WHERE se.user_id = ? AND se.action = 'offered'
 		  AND bd.status = 'active'
+		  AND (bd.starts_at <= datetime('now') OR bd.starts_at IS NULL)
+		  AND (bd.ends_at IS NULL OR bd.ends_at >= datetime('now'))
+		  AND (bd.total_budget_cents = 0 OR bd.budget_spent_cents < bd.total_budget_cents)
 		  AND NOT EXISTS (
 		    SELECT 1 FROM swap_events se2
 		    WHERE se2.user_id = se.user_id AND se2.deal_id = se.deal_id AND se2.item_id = se.item_id
@@ -298,19 +324,76 @@ func (s *Server) handleListAdd(w http.ResponseWriter, r *http.Request) {
 	go s.broadcastListUpdate(getUserHouseholdID(s.db, session.UserID), session.UserID)
 }
 
+// listStateRequest is the optional body of PATCH /api/list/{id}/toggle,
+// /urgent and /claim. A nil field keeps the legacy flip; a set field names
+// the target state, so a repeat or a second household member is a no-op.
+type listStateRequest struct {
+	Checked *bool `json:"checked"`
+	Urgent  *bool `json:"urgent"`
+	Claimed *bool `json:"claimed"`
+}
+
+// readListStateRequest reads the optional body leniently: an empty, oversized
+// or invalid body yields the zero struct (legacy flip), never a 400.
+func readListStateRequest(w http.ResponseWriter, r *http.Request) listStateRequest {
+	var req listStateRequest
+	if r.Body == nil {
+		return req
+	}
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1024))
+	if err != nil || len(bytes.TrimSpace(body)) == 0 {
+		return listStateRequest{}
+	}
+	if err := json.Unmarshal(body, &req); err != nil {
+		return listStateRequest{}
+	}
+	return req
+}
+
+// setListItemFlag atomically sets an integer flag column (checked or urgent)
+// to target on a household item. Changed is true only when the stored value
+// differed, so a repeat changes nothing.
+func (s *Server) setListItemFlag(column string, target bool, id int, whereClause string, whereArgs []interface{}) (bool, error) {
+	v := 0
+	if target {
+		v = 1
+	}
+	args := append([]interface{}{v, id, v}, whereArgs...)
+	res, err := s.db.Exec(
+		"UPDATE list_items SET "+column+" = ? WHERE id = ? AND "+column+" <> ? AND "+whereClause,
+		args...,
+	)
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	return n > 0, nil
+}
+
 // handleListToggle handles PATCH /api/list/{id}/toggle
+// Optional body {"checked": true|false} sets the state; no body flips it.
 func (s *Server) handleListToggle(w http.ResponseWriter, r *http.Request, id int) {
 	session, ok := s.requireSession(w, r)
 	if !ok {
 		return
 	}
+	req := readListStateRequest(w, r)
 
 	whereClause, whereArgs := householdItemsWhereClause(s.db, session.UserID)
-	toggleArgs := append([]interface{}{id}, whereArgs...)
-	_, err := s.db.Exec(
-		"UPDATE list_items SET checked = 1 - checked WHERE id = ? AND "+whereClause,
-		toggleArgs...,
-	)
+	changed := true
+	var err error
+	if req.Checked == nil {
+		toggleArgs := append([]interface{}{id}, whereArgs...)
+		_, err = s.db.Exec(
+			"UPDATE list_items SET checked = 1 - checked WHERE id = ? AND "+whereClause,
+			toggleArgs...,
+		)
+	} else {
+		changed, err = s.setListItemFlag("checked", *req.Checked, id, whereClause, whereArgs)
+	}
 	if err != nil {
 		dbError(w, err, "We couldn't save your item right now. Please try again.")
 		return
@@ -322,14 +405,16 @@ func (s *Server) handleListToggle(w http.ResponseWriter, r *http.Request, id int
 		return
 	}
 
-	action := "checked"
-	if !item.Checked {
-		action = "unchecked"
+	if changed {
+		action := "checked"
+		if !item.Checked {
+			action = "unchecked"
+		}
+		recordModification(s.db, id, session.UserID, action, "", "app")
 	}
-	recordModification(s.db, id, session.UserID, action, "", "app")
 
 	// F3: Record department order event when item is checked (fire-and-forget)
-	if item.Checked && item.Department != "" {
+	if changed && item.Checked && item.Department != "" {
 		go func(db dbExecer, userID string, department string) {
 			// Determine store from active shopping trip (if any)
 			var storeName string
@@ -358,18 +443,26 @@ func (s *Server) handleListToggle(w http.ResponseWriter, r *http.Request, id int
 }
 
 // handleListUrgent handles PATCH /api/list/{id}/urgent
+// Optional body {"urgent": true|false} sets the state; no body flips it.
 func (s *Server) handleListUrgent(w http.ResponseWriter, r *http.Request, id int) {
 	session, ok := s.requireSession(w, r)
 	if !ok {
 		return
 	}
+	req := readListStateRequest(w, r)
 
 	whereClause, whereArgs := householdItemsWhereClause(s.db, session.UserID)
-	urgentArgs := append([]interface{}{id}, whereArgs...)
-	_, err := s.db.Exec(
-		"UPDATE list_items SET urgent = 1 - urgent WHERE id = ? AND "+whereClause,
-		urgentArgs...,
-	)
+	changed := true
+	var err error
+	if req.Urgent == nil {
+		urgentArgs := append([]interface{}{id}, whereArgs...)
+		_, err = s.db.Exec(
+			"UPDATE list_items SET urgent = 1 - urgent WHERE id = ? AND "+whereClause,
+			urgentArgs...,
+		)
+	} else {
+		changed, err = s.setListItemFlag("urgent", *req.Urgent, id, whereClause, whereArgs)
+	}
 	if err != nil {
 		dbError(w, err, "We couldn't save your item right now. Please try again.")
 		return
@@ -381,22 +474,28 @@ func (s *Server) handleListUrgent(w http.ResponseWriter, r *http.Request, id int
 		return
 	}
 
-	action := "marked urgent"
-	if !item.Urgent {
-		action = "unmarked urgent"
+	if changed {
+		action := "marked urgent"
+		if !item.Urgent {
+			action = "unmarked urgent"
+		}
+		recordModification(s.db, id, session.UserID, action, "", "app")
 	}
-	recordModification(s.db, id, session.UserID, action, "", "app")
 
 	writeJSON(w, http.StatusOK, item)
 	go s.broadcastListUpdate(getUserHouseholdID(s.db, session.UserID), session.UserID)
 }
 
 // handleListClaim handles PATCH /api/list/{id}/claim
+// Optional body {"claimed": true|false} sets the state: true claims (a no-op
+// when the caller already holds it), false releases only the caller's own
+// claim. No body keeps the legacy toggle.
 func (s *Server) handleListClaim(w http.ResponseWriter, r *http.Request, id int) {
 	session, ok := s.requireSession(w, r)
 	if !ok {
 		return
 	}
+	req := readListStateRequest(w, r)
 
 	// Check item exists in household
 	item, err := getItemByID(s.db, id, session.UserID)
@@ -405,22 +504,43 @@ func (s *Server) handleListClaim(w http.ResponseWriter, r *http.Request, id int)
 		return
 	}
 
-	if item.ClaimedByID != nil && *item.ClaimedByID == session.UserID {
-		// Unclaim
-		_, err = s.db.Exec("UPDATE list_items SET claimed_by = NULL, claimed_at = NULL WHERE id = ?", id)
-		if err != nil {
-			dbError(w, err, "We couldn't save your item right now. Please try again.")
-			return
-		}
-		recordModification(s.db, id, session.UserID, "unclaimed", "", "app")
-	} else {
-		// Claim (or override)
-		_, err = s.db.Exec("UPDATE list_items SET claimed_by = ?, claimed_at = CURRENT_TIMESTAMP WHERE id = ?", session.UserID, id)
-		if err != nil {
-			dbError(w, err, "We couldn't save your item right now. Please try again.")
-			return
-		}
-		recordModification(s.db, id, session.UserID, "claimed", "", "app")
+	whereClause, whereArgs := householdItemsWhereClause(s.db, session.UserID)
+	const claimSQL = "UPDATE list_items SET claimed_by = ?, claimed_at = CURRENT_TIMESTAMP WHERE id = ? AND "
+	const releaseSQL = "UPDATE list_items SET claimed_by = NULL, claimed_at = NULL WHERE id = ? AND "
+	var res sql.Result
+	var action string
+	switch {
+	case req.Claimed == nil && item.ClaimedByID != nil && *item.ClaimedByID == session.UserID:
+		// Legacy unclaim
+		action = "unclaimed"
+		res, err = s.db.Exec(releaseSQL+whereClause, append([]interface{}{id}, whereArgs...)...)
+	case req.Claimed == nil:
+		// Legacy claim (or override)
+		action = "claimed"
+		res, err = s.db.Exec(claimSQL+whereClause, append([]interface{}{session.UserID, id}, whereArgs...)...)
+	case *req.Claimed:
+		action = "claimed"
+		args := append([]interface{}{session.UserID, id}, whereArgs...)
+		args = append(args, session.UserID)
+		res, err = s.db.Exec(claimSQL+whereClause+" AND (claimed_by IS NULL OR claimed_by <> ?)", args...)
+	default:
+		// Only the claimer releases.
+		action = "unclaimed"
+		args := append([]interface{}{id}, whereArgs...)
+		args = append(args, session.UserID)
+		res, err = s.db.Exec(releaseSQL+whereClause+" AND claimed_by = ?", args...)
+	}
+	if err != nil {
+		dbError(w, err, "We couldn't save your item right now. Please try again.")
+		return
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		dbError(w, err, "We couldn't save your item right now. Please try again.")
+		return
+	}
+	if n > 0 {
+		recordModification(s.db, id, session.UserID, action, "", "app")
 	}
 
 	updated, err := getItemByID(s.db, id, session.UserID)
@@ -498,6 +618,15 @@ func (s *Server) handleListEdit(w http.ResponseWriter, r *http.Request, id int) 
 		return
 	}
 
+	// Field caps match sanitizeParsedItems.
+	if (req.Name != nil && len(strings.TrimSpace(*req.Name)) > 200) ||
+		(req.Brand != nil && len(*req.Brand) > 100) ||
+		(req.Size != nil && len(*req.Size) > 100) ||
+		(req.Notes != nil && len(*req.Notes) > 500) {
+		writeBadRequest(w, "That's too long. Please shorten it.")
+		return
+	}
+
 	whereClause, whereArgs := householdItemsWhereClause(s.db, session.UserID)
 
 	// Build a single UPDATE with only the fields that were provided
@@ -542,8 +671,18 @@ func (s *Server) handleListEdit(w http.ResponseWriter, r *http.Request, id int) 
 		query := "UPDATE list_items SET " + strings.Join(setClauses, ", ") + " WHERE id = ? AND " + whereClause
 		args := append(setArgs, id)
 		args = append(args, whereArgs...)
-		if _, err := s.db.Exec(query, args...); err != nil {
+		res, err := s.db.Exec(query, args...)
+		if err != nil {
 			dbError(w, err, "We couldn't save your item right now. Please try again.")
+			return
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			dbError(w, err, "We couldn't save your item right now. Please try again.")
+			return
+		}
+		if n == 0 {
+			writeNotFound(w, "Item not found")
 			return
 		}
 		recordModification(s.db, id, session.UserID, "updated", strings.Join(setClauses, ", "), "app")
@@ -880,6 +1019,22 @@ func (s *Server) broadcastListUpdate(householdID int64, userID string) {
 	})
 }
 
+// hasSSEClient reports whether userID has at least one live stream registered.
+// broadcastCommandResult reaches only those streams, so a command may be
+// answered "202 processing" only while this is true; with no stream the reply
+// would be dropped and the user would never see it.
+func (s *Server) hasSSEClient(userID string) bool {
+	found := false
+	s.sseClients.Range(func(key, _ any) bool {
+		if key.(*sseClient).userID == userID {
+			found = true
+			return false
+		}
+		return true
+	})
+	return found
+}
+
 // broadcastCommandResult sends a command-result SSE event to a specific user.
 // Used for async command processing — the result of a slow Claude parse is pushed
 // to the client after the HTTP response has already been sent.
@@ -983,6 +1138,13 @@ func (s *Server) handleBrandResolve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Per-user rate limit: 60 brand picks per hour (shares the parse limiter
+	// map under its own key).
+	if checkRateLimitBucket(&s.parseLimiter, "brand-resolve:"+session.UserID, time.Hour, 60) {
+		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "Too many requests — please wait a few minutes"})
+		return
+	}
+
 	var req BrandResolveRequest
 	if !decodeJSON(w, r, &req) {
 		return
@@ -1026,6 +1188,15 @@ func (s *Server) handleBrandResolve(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, item)
 }
 
+const (
+	// shareLinksPerUserPerDay caps POST /api/list/share per user per
+	// inviteLinkWindow.
+	shareLinksPerUserPerDay = 30
+	// shareDoubleTapWindow: a share this soon after the previous one reuses
+	// its invite instead of minting another.
+	shareDoubleTapWindow = 60 * time.Second
+)
+
 // handleShareList handles POST /api/list/share — creates a shared link for the user's list.
 func (s *Server) handleShareList(w http.ResponseWriter, r *http.Request) {
 	if !requireMethod(w, r, http.MethodPost) {
@@ -1037,6 +1208,13 @@ func (s *Server) handleShareList(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if checkRateLimit(&s.inviteLimiter, "share:"+session.UserID, inviteLinkWindow, shareLinksPerUserPerDay) {
+		writeJSON(w, http.StatusTooManyRequests, map[string]string{
+			"error": "You've shared a lot of links today. Try again tomorrow.",
+		})
+		return
+	}
+
 	// Generate 16-byte hex code
 	codeBytes := make([]byte, 16)
 	if _, err := rand.Read(codeBytes); err != nil {
@@ -1045,30 +1223,42 @@ func (s *Server) handleShareList(w http.ResponseWriter, r *http.Request) {
 	}
 	code := hex.EncodeToString(codeBytes)
 
-	// Check if user has a household
-	shareHID := getUserHouseholdID(s.db, session.UserID)
+	tx, err := s.db.Begin()
+	if err != nil {
+		dbError(w, err, "Failed to create share link")
+		return
+	}
+	defer tx.Rollback()
 
-	// Generate an invite code if user has a household
+	// Lock the sharer's row so concurrent shares by one user run one at a
+	// time: a double tap then reuses one invite instead of minting two.
+	var lockedID string
+	if err := tx.QueryRow("SELECT id FROM users WHERE id = ? FOR UPDATE", session.UserID).Scan(&lockedID); err != nil {
+		dbError(w, err, "Failed to create share link")
+		return
+	}
+
+	// The link carries a household invite, minted only under the inviter's
+	// daily cap; empty means a read-only link.
+	shareHID := getUserHouseholdID(tx, session.UserID)
 	var inviteCode string
 	if shareHID != 0 {
-		inviteBytes := make([]byte, 16)
-		if _, err := rand.Read(inviteBytes); err == nil {
-			inviteCode = hex.EncodeToString(inviteBytes)
-			expiresAt := time.Now().Add(inviteExpiry)
-			s.db.Exec(
-				"INSERT INTO invites (household_id, code, created_by, expires_at) VALUES (?, ?, ?, ?)",
-				shareHID, inviteCode, session.UserID, expiresAt,
-			)
+		if inviteCode, err = s.shareInviteCode(tx, session.UserID, shareHID); err != nil {
+			dbError(w, err, "Failed to create share link")
+			return
 		}
 	}
 
 	// Insert shared link with 7-day expiry
 	expiresAt := time.Now().Add(7 * 24 * time.Hour)
-	_, err := s.db.Exec(
+	if _, err := tx.Exec(
 		"INSERT INTO shared_links (code, user_id, household_id, invite_code, expires_at) VALUES (?, ?, ?, ?, ?)",
 		code, session.UserID, shareHID, inviteCode, expiresAt,
-	)
-	if err != nil {
+	); err != nil {
+		dbError(w, err, "Failed to create share link")
+		return
+	}
+	if err := tx.Commit(); err != nil {
 		dbError(w, err, "Failed to create share link")
 		return
 	}
@@ -1150,6 +1340,18 @@ func (s *Server) handleSharedView(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if !savedListID.Valid {
+		// The active-list response varies with the viewer's session.
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Add("Vary", "Cookie")
+		// A link shows the household it was shared from, and only while
+		// the sharer still belongs to it.
+		if householdID.Valid && householdID.Int64 != 0 && householdID.Int64 != getUserHouseholdID(s.db, userID) {
+			writeJSON(w, http.StatusGone, map[string]string{"error": "This share link has expired"})
+			return
+		}
+	}
+
 	// Increment view count
 	s.db.Exec("UPDATE shared_links SET view_count = view_count + 1 WHERE code = ?", code)
 
@@ -1216,8 +1418,16 @@ func (s *Server) handleSharedView(w http.ResponseWriter, r *http.Request) {
 		"sharer_name": sharerName,
 		"expires_at":  expiry.Format(time.RFC3339),
 	}
-	if inviteCode.Valid && inviteCode.String != "" {
-		resp["invite_code"] = inviteCode.String
+	// Offer a join only while the invite can be used. Anyone may learn that
+	// an invitation exists (can_join); only a signed-in viewer gets the code.
+	// A missing, stale or bad cookie is an anonymous viewer, never a 401.
+	if inviteCode.Valid && inviteCode.String != "" && s.shareInviteLive(inviteCode.String) {
+		resp["can_join"] = true
+		if cookie, err := r.Cookie("session"); err == nil {
+			if _, ok := s.sessions.GetSession(cookie.Value); ok {
+				resp["invite_code"] = inviteCode.String
+			}
+		}
 	}
 
 	writeJSON(w, http.StatusOK, resp)

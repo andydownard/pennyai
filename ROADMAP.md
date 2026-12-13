@@ -625,6 +625,8 @@ Replace the current polling model (frontend fetches `GET /api/list` every few se
 - Graceful fallback to polling if SSE connection fails
 - Server handles 100+ concurrent SSE connections without issues
 
+**As built (2026-12-02):** the stream is `GET /api/list/stream`. The client (`useListStream`) reconnects: it leaves the browser's own retry alone while the stream is CONNECTING, and once it is CLOSED opens a new stream after 1 s, doubling to 30 s, one attempt at a time; after an error it reloads the list to catch up. There is no polling fallback; an old code comment that described one described something that never existed.
+
 ---
 
 ### R5. End-to-End Tests (Playwright)

@@ -1,6 +1,8 @@
 // Groflo Service Worker — app shell caching for offline support and fast loads
-// CACHE_NAME bumped from 'thriftly-v6' to 'groflo-v7' to invalidate old cache after rebrand
-const CACHE_NAME = 'groflo-v7'
+// CACHE_NAME bumped from 'thriftly-v6' to 'groflo-v7' to invalidate old cache after rebrand,
+// then to 'groflo-v8': v7 holds cross-origin Clerk responses and failed navigations,
+// and the activate handler deletes every cache that is not the current one.
+const CACHE_NAME = 'groflo-v8'
 
 // App shell: cache on install
 // NOTE: '/' is intentionally NOT cached in APP_SHELL because index.html
@@ -33,6 +35,12 @@ self.addEventListener('activate', (event) => {
 self.addEventListener('fetch', (event) => {
   const url = new URL(event.request.url)
 
+  // Same-origin GETs only. Anything else (a POST, or Clerk's Frontend API and Clerk JS
+  // on another origin) goes straight to the network: it is never cached or served stale.
+  if (event.request.method !== 'GET' || url.origin !== self.location.origin) {
+    return
+  }
+
   // Never cache API calls — always go to network
   if (url.pathname.startsWith('/api/') || url.pathname.startsWith('/auth/') || url.pathname.startsWith('/brand/')) {
     return
@@ -60,8 +68,11 @@ self.addEventListener('fetch', (event) => {
     event.respondWith(
       fetch(event.request)
         .then((response) => {
-          const clone = response.clone()
-          caches.open(CACHE_NAME).then((cache) => cache.put(event.request, clone))
+          // A failed page (a deploy-time 502, say) must not become the offline shell.
+          if (response.ok) {
+            const clone = response.clone()
+            caches.open(CACHE_NAME).then((cache) => cache.put(event.request, clone))
+          }
           return response
         })
         .catch(() => caches.match('/'))
@@ -73,7 +84,7 @@ self.addEventListener('fetch', (event) => {
   event.respondWith(
     caches.match(event.request).then((cached) => {
       const fetched = fetch(event.request).then((response) => {
-        if (response.ok) {
+        if (response.ok && response.type === 'basic') {
           const clone = response.clone()
           caches.open(CACHE_NAME).then((cache) => cache.put(event.request, clone))
         }

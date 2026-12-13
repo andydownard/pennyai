@@ -1,29 +1,101 @@
 package main
 
 import (
+	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"io"
 	"log"
 	"net/http"
+	"net/mail"
 	"strings"
+	"time"
 )
 
 // =============================================================================
 // EMAIL INGESTION (SendGrid Inbound Parse)
 // =============================================================================
 
-// extractEmail parses an email address from formats like "Name <email>" or bare "email".
+// extractEmail parses the single mailbox in a From header (RFC 5322, so a
+// quoted display name cannot stand in for the address) and lowercases it.
+// Anything that does not parse as exactly one address yields "".
 func extractEmail(from string) string {
-	from = strings.TrimSpace(from)
-	if idx := strings.Index(from, "<"); idx >= 0 {
-		end := strings.Index(from, ">")
-		if end > idx {
-			return strings.TrimSpace(from[idx+1 : end])
+	addr, err := mail.ParseAddress(strings.TrimSpace(from))
+	if err != nil {
+		return ""
+	}
+	return strings.ToLower(addr.Address)
+}
+
+// emailDomain is the lowercased part after the last '@', or "" if none.
+func emailDomain(addr string) string {
+	i := strings.LastIndex(addr, "@")
+	if i < 0 || i == len(addr)-1 {
+		return ""
+	}
+	return strings.ToLower(addr[i+1:])
+}
+
+// inboundSenderAuthenticated reports whether SendGrid's checks vouch for the
+// From address: a DKIM pass whose signing domain is the From domain or a
+// parent of it, or an SPF pass for an envelope sender on the From domain.
+// dkim is SendGrid's "{@domain : result, ...}" field; envelope is its JSON
+// envelope. Missing or malformed input is unauthenticated.
+func inboundSenderAuthenticated(fromAddr, spf, dkim, envelope string) bool {
+	fromDomain := emailDomain(fromAddr)
+	if fromDomain == "" {
+		return false
+	}
+
+	entries := strings.NewReplacer("{", ",", "}", ",").Replace(dkim)
+	for _, entry := range strings.Split(entries, ",") {
+		domain, result, ok := strings.Cut(entry, ":")
+		if !ok {
+			continue
+		}
+		domain = strings.ToLower(strings.TrimPrefix(strings.TrimSpace(domain), "@"))
+		if !strings.EqualFold(strings.TrimSpace(result), "pass") || !strings.Contains(domain, ".") {
+			continue
+		}
+		if fromDomain == domain || strings.HasSuffix(fromDomain, "."+domain) {
+			return true
 		}
 	}
-	return strings.ToLower(from)
+
+	if !strings.EqualFold(strings.TrimSpace(spf), "pass") {
+		return false
+	}
+	var env struct {
+		From string `json:"from"`
+	}
+	if err := json.Unmarshal([]byte(envelope), &env); err != nil {
+		return false
+	}
+	envAddr, err := mail.ParseAddress(strings.TrimSpace(env.From))
+	if err != nil {
+		return false
+	}
+	return emailDomain(envAddr.Address) == fromDomain
+}
+
+// inboundMessageKey names an inbound email for redelivery dedup: the
+// Message-ID from SendGrid's raw "headers" field when there is one, otherwise
+// "sha256:" plus the hex SHA-256 of from, subject, text and now's UTC date (so
+// the same email resent on another day still counts).
+func inboundMessageKey(headers, from, subject, text string, now time.Time) string {
+	if strings.TrimSpace(headers) != "" {
+		raw := strings.TrimRight(headers, "\r\n") + "\r\n\r\n"
+		if msg, err := mail.ReadMessage(strings.NewReader(raw)); err == nil {
+			if id := strings.TrimSpace(msg.Header.Get("Message-Id")); id != "" {
+				return id
+			}
+		}
+	}
+	sum := sha256.Sum256([]byte(strings.Join([]string{from, subject, text, now.UTC().Format("2006-01-02")}, "\x00")))
+	return "sha256:" + hex.EncodeToString(sum[:])
 }
 
 // handleEmailWebhook handles POST /api/email — SendGrid Inbound Parse webhook.
@@ -32,10 +104,13 @@ func (s *Server) handleEmailWebhook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Validate webhook secret (configured in SendGrid Inbound Parse URL as ?secret=...)
-	if s.config.WebhookBaseURL != "" {
+	// Validate webhook secret (configured in SendGrid Inbound Parse URL as
+	// ?secret=...) on every request. With no secret configured, everything is
+	// rejected, except in TEST_MODE (Playwright; refused on Railway at boot).
+	if s.config.EmailWebhookSecret != "" || !s.config.TestMode {
 		secret := r.URL.Query().Get("secret")
-		if secret == "" || subtle.ConstantTimeCompare([]byte(secret), []byte(s.config.EmailWebhookSecret)) != 1 {
+		if secret == "" || s.config.EmailWebhookSecret == "" ||
+			subtle.ConstantTimeCompare([]byte(secret), []byte(s.config.EmailWebhookSecret)) != 1 {
 			log.Printf("[email] invalid webhook secret — rejecting request")
 			writeJSON(w, http.StatusForbidden, map[string]string{"error": "Forbidden"})
 			return
@@ -73,14 +148,23 @@ func (s *Server) handleEmailWebhook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Look up user by email
-	var userID string
-	err := s.db.QueryRow(
-		"SELECT id FROM users WHERE LOWER(email) = LOWER(?)",
-		from,
-	).Scan(&userID)
-	if err != nil {
-		log.Printf("[email] unknown sender %s, ignoring", from)
+	// The From header is only a claim; SendGrid's SPF and DKIM results must
+	// vouch for it before it names a user.
+	if !inboundSenderAuthenticated(from, r.FormValue("SPF"), r.FormValue("dkim"), r.FormValue("envelope")) {
+		log.Printf("[email] unauthenticated sender, ignoring")
+		writeJSON(w, http.StatusOK, map[string]bool{"success": true})
+		return
+	}
+
+	// Look up user by email. users.email is not unique, so an address held
+	// by more than one user names nobody.
+	userID, matches, err := s.inboundEmailUser(from)
+	if err != nil || matches != 1 {
+		if matches > 1 {
+			log.Printf("[email] sender %s matches several users, ignoring", from)
+		} else {
+			log.Printf("[email] unknown sender %s, ignoring", from)
+		}
 		writeJSON(w, http.StatusOK, map[string]bool{"success": true})
 		return
 	}
@@ -121,10 +205,37 @@ func (s *Server) handleEmailWebhook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Each email triggers a model call: cap them per user. A blocked email is
+	// not claimed, so it is dropped rather than queued.
+	if checkRateLimitBucket(&s.parseLimiter, "email:"+userID, time.Hour, 20) {
+		log.Printf("[email] rate limited user %s, ignoring", userID)
+		writeJSON(w, http.StatusOK, map[string]bool{"success": true})
+		return
+	}
+
+	// Claim the message once per user (unique key, not check-then-act), so a
+	// SendGrid redelivery adds nothing. Fail closed: no claim, no processing.
+	messageKey := inboundMessageKey(r.FormValue("headers"), from, r.FormValue("subject"), text, time.Now())
+	res, err := s.db.Exec("INSERT INTO inbound_emails (user_id, message_key) VALUES (?, ?) ON CONFLICT DO NOTHING", userID, messageKey)
+	if err != nil {
+		log.Printf("[email] error claiming message for user %s: %v", userID, err)
+		writeJSON(w, http.StatusOK, map[string]bool{"success": true})
+		return
+	}
+	if n, err := res.RowsAffected(); err != nil || n == 0 {
+		log.Printf("[email] duplicate delivery, ignoring")
+		writeJSON(w, http.StatusOK, map[string]bool{"success": true})
+		return
+	}
+
 	// Parse items with Claude — all images in one shot
 	parsed, err := s.cachedParseItems(s.config.AnthropicAPIKey, text, images)
 	if err != nil {
 		log.Printf("[email] error parsing items for %s: %v", from, err)
+		// Release the claim so a later redelivery can be processed.
+		if _, derr := s.db.Exec("DELETE FROM inbound_emails WHERE user_id = ? AND message_key = ?", userID, messageKey); derr != nil {
+			log.Printf("[email] error releasing claim for user %s: %v", userID, derr)
+		}
 		writeJSON(w, http.StatusOK, map[string]bool{"success": true})
 		return
 	}
@@ -134,4 +245,26 @@ func (s *Server) handleEmailWebhook(w http.ResponseWriter, r *http.Request) {
 
 	log.Printf("[email] added %d items for user %s from %s", len(added), userID, from)
 	writeJSON(w, http.StatusOK, map[string]bool{"success": true})
+}
+
+// inboundEmailUser returns the id of the user whose email is addr and how
+// many users matched (at most 2). The id is meaningful only when matches is 1.
+func (s *Server) inboundEmailUser(addr string) (userID string, matches int, err error) {
+	rows, err := s.db.Query("SELECT id FROM users WHERE LOWER(email) = LOWER(?) LIMIT 2", addr)
+	if err != nil {
+		return "", 0, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return "", 0, err
+		}
+		userID = id
+		matches++
+	}
+	if err := rows.Err(); err != nil {
+		return "", 0, err
+	}
+	return userID, matches, nil
 }

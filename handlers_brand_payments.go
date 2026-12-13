@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -75,19 +76,39 @@ func (s *Server) handleBrandExport(w http.ResponseWriter, r *http.Request) {
 		exportType = "swaps"
 	}
 
+	// Optional deal_id narrows the swaps export to one deal. Validated before
+	// the CSV headers are set so a bad value answers JSON.
+	var dealFilter int
+	hasDealFilter := false
+	if raw := r.URL.Query().Get("deal_id"); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid deal_id"})
+			return
+		}
+		dealFilter, hasDealFilter = n, true
+	}
+
 	w.Header().Set("Content-Type", "text/csv")
 	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%s_export_%s.csv", exportType, time.Now().Format("2006-01-02")))
 
 	switch exportType {
 	case "swaps":
-		w.Write([]byte("date,deal_id,competitor_product,offer_product,action,user_id\n"))
-		rows, err := s.db.Query(`
+		// No per-shopper identifier: brands get swap activity, never who.
+		w.Write([]byte("date,deal_id,competitor_product,offer_product,action\n"))
+		query := `
 			SELECT COALESCE(se.created_at,''), se.deal_id, COALESCE(bd.competitor_product,''),
-				   COALESCE(bd.offer_product,''), se.action, se.user_id
+				   COALESCE(bd.offer_product,''), se.action
 			FROM swap_events se
 			JOIN brand_deals bd ON se.deal_id = bd.id
-			WHERE bd.brand_user_id = ?
-			ORDER BY se.created_at DESC`, bs.BrandUserID)
+			WHERE bd.brand_user_id = ?`
+		args := []interface{}{bs.BrandUserID}
+		if hasDealFilter {
+			query += ` AND se.deal_id = ?`
+			args = append(args, dealFilter)
+		}
+		query += ` ORDER BY se.created_at DESC`
+		rows, err := s.db.Query(query, args...)
 		if err != nil {
 			return
 		}
@@ -95,9 +116,8 @@ func (s *Server) handleBrandExport(w http.ResponseWriter, r *http.Request) {
 		for rows.Next() {
 			var date, comp, offer, action string
 			var dealID int
-			var userID string
-			rows.Scan(&date, &dealID, &comp, &offer, &action, &userID)
-			fmt.Fprintf(w, "%s,%d,%q,%q,%s,%s\n", date, dealID, comp, offer, action, userID)
+			rows.Scan(&date, &dealID, &comp, &offer, &action)
+			fmt.Fprintf(w, "%s,%d,%q,%q,%s\n", date, dealID, comp, offer, action)
 		}
 
 	case "transactions":
@@ -145,12 +165,63 @@ func (s *Server) handleBrandExport(w http.ResponseWriter, r *http.Request) {
 // STRIPE DEPOSIT (M5)
 // =============================================================================
 
+// brandDepositLimiter caps deposit attempts per brand user, so no brand can
+// hammer Stripe Checkout (or, in TEST_MODE, the direct credit). Keyed by
+// server and brand user so separate Server instances never share a bucket.
+var brandDepositLimiter sync.Map
+
+type brandDepositKey struct {
+	srv         *Server
+	brandUserID string
+}
+
+const (
+	brandDepositWindow = 10 * time.Minute
+	brandDepositMax    = 10
+)
+
+// creditTestDeposit is the TEST_MODE-only deposit: the balance and its ledger
+// row move in one transaction or not at all. Upsert, so a brand with no
+// balance row yet is still credited.
+func (s *Server) creditTestDeposit(brandUserID string, amountCents int) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return fmt.Errorf("starting transaction: %w", err)
+	}
+	defer tx.Rollback()
+
+	res, err := tx.Exec(`INSERT INTO brand_balance (brand_user_id, balance_cents, last_deposit_at)
+		VALUES (?, ?, CURRENT_TIMESTAMP)
+		ON CONFLICT (brand_user_id) DO UPDATE SET
+			balance_cents = brand_balance.balance_cents + ?,
+			last_deposit_at = CURRENT_TIMESTAMP`,
+		brandUserID, amountCents, amountCents)
+	if err != nil {
+		return fmt.Errorf("crediting balance: %w", err)
+	}
+	if n, err := res.RowsAffected(); err != nil || n != 1 {
+		return fmt.Errorf("balance credit affected %d rows (err %v), want 1", n, err)
+	}
+	if _, err := tx.Exec(`INSERT INTO brand_transactions (brand_user_id, type, amount_cents, description, stripe_id)
+		VALUES (?, 'deposit', ?, 'Balance deposit (test)', '')`, brandUserID, amountCents); err != nil {
+		return fmt.Errorf("recording ledger row: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("committing deposit: %w", err)
+	}
+	return nil
+}
+
 func (s *Server) handleBrandDeposit(w http.ResponseWriter, r *http.Request) {
 	if !requireMethod(w, r, http.MethodPost) {
 		return
 	}
 	bs, ok := s.requireBrandSession(w, r)
 	if !ok {
+		return
+	}
+	if checkRateLimitBucket(&brandDepositLimiter, brandDepositKey{s, bs.BrandUserID}, brandDepositWindow, brandDepositMax) {
+		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "Too many deposit attempts. Try again later."})
 		return
 	}
 
@@ -206,16 +277,20 @@ func (s *Server) handleBrandDeposit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Dev/test fallback: credit directly
-	_, err := s.db.Exec(`
-		UPDATE brand_balance SET balance_cents = balance_cents + ?, last_deposit_at = CURRENT_TIMESTAMP
-		WHERE brand_user_id = ?`, req.AmountCents, bs.BrandUserID)
-	if err != nil {
-		dbError(w, err, "Failed to process deposit")
+	// Without Stripe, nothing is credited outside TEST_MODE (which validateConfig
+	// refuses on Railway): a free credit would let any brand mint balance.
+	if !s.config.TestMode {
+		log.Printf("[stripe] deposit refused: STRIPE_SECRET_KEY not set")
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "Payments are not available yet"})
 		return
 	}
-	s.db.Exec(`INSERT INTO brand_transactions (brand_user_id, type, amount_cents, description, stripe_id)
-		VALUES (?, 'deposit', ?, 'Balance deposit (test)', '')`, bs.BrandUserID, req.AmountCents)
+
+	// Test-only fallback: credit directly, balance and ledger in one transaction.
+	if err := s.creditTestDeposit(bs.BrandUserID, req.AmountCents); err != nil {
+		log.Printf("[brand-portal] test deposit for brand user %s failed: %v", bs.BrandUserID, err)
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to process deposit"})
+		return
+	}
 	log.Printf("[brand-portal] brand user %s deposited %d cents (test mode)", bs.BrandUserID, req.AmountCents)
 	writeJSON(w, http.StatusOK, map[string]interface{}{
 		"message":      "Deposit processed",
@@ -229,6 +304,14 @@ func (s *Server) handleBrandDeposit(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleStripeWebhook(w http.ResponseWriter, r *http.Request) {
 	if !requireMethod(w, r, http.MethodPost) {
+		return
+	}
+
+	// Fail closed: without a webhook secret no event can be verified, so none
+	// is accepted. Only TEST_MODE (refused on Railway) takes unsigned events.
+	if s.config.StripeWebhookSecret == "" && !s.config.TestMode {
+		log.Printf("[stripe] webhook refused: STRIPE_WEBHOOK_SECRET not set")
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "Payments are not configured"})
 		return
 	}
 
@@ -249,7 +332,7 @@ func (s *Server) handleStripeWebhook(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	} else {
-		log.Printf("[stripe] WARNING: webhook received without signature verification (STRIPE_WEBHOOK_SECRET not set)")
+		log.Printf("[stripe] TEST_MODE: webhook accepted without signature verification")
 	}
 
 	// Parse the event
@@ -271,6 +354,7 @@ func (s *Server) handleStripeWebhook(w http.ResponseWriter, r *http.Request) {
 				Amount   int    `json:"amount"`
 				Metadata struct {
 					BrandUserID string `json:"brand_user_id"`
+					Source      string `json:"source"`
 				} `json:"metadata"`
 			} `json:"object"`
 		}
@@ -283,6 +367,13 @@ func (s *Server) handleStripeWebhook(w http.ResponseWriter, r *http.Request) {
 		brandUserID := pi.Object.Metadata.BrandUserID
 		if brandUserID == "" {
 			log.Printf("[stripe] payment_intent missing brand_user_id metadata")
+			w.WriteHeader(http.StatusOK) // Acknowledge to prevent retries
+			return
+		}
+		// Only deposits Groflo started (buildDepositCheckoutForm sets
+		// source=pennyai) credit a brand; anything else on the account is ignored.
+		if pi.Object.Metadata.Source != "pennyai" {
+			log.Printf("[stripe] payment_intent %s has source %q, not pennyai; not crediting", pi.Object.ID, pi.Object.Metadata.Source)
 			w.WriteHeader(http.StatusOK) // Acknowledge to prevent retries
 			return
 		}

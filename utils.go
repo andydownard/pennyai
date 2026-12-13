@@ -2,14 +2,27 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"html"
 	"log"
 	"net/http"
+	"net/url"
 	"os"
 	"strings"
 	"sync"
 	"time"
 )
+
+// stripURLFromError drops the request URL from a transport error. A *url.Error
+// prints its full URL, which can carry an API key in the query string, so an
+// error bound for a log or a caller keeps only the underlying cause.
+func stripURLFromError(err error) error {
+	var ue *url.Error
+	if errors.As(err, &ue) {
+		return ue.Err
+	}
+	return err
+}
 
 func setSessionCookie(w http.ResponseWriter, cfg Config, token string) {
 	http.SetCookie(w, &http.Cookie{

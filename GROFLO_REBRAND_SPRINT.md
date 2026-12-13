@@ -2,6 +2,8 @@
 
 **Date queued:** 2026-04-07 · **Owner:** Andy · **Status:** Phase 0 complete (drafts queued for review)
 
+> **Historical (note added 2026-12-02).** Owner decisions of 2026-10-07 (no texting, no Twilio) and 2026-11-05 (no revenue share) supersede the A2P 10DLC campaign, in-app wallet and cash-out plans below. The legal mirror now runs the other way: `handlers_admin.go` is the source, and the marketing `Privacy.tsx` and `Terms.tsx` mirror it.
+
 This document is the source of truth for the Thriftly → Groflo rebrand. Phase 0 ships in this commit; Phases 1–4 are queued and gated on Andy approval before any production cutover.
 
 ---

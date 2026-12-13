@@ -164,10 +164,20 @@ func (s *Server) handleReceiptConfirm(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Server-side rate limit, consumed only after ownership passes so nobody
+	// can burn another user's quota.
+	if checkRateLimitBucket(&s.earningsUploadLimiter, "rc_"+session.UserID, time.Hour, 30) {
+		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "Too many confirmations. Try again later."})
+		return
+	}
+
 	var req struct {
 		Confirmations []struct {
-			LineItemID  int    `json:"line_item_id"`
-			Confirmed   bool   `json:"confirmed"`
+			LineItemID int  `json:"line_item_id"`
+			Confirmed  bool `json:"confirmed"`
+			// MatchedName is still decoded so old clients keep working, but it
+			// is ignored: a confirmation can only promote the server's own
+			// match. Trusting it let a user name any offer and self-verify.
 			MatchedName string `json:"matched_name,omitempty"`
 		} `json:"confirmations"`
 	}
@@ -175,30 +185,63 @@ func (s *Server) handleReceiptConfirm(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	tx, err := s.db.Begin()
+	if err != nil {
+		dbError(w, err, "Failed to confirm receipt")
+		return
+	}
+	defer tx.Rollback()
+
+	var storeName string
+	tx.QueryRow("SELECT store_name FROM receipts WHERE id = ?", receiptID).Scan(&storeName)
+
 	confirmed := 0
 	for _, c := range req.Confirmations {
 		if c.Confirmed {
-			// Update confidence to high
-			s.db.Exec("UPDATE receipt_line_items SET confidence = 'high', matched_name = ? WHERE id = ? AND receipt_id = ?",
-				c.MatchedName, c.LineItemID, receiptID)
+			// Promote the server's own match, once. The conditional UPDATE is
+			// the idempotency guard: a replay, a line on another receipt, or a
+			// line with no server match affects zero rows.
+			res, err := tx.Exec(`UPDATE receipt_line_items SET confidence = 'high'
+				WHERE id = ? AND receipt_id = ? AND matched_name != '' AND confidence IN ('low','medium')`,
+				c.LineItemID, receiptID)
+			if err != nil {
+				dbError(w, err, "Failed to confirm receipt")
+				return
+			}
+			if n, err := res.RowsAffected(); err != nil || n != 1 {
+				continue
+			}
 			confirmed++
 
-			// Feed the abbreviation database (the flywheel)
-			var rawText string
-			s.db.QueryRow("SELECT raw_text FROM receipt_line_items WHERE id = ?", c.LineItemID).Scan(&rawText)
-			if rawText != "" && c.MatchedName != "" {
-				var storeName string
-				s.db.QueryRow("SELECT store_name FROM receipts WHERE id = ?", receiptID).Scan(&storeName)
-				s.db.Exec(`INSERT INTO retailer_abbreviations (abbreviation, full_name, retailer, confirmations)
+			// Feed the abbreviation database (the flywheel) with the server's
+			// values only, read from this receipt's own line.
+			var rawText, matchedName string
+			if err := tx.QueryRow("SELECT raw_text, matched_name FROM receipt_line_items WHERE id = ? AND receipt_id = ?",
+				c.LineItemID, receiptID).Scan(&rawText, &matchedName); err != nil {
+				dbError(w, err, "Failed to confirm receipt")
+				return
+			}
+			if rawText != "" && matchedName != "" {
+				if _, err := tx.Exec(`INSERT INTO retailer_abbreviations (abbreviation, full_name, retailer, confirmations)
 					VALUES (?, ?, ?, 1)
 					ON CONFLICT(abbreviation, retailer) DO UPDATE SET confirmations = retailer_abbreviations.confirmations + 1`,
-					strings.ToUpper(rawText), c.MatchedName, storeName)
+					strings.ToUpper(rawText), matchedName, storeName); err != nil {
+					dbError(w, err, "Failed to confirm receipt")
+					return
+				}
 			}
 		} else {
 			// Clear the match
-			s.db.Exec("UPDATE receipt_line_items SET matched_item_id = NULL, matched_name = '', confidence = 'rejected' WHERE id = ? AND receipt_id = ?",
-				c.LineItemID, receiptID)
+			if _, err := tx.Exec("UPDATE receipt_line_items SET matched_item_id = NULL, matched_name = '', confidence = 'rejected' WHERE id = ? AND receipt_id = ?",
+				c.LineItemID, receiptID); err != nil {
+				dbError(w, err, "Failed to confirm receipt")
+				return
+			}
 		}
+	}
+	if err := tx.Commit(); err != nil {
+		dbError(w, err, "Failed to confirm receipt")
+		return
 	}
 
 	// Recount matched items

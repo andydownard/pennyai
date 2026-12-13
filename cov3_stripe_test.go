@@ -156,6 +156,7 @@ func TestBrandDeposit_MethodAndBadBody(t *testing.T) {
 
 func TestBrandDeposit_BelowMinimumAndNegativeDoNotMoveBalance(t *testing.T) {
 	server := newTestServer(t)
+	server.config.TestMode = true // the direct credit is the TEST_MODE-only fallback
 	cookie, id := brandRegister(t, server, "dep-neg@brand.com", "password1234", "NegCo")
 	for _, amt := range []int{0, -10000, 4999} {
 		rr := doRequest(server.handleBrandDeposit, "POST", "/brand/deposit", map[string]int{"amount_cents": amt}, []*http.Cookie{cookie})
@@ -177,6 +178,7 @@ func TestBrandDeposit_BelowMinimumAndNegativeDoNotMoveBalance(t *testing.T) {
 
 func TestBrandDeposit_TestModeLedgerAndCrossBrandIsolation(t *testing.T) {
 	server := newTestServer(t)
+	server.config.TestMode = true // the direct credit is the TEST_MODE-only fallback
 	cookieA, idA := brandRegister(t, server, "dep-a@brand.com", "password1234", "A Co")
 	_, idB := brandRegister(t, server, "dep-b@brand.com", "password1234", "B Co")
 

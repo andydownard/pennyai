@@ -39,7 +39,7 @@ func recordModification(ex dbExecer, itemID int, userID string, action, detail, 
 
 // getGlobalBrandDefault returns the most-chosen brand for a product category
 // across all users. Used as a smart default when a new user has no preference.
-// Returns ("", false) if no data or no clear winner (top brand needs ≥2 picks
+// Returns ("", false) if no data or no clear winner (top brand needs ≥2 users
 // and ≥40% of total to be a meaningful default).
 // If userDiets are provided, tries dietary-matched users first before falling
 // back to general popularity.
@@ -58,40 +58,41 @@ func getGlobalBrandDefault(db dbExecer, category string, userDiets ...[]string) 
 	}
 
 	rows, err := db.Query(`
-		SELECT brand, COUNT(*) as cnt
+		SELECT brand, COUNT(DISTINCT user_id) AS cnt
 		FROM brand_choices
 		WHERE product_category = ? AND brand != ''
 		GROUP BY brand
-		ORDER BY cnt DESC
-		LIMIT 2`, category)
+		ORDER BY cnt DESC, brand ASC`, category)
 	if err != nil {
 		return "", false
 	}
-	defer rows.Close()
+	return pickBrandDefault(rows)
+}
 
+// pickBrandDefault reads (brand, distinct-user count) rows ordered by count
+// descending and returns the top brand when at least two distinct users chose
+// it and it holds at least 40% of all users' picks across every brand.
+// It closes rows.
+func pickBrandDefault(rows *sql.Rows) (string, bool) {
+	defer rows.Close()
 	var topBrand string
-	var topCount, secondCount int
-	i := 0
+	var topCount, total int
 	for rows.Next() {
 		var brand string
 		var cnt int
 		if err := rows.Scan(&brand, &cnt); err != nil {
 			continue
 		}
-		if i == 0 {
+		if topBrand == "" {
 			topBrand = brand
 			topCount = cnt
-		} else {
-			secondCount = cnt
 		}
-		i++
+		total += cnt
 	}
-	if topBrand == "" || topCount < 2 {
+	if rows.Err() != nil || topBrand == "" || topCount < 2 {
 		return "", false
 	}
-	// Require ≥40% share (top must be meaningfully dominant)
-	total := topCount + secondCount
-	if total > 0 && float64(topCount)/float64(total) < 0.4 {
+	if float64(topCount)/float64(total) < 0.4 {
 		return "", false
 	}
 	return topBrand, true
@@ -114,7 +115,7 @@ func getUserDiets(db dbExecer, userID string) []string {
 
 // getDietaryBrandDefault returns the most popular brand for a category
 // among users who share at least one dietary preference with the requesting user.
-// Same thresholds as getGlobalBrandDefault (≥2 picks, ≥40% share).
+// Same thresholds as getGlobalBrandDefault (≥2 distinct users, ≥40% share).
 func getDietaryBrandDefault(db dbExecer, category string, diets []string) (string, bool) {
 	if len(diets) == 0 {
 		return "", false
@@ -130,46 +131,19 @@ func getDietaryBrandDefault(db dbExecer, category string, diets []string) (strin
 	}
 
 	query := fmt.Sprintf(`
-		SELECT bc.brand, COUNT(*) as cnt
+		SELECT bc.brand, COUNT(DISTINCT bc.user_id) AS cnt
 		FROM brand_choices bc
 		JOIN user_dietary_profiles dp ON dp.user_id = bc.user_id
 		WHERE bc.product_category = ? AND bc.brand != ''
 		AND (%s)
 		GROUP BY bc.brand
-		ORDER BY cnt DESC
-		LIMIT 2`, strings.Join(likes, " OR "))
+		ORDER BY cnt DESC, bc.brand ASC`, strings.Join(likes, " OR "))
 
 	rows, err := db.Query(query, args...)
 	if err != nil {
 		return "", false
 	}
-	defer rows.Close()
-
-	var topBrand string
-	var topCount, secondCount int
-	i := 0
-	for rows.Next() {
-		var brand string
-		var cnt int
-		if err := rows.Scan(&brand, &cnt); err != nil {
-			continue
-		}
-		if i == 0 {
-			topBrand = brand
-			topCount = cnt
-		} else {
-			secondCount = cnt
-		}
-		i++
-	}
-	if topBrand == "" || topCount < 2 {
-		return "", false
-	}
-	total := topCount + secondCount
-	if total > 0 && float64(topCount)/float64(total) < 0.4 {
-		return "", false
-	}
-	return topBrand, true
+	return pickBrandDefault(rows)
 }
 
 // recordBrandChoice logs a brand choice and updates the derived preference.
@@ -459,6 +433,23 @@ func getItemByID(db dbExecer, id int, userID string) (ListItem, error) {
 // The SELECT+UPDATE/INSERT is wrapped in a transaction to prevent duplicate
 // items from concurrent requests.
 func upsertListItem(db *PGDB, userID string, name, brand, department, size string, quantity int, source, notes, emoji string) (ListItem, bool, error) {
+	return upsertListItemMode(db, userID, name, brand, department, size, quantity, source, notes, emoji, true)
+}
+
+// ensureListItem puts an item on the household list without ever raising the
+// quantity of an unchecked item already there. Loading a saved or shared list
+// uses it, so a second load (a double tap, a retry, another household member)
+// changes nothing. For an existing unchecked item it only fills a blank brand,
+// size, notes or emoji, records no modification and returns isNew=false. A
+// checked item is re-added exactly as upsertListItem does.
+func ensureListItem(db *PGDB, userID string, name, brand, department, size string, quantity int, source, notes, emoji string) (ListItem, bool, error) {
+	return upsertListItemMode(db, userID, name, brand, department, size, quantity, source, notes, emoji, false)
+}
+
+// upsertListItemMode is upsertListItem with mergeQuantity choosing what
+// happens to an existing unchecked item: true adds the quantities, false keeps
+// it (see ensureListItem).
+func upsertListItemMode(db *PGDB, userID string, name, brand, department, size string, quantity int, source, notes, emoji string, mergeQuantity bool) (ListItem, bool, error) {
 	if quantity < 1 {
 		quantity = 1
 	}
@@ -484,9 +475,11 @@ func upsertListItem(db *PGDB, userID string, name, brand, department, size strin
 	// or an SMS and the app adding "eggs" together). The list is shared across a
 	// household with no unique key to lean on, so take a transaction-scoped
 	// advisory lock keyed on the household (or the user, when solo). It releases
-	// at COMMIT/ROLLBACK.
+	// at COMMIT/ROLLBACK. The household look-up runs on tx: borrowing a second
+	// pooled connection here deadlocks a pool whose every connection is held
+	// by an upsert transaction.
 	lockKey := "list_items:u:" + userID
-	if hid := getUserHouseholdID(db, userID); hid != 0 {
+	if hid := getUserHouseholdID(tx, userID); hid != 0 {
 		lockKey = fmt.Sprintf("list_items:h:%d", hid)
 	}
 	if _, err := tx.Exec("SELECT pg_advisory_xact_lock(hashtext(?))", lockKey); err != nil {
@@ -529,6 +522,23 @@ func upsertListItem(db *PGDB, userID string, name, brand, department, size strin
 			recordModification(tx, existingID, userID, "re-added", "", source)
 			itemID = existingID
 			isNew = true
+		} else if !mergeQuantity {
+			// Existing unchecked item, keep mode: quantity stays; only blanks
+			// are filled. No modification is recorded.
+			_, err := tx.Exec(
+				`UPDATE list_items SET
+					brand = CASE WHEN COALESCE(brand, '') = '' THEN ? ELSE brand END,
+					size = CASE WHEN COALESCE(size, '') = '' THEN ? ELSE size END,
+					notes = CASE WHEN COALESCE(notes, '') = '' THEN ? ELSE notes END,
+					emoji = CASE WHEN COALESCE(emoji, '') = '' THEN ? ELSE emoji END
+				WHERE id = ?`,
+				brand, size, notes, emoji, existingID,
+			)
+			if err != nil {
+				return ListItem{}, false, fmt.Errorf("updating existing item: %w", err)
+			}
+			itemID = existingID
+			isNew = false
 		} else {
 			// Existing unchecked item — merge quantity
 			newQty := existingQty + quantity

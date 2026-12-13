@@ -1066,7 +1066,7 @@ func TestAvatar_UploadJPEG(t *testing.T) {
 	}
 
 	// GET should serve it back
-	rr = doRequest(server.handleAvatar, "GET", fmt.Sprintf("/api/avatar/%s", userID), nil, nil)
+	rr = doRequest(server.handleAvatar, "GET", fmt.Sprintf("/api/avatar/%s", userID), nil, []*http.Cookie{cookie})
 	if rr.Code != http.StatusOK {
 		t.Fatalf("Expected 200, got %d", rr.Code)
 	}
@@ -1076,7 +1076,7 @@ func TestAvatar_UploadJPEG(t *testing.T) {
 	if rr.Body.Len() != 100 {
 		t.Errorf("Expected 100 bytes, got %d", rr.Body.Len())
 	}
-	if cc := rr.Header().Get("Cache-Control"); cc != "public, max-age=86400" {
+	if cc := rr.Header().Get("Cache-Control"); cc != "private, max-age=86400" {
 		t.Errorf("Expected Cache-Control header, got %q", cc)
 	}
 }
@@ -1171,7 +1171,7 @@ func TestAvatar_Upsert(t *testing.T) {
 	}
 
 	// GET should return the PNG
-	rr = doRequest(server.handleAvatar, "GET", fmt.Sprintf("/api/avatar/%s", userID), nil, nil)
+	rr = doRequest(server.handleAvatar, "GET", fmt.Sprintf("/api/avatar/%s", userID), nil, []*http.Cookie{cookie})
 	if rr.Code != http.StatusOK {
 		t.Fatalf("GET failed: %d", rr.Code)
 	}
@@ -1199,7 +1199,7 @@ func TestAvatar_Delete(t *testing.T) {
 	}
 
 	// GET should 404
-	rr = doRequest(server.handleAvatar, "GET", fmt.Sprintf("/api/avatar/%s", userID), nil, nil)
+	rr = doRequest(server.handleAvatar, "GET", fmt.Sprintf("/api/avatar/%s", userID), nil, []*http.Cookie{cookie})
 	if rr.Code != http.StatusNotFound {
 		t.Errorf("Expected 404 after delete, got %d", rr.Code)
 	}
@@ -1208,9 +1208,10 @@ func TestAvatar_Delete(t *testing.T) {
 
 func TestAvatar_NotFound(t *testing.T) {
 	server := newTestServer(t)
+	cookie, _ := loginUser(t, server, "5551234567")
 
 	// GET for user without photo
-	rr := doRequest(server.handleAvatar, "GET", "/api/avatar/99999", nil, nil)
+	rr := doRequest(server.handleAvatar, "GET", "/api/avatar/99999", nil, []*http.Cookie{cookie})
 	if rr.Code != http.StatusNotFound {
 		t.Errorf("Expected 404, got %d", rr.Code)
 	}

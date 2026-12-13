@@ -33,6 +33,7 @@ func TestSwaps_AcceptSwap_MidTransactionFailureRollsBackEverything(t *testing.T)
 		}
 	}
 
+	seedSwapOffer(t, server, "user-1", dealID, 1)
 	accept := func() *httptest.ResponseRecorder {
 		return doRequest(server.handleParseAndAdd, "POST", "/api/list/parse",
 			map[string]interface{}{"text": "accept_swap", "swap_deal_id": dealID, "swap_item_id": 1}, cookies)

@@ -10,8 +10,9 @@ interface SavedList {
   store_name?: string
   item_count: number
   is_master: boolean
-  created_at: string
-  updated_at: string
+  // GET /api/saved-lists sends created_at today; updated_at is read when the server adds it.
+  created_at?: string
+  updated_at?: string
 }
 
 interface SavedListsScreenProps {
@@ -22,9 +23,21 @@ interface SavedListsScreenProps {
   onNavigateHome: () => void
 }
 
-function timeAgo(dateStr: string): string {
+// Timestamps arrive as RFC 3339 ("2026-11-05T12:00:00.123456Z"). A zone-less
+// "YYYY-MM-DD HH:MM:SS" (the SQLite days) is UTC; say so, since browsers disagree on
+// what a zone-less string means. Unreadable gives null, never "NaN".
+function parseServerTime(value?: string): number | null {
+  if (!value) return null
+  const zoneless = /^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}(:\d{2}(\.\d+)?)?$/.test(value)
+  let t = new Date(zoneless ? value.replace(' ', 'T') + 'Z' : value).getTime()
+  if (isNaN(t)) t = new Date(value.replace(' ', 'T')).getTime()
+  return isNaN(t) ? null : t
+}
+
+function timeAgo(dateStr?: string): string {
+  const then = parseServerTime(dateStr)
+  if (then === null) return ''
   const now = Date.now()
-  const then = new Date(dateStr).getTime()
   const diffMs = now - then
   const diffMin = Math.floor(diffMs / 60000)
   if (diffMin < 1) return 'just now'
@@ -48,6 +61,8 @@ export function SavedListsScreen({
   const [loading, setLoading] = useState(true)
   const [loadConfirm, setLoadConfirm] = useState<SavedList | null>(null)
   const [deleteConfirm, setDeleteConfirm] = useState<SavedList | null>(null)
+  const loadingRef = useRef(false)
+  const deletingRef = useRef(false)
 
   // Long press detection
   const longPressTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -72,6 +87,11 @@ export function SavedListsScreen({
   }, [fetchLists])
 
   const handleLoad = async (list: SavedList) => {
+    // Every load adds the list's quantities again, so a second tap must not get through:
+    // a ref (two taps in one tick both still see the confirm) and the confirm closes at once.
+    if (loadingRef.current) return
+    loadingRef.current = true
+    setLoadConfirm(null)
     try {
       const res = await fetch(`/api/saved-lists/${list.id}/load`, { method: 'POST' })
       if (res.ok) {
@@ -83,11 +103,17 @@ export function SavedListsScreen({
       }
     } catch {
       onShowToast('Connection error', 'error')
+    } finally {
+      loadingRef.current = false
     }
-    setLoadConfirm(null)
   }
 
   const handleDelete = async (list: SavedList) => {
+    // Same as Load: a second tap would send a second DELETE, and its 404 would toast an
+    // error over a delete that worked. A ref, and the confirm closes before the request.
+    if (deletingRef.current) return
+    deletingRef.current = true
+    setDeleteConfirm(null)
     try {
       const res = await fetch(`/api/saved-lists/${list.id}`, { method: 'DELETE' })
       if (res.ok) {
@@ -98,8 +124,9 @@ export function SavedListsScreen({
       }
     } catch {
       onShowToast('Connection error', 'error')
+    } finally {
+      deletingRef.current = false
     }
-    setDeleteConfirm(null)
   }
 
   const handleTouchStart = (list: SavedList) => {
@@ -270,14 +297,16 @@ export function SavedListsScreen({
                 </div>
 
                 {/* Timestamp */}
-                <span style={{
-                  fontSize: FONT_2XS,
-                  color: 'var(--text-secondary)',
-                  flexShrink: 0,
-                  whiteSpace: 'nowrap',
-                }}>
-                  {timeAgo(list.updated_at)}
-                </span>
+                {timeAgo(list.updated_at || list.created_at) && (
+                  <span style={{
+                    fontSize: FONT_2XS,
+                    color: 'var(--text-secondary)',
+                    flexShrink: 0,
+                    whiteSpace: 'nowrap',
+                  }}>
+                    {timeAgo(list.updated_at || list.created_at)}
+                  </span>
+                )}
 
                 {/* Chevron */}
                 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="var(--text-secondary)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0, opacity: 0.5 }}>

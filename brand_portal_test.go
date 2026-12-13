@@ -350,6 +350,7 @@ func TestBrandPortal_DashboardDaysFilter(t *testing.T) {
 
 func TestBrandPortal_Deposit(t *testing.T) {
 	server := newTestServer(t)
+	server.config.TestMode = true // the direct credit is the TEST_MODE-only fallback
 	cookie, _ := brandRegister(t, server, "deposit@brand.com", "password1234", "DepositCo")
 
 	// Deposit $100 (10000 cents)
@@ -388,6 +389,7 @@ func TestBrandPortal_Deposit(t *testing.T) {
 
 func TestBrandPortal_DepositMinimum(t *testing.T) {
 	server := newTestServer(t)
+	server.config.TestMode = true // the direct credit is the TEST_MODE-only fallback
 	cookie, _ := brandRegister(t, server, "mindepo@brand.com", "password1234", "MinDepoCo")
 
 	// Try to deposit $49.99 (4999 cents) - below $50 minimum
@@ -423,6 +425,7 @@ func TestBrandPortal_DepositMinimum(t *testing.T) {
 
 func TestBrandPortal_StripeWebhookIdempotent(t *testing.T) {
 	server := newTestServer(t)
+	server.config.StripeWebhookSecret = "whsec_test"
 	_, brandUserID := brandRegister(t, server, "stripe@brand.com", "password1234", "StripeCo")
 
 	// Build a payment_intent.succeeded webhook payload
@@ -433,17 +436,15 @@ func TestBrandPortal_StripeWebhookIdempotent(t *testing.T) {
 				"id": "pi_test_idempotent_123",
 				"amount": 25000,
 				"metadata": {
-					"brand_user_id": "%d"
+					"brand_user_id": "%d",
+					"source": "pennyai"
 				}
 			}
 		}
 	}`, brandUserID)
 
 	// First webhook delivery
-	req1 := httptest.NewRequest("POST", "/brand/stripe-webhook", strings.NewReader(payload))
-	req1.Header.Set("Content-Type", "application/json")
-	rr1 := httptest.NewRecorder()
-	server.handleStripeWebhook(rr1, req1)
+	rr1 := postSignedStripeWebhook(server, "whsec_test", payload)
 	if rr1.Code != http.StatusOK {
 		t.Fatalf("First webhook: expected 200, got %d", rr1.Code)
 	}
@@ -456,10 +457,7 @@ func TestBrandPortal_StripeWebhookIdempotent(t *testing.T) {
 	}
 
 	// Second webhook delivery (duplicate/retry) with same payment_intent ID
-	req2 := httptest.NewRequest("POST", "/brand/stripe-webhook", strings.NewReader(payload))
-	req2.Header.Set("Content-Type", "application/json")
-	rr2 := httptest.NewRecorder()
-	server.handleStripeWebhook(rr2, req2)
+	rr2 := postSignedStripeWebhook(server, "whsec_test", payload)
 	if rr2.Code != http.StatusOK {
 		t.Fatalf("Second webhook: expected 200, got %d", rr2.Code)
 	}
@@ -488,7 +486,8 @@ func stripeWebhookPayload(piID string, amountCents, brandUserID int) string {
 				"id": "%s",
 				"amount": %d,
 				"metadata": {
-					"brand_user_id": "%d"
+					"brand_user_id": "%d",
+					"source": "pennyai"
 				}
 			}
 		}
@@ -502,6 +501,7 @@ func stripeWebhookPayload(piID string, amountCents, brandUserID int) string {
 // money when two deliveries interleave.
 func TestBrandPortal_StripeWebhookConcurrentDelivery(t *testing.T) {
 	server := newTestServer(t)
+	server.config.StripeWebhookSecret = "whsec_test"
 	_, brandUserID := brandRegister(t, server, "race@brand.com", "password1234", "RaceCo")
 
 	payload := stripeWebhookPayload("pi_test_race_1", 25000, brandUserID)
@@ -509,11 +509,7 @@ func TestBrandPortal_StripeWebhookConcurrentDelivery(t *testing.T) {
 	const n = 8
 	codes := make([]int, n)
 	hammer(t, n, func(i int) {
-		req := httptest.NewRequest("POST", "/brand/stripe-webhook", strings.NewReader(payload))
-		req.Header.Set("Content-Type", "application/json")
-		rr := httptest.NewRecorder()
-		server.handleStripeWebhook(rr, req)
-		codes[i] = rr.Code
+		codes[i] = postSignedStripeWebhook(server, "whsec_test", payload).Code
 	})
 
 	for i, c := range codes {
@@ -540,6 +536,7 @@ func TestBrandPortal_StripeWebhookConcurrentDelivery(t *testing.T) {
 // credit nothing and still return 200.
 func TestBrandPortal_StripeWebhookPreSeededLedgerRow(t *testing.T) {
 	server := newTestServer(t)
+	server.config.StripeWebhookSecret = "whsec_test"
 	_, brandUserID := brandRegister(t, server, "seeded@brand.com", "password1234", "SeededCo")
 
 	// A prior delivery already landed the ledger row and credited the balance.
@@ -551,11 +548,7 @@ func TestBrandPortal_StripeWebhookPreSeededLedgerRow(t *testing.T) {
 		t.Fatalf("seeding balance: %v", err)
 	}
 
-	req := httptest.NewRequest("POST", "/brand/stripe-webhook",
-		strings.NewReader(stripeWebhookPayload("pi_test_seeded_1", 25000, brandUserID)))
-	req.Header.Set("Content-Type", "application/json")
-	rr := httptest.NewRecorder()
-	server.handleStripeWebhook(rr, req)
+	rr := postSignedStripeWebhook(server, "whsec_test", stripeWebhookPayload("pi_test_seeded_1", 25000, brandUserID))
 
 	if rr.Code != http.StatusOK {
 		t.Errorf("duplicate delivery: expected 200, got %d", rr.Code)
@@ -577,17 +570,14 @@ func TestBrandPortal_StripeWebhookPreSeededLedgerRow(t *testing.T) {
 // silently swallowed when the brand_balance row is absent.
 func TestBrandPortal_StripeWebhookMissingBalanceRow(t *testing.T) {
 	server := newTestServer(t)
+	server.config.StripeWebhookSecret = "whsec_test"
 	_, brandUserID := brandRegister(t, server, "nobal@brand.com", "password1234", "NoBalCo")
 
 	if _, err := server.db.Exec("DELETE FROM brand_balance WHERE brand_user_id = ?", brandUserID); err != nil {
 		t.Fatalf("removing balance row: %v", err)
 	}
 
-	req := httptest.NewRequest("POST", "/brand/stripe-webhook",
-		strings.NewReader(stripeWebhookPayload("pi_test_nobal_1", 7700, brandUserID)))
-	req.Header.Set("Content-Type", "application/json")
-	rr := httptest.NewRecorder()
-	server.handleStripeWebhook(rr, req)
+	postSignedStripeWebhook(server, "whsec_test", stripeWebhookPayload("pi_test_nobal_1", 7700, brandUserID))
 
 	var balance int
 	err := server.db.QueryRow("SELECT balance_cents FROM brand_balance WHERE brand_user_id = ?", brandUserID).Scan(&balance)
@@ -641,6 +631,8 @@ func TestBrandPortal_CategoryIntel(t *testing.T) {
 		"discount_cents":     150,
 		"daily_budget_cents": 5000,
 	}, []*http.Cookie{cookie})
+	// Intel shows live deals only (BRN-6): approve the new deal
+	server.db.Exec("UPDATE brand_deals SET status = 'active', review_status = 'approved' WHERE competitor_product = 'Generic Cola 12pk'")
 
 	// Query category intel for "cola"
 	rr := doRequest(server.handleCategoryIntel, "GET", "/brand/category-intel/cola", nil, []*http.Cookie{cookie})
@@ -730,11 +722,11 @@ func TestBrandPortal_FoundingBadge(t *testing.T) {
 	// Register the first 10 brand users — all should get "founding" badge
 	for i := 0; i < 10; i++ {
 		email := fmt.Sprintf("founding%d@brand.com", i)
-		rr := doRequest(server.handleBrandRegister, "POST", "/brand/register", map[string]string{
+		rr := doRequestFromIP(server.handleBrandRegister, "/brand/register", map[string]string{
 			"email":        email,
 			"password":     "password1234",
 			"company_name": fmt.Sprintf("FoundingCo %d", i),
-		}, nil)
+		}, fmt.Sprintf("10.1.0.%d:1234", i+1)) // distinct address per sign-up (5/hour/IP limit)
 		if rr.Code != http.StatusOK {
 			t.Fatalf("Register founding user %d: expected 200, got %d", i, rr.Code)
 		}
@@ -745,11 +737,11 @@ func TestBrandPortal_FoundingBadge(t *testing.T) {
 	}
 
 	// The 11th user should NOT get the founding badge
-	rr := doRequest(server.handleBrandRegister, "POST", "/brand/register", map[string]string{
+	rr := doRequestFromIP(server.handleBrandRegister, "/brand/register", map[string]string{
 		"email":        "notfounding@brand.com",
 		"password":     "password1234",
 		"company_name": "LateCo",
-	}, nil)
+	}, "10.1.0.200:1234")
 	if rr.Code != http.StatusOK {
 		t.Fatalf("Register 11th user: expected 200, got %d", rr.Code)
 	}
@@ -1829,7 +1821,7 @@ func TestCategoryReport_PremiumTier(t *testing.T) {
 
 func TestBrandSubscription_GetAndSet(t *testing.T) {
 	server := newTestServer(t)
-	cookie, _ := brandRegister(t, server, "sub@example.com", "password123", "SubCo")
+	cookie, brandUserID := brandRegister(t, server, "sub@example.com", "password123", "SubCo")
 
 	// GET — default tier should be free
 	rr := doRequest(server.handleBrandSubscription, "GET", "/brand/subscription", nil, []*http.Cookie{cookie})
@@ -1841,16 +1833,15 @@ func TestBrandSubscription_GetAndSet(t *testing.T) {
 		t.Errorf("expected default tier=free, got %v", body["tier"])
 	}
 
-	// POST — upgrade to premium
+	// POST — a brand cannot grant itself premium (BRN-4)
 	rr = doRequest(server.handleBrandSubscription, "POST", "/brand/subscription",
 		map[string]string{"tier": "premium"}, []*http.Cookie{cookie})
-	if rr.Code != http.StatusOK {
-		t.Fatalf("POST subscription: expected 200, got %d: %s", rr.Code, rr.Body.String())
+	if rr.Code != http.StatusForbidden {
+		t.Fatalf("POST subscription premium: expected 403, got %d: %s", rr.Code, rr.Body.String())
 	}
-	body = parseJSON(rr)
-	if body["tier"] != "premium" {
-		t.Errorf("expected tier=premium after upgrade, got %v", body["tier"])
-	}
+
+	// Premium is granted out of band
+	server.db.Exec(`INSERT INTO brand_subscriptions (brand_user_id, tier) VALUES (?, 'premium')`, brandUserID)
 
 	// GET — should now be premium
 	rr = doRequest(server.handleBrandSubscription, "GET", "/brand/subscription", nil, []*http.Cookie{cookie})
@@ -2853,8 +2844,18 @@ func TestUpdateBrandDeal_SuccessfulUpdate(t *testing.T) {
 	newWhy := "Better taste, better price"
 	newAllergen := "Contains soy"
 
+	// BRN-9: status and content change in separate requests.
 	rr := doRequest(server.handleBrandDeals, "PUT", fmt.Sprintf("/brand/deals/%d", dealID), map[string]interface{}{
-		"status":           newStatus,
+		"status": newStatus,
+	}, []*http.Cookie{cookie})
+	if rr.Code != http.StatusOK {
+		t.Fatalf("expected 200 for status update, got %d: %s", rr.Code, rr.Body.String())
+	}
+	if body := parseJSON(rr); body["message"] != "Deal updated" {
+		t.Errorf("unexpected message: %v", body["message"])
+	}
+
+	rr = doRequest(server.handleBrandDeals, "PUT", fmt.Sprintf("/brand/deals/%d", dealID), map[string]interface{}{
 		"discount_cents":   newDiscount,
 		"daily_budget_cents": newBudget,
 		"why_bullets":      newWhy,
@@ -2865,9 +2866,11 @@ func TestUpdateBrandDeal_SuccessfulUpdate(t *testing.T) {
 		t.Fatalf("expected 200 for successful update, got %d: %s", rr.Code, rr.Body.String())
 	}
 	body := parseJSON(rr)
-	if body["message"] != "Deal updated" {
+	// BRN-9: a content edit on an approved deal sends it back to review.
+	if body["message"] != "Deal updated and sent for review. It is offline until approved." {
 		t.Errorf("unexpected message: %v", body["message"])
 	}
+	newStatus = "pending_review"
 
 	// Verify the fields actually changed in DB
 	var status, why, allergen string

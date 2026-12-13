@@ -131,6 +131,14 @@ func (s *SessionStore) DeleteSession(token string) {
 	}
 }
 
+// cleanExpiredBrandSessions removes brand portal sessions that can no longer
+// authenticate. Called periodically next to SessionStore.CleanExpired.
+func cleanExpiredBrandSessions(db dbExecer) {
+	if _, err := db.Exec("DELETE FROM brand_sessions WHERE expires_at <= ?", time.Now().UTC()); err != nil {
+		log.Printf("[warn] failed to clean expired brand sessions: %v", err)
+	}
+}
+
 // CleanExpired removes expired sessions. Called periodically.
 func (s *SessionStore) CleanExpired() {
 	if _, err := s.db.Exec("DELETE FROM sessions WHERE expires_at <= ?", time.Now().UTC()); err != nil {

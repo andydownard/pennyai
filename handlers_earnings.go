@@ -39,6 +39,10 @@ func (s *Server) handleEarnings(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	// The swapped item's name shows only when the item is on the caller's
+	// household list: swap_events.item_id was once client-chosen, so an old
+	// row can point at another household's item.
+	householdClause, householdArgs := householdItemsWhereClause(s.db, session.UserID)
 	query := `
 		SELECT sr.id, bd.offer_brand, bd.offer_product, bd.competitor_product,
 		       COALESCE(li.name, ''), sr.amount_cents, sr.status, sr.created_at,
@@ -47,10 +51,11 @@ func (s *Server) handleEarnings(w http.ResponseWriter, r *http.Request) {
 		FROM swap_rebates sr
 		JOIN brand_deals bd ON bd.id = sr.deal_id
 		LEFT JOIN swap_events se ON se.id = sr.swap_event_id
-		LEFT JOIN list_items li ON li.id = se.item_id
+		LEFT JOIN list_items li ON li.id = se.item_id AND li.` + householdClause + `
 		WHERE sr.user_id = ?
 	`
-	args := []interface{}{session.UserID}
+	// The join placeholders come first in the SQL, so their args come first.
+	args := append(householdArgs, session.UserID)
 
 	if daysFilter > 0 {
 		query += " AND sr.created_at >= datetime('now', ?)"

@@ -41,6 +41,8 @@ source .env && go run .
 
 Visit **http://localhost:8080** — you should see the login screen.
 
+Demo swap deals are not seeded by default. To see them locally, add `SEED_DEMO_DEALS=1` to `.env` (it is ignored on Railway). Without it, a boot pauses any demo deals seeded earlier. Brand deposits need `TEST_MODE=true` or real Stripe keys; without either, `POST /brand/deposit` answers 503.
+
 ## Running tests
 
 Tests don't need Clerk credentials. The Go suite runs on real PostgreSQL (the only database). Each test gets its own database cloned from a template built by the production schema. It needs a local server where your user may CREATE DATABASE; set `TEST_DATABASE_URL` to point elsewhere (default `postgres://localhost:5432/postgres?sslmode=disable`):
@@ -53,7 +55,9 @@ go test -race                 # detect concurrency bugs
 cd frontend && npx playwright test   # end-to-end; uses a throwaway local Postgres database and TEST_MODE=true
 ```
 
-CI runs the Go suite against a `postgres:16` service container, plus the frontend checks.
+CI runs four jobs: the Go suite against a `postgres:16` service container (race, vet, build, test ratio), the frontend checks (tsc, vitest, vite build), the brand portal build, and Playwright against a `postgres:16` service. `scripts/check-test-ratio.sh` counts git-tracked Go files; `scripts/test-postgres.sh` fails on any chunk that did not exit 0 and prints `bad chunks: N`.
+
+The Go test template seeds the demo swap deals itself, and the Playwright server sets `SEED_DEMO_DEALS=1`.
 
 ## How your API keys stay safe
 

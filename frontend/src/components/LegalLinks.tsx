@@ -7,14 +7,15 @@ export function LegalLinks() {
         href="https://groflo.io"
         target="_blank"
         rel="noopener noreferrer"
-        style={{ fontFamily: FONT, fontSize: FONT_2XS, color: 'var(--text-secondary)', textDecoration: 'none', marginTop: '48px', opacity: 0.7 }}
+        style={{ fontFamily: FONT, fontSize: FONT_2XS, color: 'var(--text-secondary)', textDecoration: 'none', marginTop: '48px' }}
       >
         Penny by <span style={{ fontWeight: 600 }}>Groflo</span>
       </a>
-      <div style={{ fontFamily: FONT, fontSize: FONT_2XS, color: 'var(--text-secondary)', marginTop: '12px', opacity: 0.6 }}>
-        <a href="/privacy" target="_blank" rel="noopener noreferrer" style={{ color: 'var(--text-secondary)', textDecoration: 'none' }}>Privacy</a>
+      {/* No opacity here: it took --text-secondary below 4.5:1. The underline marks these as links without colour. */}
+      <div style={{ fontFamily: FONT, fontSize: FONT_2XS, color: 'var(--text-secondary)', marginTop: '12px' }}>
+        <a href="/privacy" target="_blank" rel="noopener noreferrer" style={{ color: 'var(--text-secondary)', textDecoration: 'underline' }}>Privacy</a>
         {' · '}
-        <a href="/terms" target="_blank" rel="noopener noreferrer" style={{ color: 'var(--text-secondary)', textDecoration: 'none' }}>Terms</a>
+        <a href="/terms" target="_blank" rel="noopener noreferrer" style={{ color: 'var(--text-secondary)', textDecoration: 'underline' }}>Terms</a>
       </div>
     </>
   )

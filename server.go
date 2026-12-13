@@ -211,8 +211,11 @@ func bootProblems(cfg Config, getenv func(string) string) (fatal []string, warni
 		warnings = append(warnings, "CLERK_ENABLED is not 1 and TEST_MODE is off: nobody can sign in. Set CLERK_ENABLED=1 with CLERK_JWT_ISSUER and CLERK_AUTHORIZED_PARTIES.")
 	}
 
-	if cfg.WebhookBaseURL != "" && cfg.EmailWebhookSecret == "" && !cfg.TestMode {
-		warnings = append(warnings, "WEBHOOK_BASE_URL is set but EMAIL_WEBHOOK_SECRET is empty: every inbound email webhook is rejected. Set EMAIL_WEBHOOK_SECRET and add ?secret=... to the SendGrid Inbound Parse URL.")
+	if cfg.EmailWebhookSecret == "" && !cfg.TestMode {
+		warnings = append(warnings, "EMAIL_WEBHOOK_SECRET is empty: inbound email is rejected until it is set. Set EMAIL_WEBHOOK_SECRET and add ?secret=... to the SendGrid Inbound Parse URL.")
+	}
+	if cfg.StripeSecretKey != "" && cfg.StripeWebhookSecret == "" {
+		warnings = append(warnings, "STRIPE_SECRET_KEY is set but STRIPE_WEBHOOK_SECRET is empty: deposits will be charged but never credited. Set STRIPE_WEBHOOK_SECRET.")
 	}
 	return fatal, warnings
 }
@@ -339,6 +342,7 @@ func main() {
 		defer ticker.Stop()
 		for range ticker.C {
 			server.sessions.CleanExpired()
+			cleanExpiredBrandSessions(pgdb)
 		}
 	}()
 
@@ -647,11 +651,7 @@ func main() {
 	// Prune stale rate-limiter entries every 5 minutes
 	go func() {
 		for range time.Tick(5 * time.Minute) {
-			pruneTimeLimiter(&server.clerkExchangeIPLimiter, clerkExchangeWindow)
-			pruneBucketLimiter(&server.parseLimiter, time.Hour)
-			pruneBucketLimiter(&server.earningsUploadLimiter, time.Hour)
-			pruneBucketLimiter(&server.npsSubmitLimiter, time.Hour)
-			pruneTimeLimiter(&server.inviteLimiter, inviteLinkWindow)
+			pruneLimiters(server)
 		}
 	}()
 
@@ -682,5 +682,34 @@ func main() {
 	}()
 
 	log.Printf("Groflo is running on http://localhost:%s", cfg.Port)
-	log.Fatal(http.ListenAndServe(":"+cfg.Port, handler))
+	log.Fatal(newHTTPServer(":"+cfg.Port, handler).ListenAndServe())
+}
+
+// pruneLimiters drops stale entries from every rate-limiter map and from the
+// logo miss cache. main runs it every five minutes.
+func pruneLimiters(server *Server) {
+	pruneTimeLimiter(&server.clerkExchangeIPLimiter, clerkExchangeWindow)
+	pruneBucketLimiter(&server.parseLimiter, time.Hour)
+	pruneBucketLimiter(&server.earningsUploadLimiter, time.Hour)
+	pruneBucketLimiter(&server.npsSubmitLimiter, time.Hour)
+	pruneBucketLimiter(&server.placesLimiter, 24*time.Hour)
+	pruneTimeLimiter(&server.inviteLimiter, inviteLinkWindow)
+	pruneTimeLimiter(&brandLoginIPLimiter, 10*time.Minute)
+	pruneTimeLimiter(&receiptDayLimiter, 24*time.Hour)
+	pruneTimeLimiter(&receiptWeekLimiter, 7*24*time.Hour)
+	pruneTimeLimiter(&server.logoFetchLimiter, time.Minute)
+	server.pruneLogoMisses()
+}
+
+// newHTTPServer bounds how long a client may take to send its headers and how
+// long an idle keep-alive connection is held. It sets no ReadTimeout or
+// WriteTimeout: /api/list/stream is server-sent events and receipt and email
+// uploads can be slow on mobile.
+func newHTTPServer(addr string, h http.Handler) *http.Server {
+	return &http.Server{
+		Addr:              addr,
+		Handler:           h,
+		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       120 * time.Second,
+	}
 }

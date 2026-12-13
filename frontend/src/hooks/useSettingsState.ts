@@ -13,7 +13,7 @@
 // =============================================================================
 
 import { useState, useRef, useEffect } from 'react'
-import { fetchAPI } from '../api'
+import { fetchAPI, fetchAction } from '../api'
 import { track } from '../analytics'
 
 export interface UseSettingsStateOptions {
@@ -129,11 +129,15 @@ export function useSettingsState(options: UseSettingsStateOptions) {
     if (settingsSaving.current) { settingsQueued.current = true; return }
     settingsSaving.current = true
     try {
-      await fetchAPI('/api/settings', {
+      // fetchAPI resolves null on every failure and never rejects, so a failed save
+      // looked saved. fetchAction reports { ok, status }. A 401 is the
+      // session-expired handler's to announce, so the hook adds no toast for it.
+      const r = await fetchAction('/api/settings', {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ name: [settingsFirstNameRef.current.trim(), settingsLastNameRef.current.trim()].filter(Boolean).join(' '), address: settingsAddressRef.current.trim() }),
       })
+      if (!r.ok && r.status !== 401) showToastRef.current('Something went wrong. Try again.', 'error')
     } catch { showToastRef.current('Something went wrong. Try again.', 'error') }
     settingsSaving.current = false
     if (settingsQueued.current) { settingsQueued.current = false; doSettingsSave() }
@@ -186,24 +190,31 @@ export function useSettingsState(options: UseSettingsStateOptions) {
   // TOGGLE HANDLERS
   // =========================================================================
 
+  // Both toggles flip at once and PATCH. fetchAction never rejects: a failed save
+  // arrives as { ok: false }, so that is where the switch rolls back. A 401 is the
+  // session-expired handler's to announce, so no rollback toast is added for it.
   const toggleAutotune = () => {
     const next = !pennyAutotune
     setPennyAutotune(next)
-    fetchAPI('/api/settings', {
+    fetchAction('/api/settings', {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ penny_autotune: next }),
-    }).catch(() => { setPennyAutotune(!next); showToastRef.current('Something went wrong. Try again.', 'error') })
+    }).then(r => {
+      if (!r.ok && r.status !== 401) { setPennyAutotune(!next); showToastRef.current('Something went wrong. Try again.', 'error') }
+    })
   }
 
   const toggleStoreOrder = () => {
     const next = !storeOrderEnabled
     setStoreOrderEnabled(next)
-    fetchAPI('/api/settings', {
+    fetchAction('/api/settings', {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ store_order_enabled: next }),
-    }).catch(() => { setStoreOrderEnabled(!next); showToastRef.current('Something went wrong. Try again.', 'error') })
+    }).then(r => {
+      if (!r.ok && r.status !== 401) { setStoreOrderEnabled(!next); showToastRef.current('Something went wrong. Try again.', 'error') }
+    })
   }
 
   // =========================================================================

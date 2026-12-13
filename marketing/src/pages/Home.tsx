@@ -623,26 +623,6 @@ export default function Home() {
           <p className="section-subtitle" style={{ textAlign: 'center', margin: '0 auto 3rem', maxWidth: '560px' }}>
             Brands spend money to reach grocery shoppers. Penny puts that money back in your pocket through free products and deals.
           </p>
-          <div className="earn-flow">
-            <div className="earn-step">
-              <div className="earn-amount">$140/mo</div>
-              <div className="earn-label">Brands spend to reach your household</div>
-            </div>
-            <div className="earn-arrow" aria-hidden="true">
-              <svg width="24" height="24" viewBox="0 0 24 24" fill="none"><path d="M12 4l-1.41 1.41L16.17 11H4v2h12.17l-5.58 5.59L12 20l8-8-8-8z" fill="#35644F"/></svg>
-            </div>
-            <div className="earn-step earn-step-highlight">
-              <div className="earn-amount">$100/mo</div>
-              <div className="earn-label">Goes back to you as free products and deals</div>
-            </div>
-            <div className="earn-arrow" aria-hidden="true">
-              <svg width="24" height="24" viewBox="0 0 24 24" fill="none"><path d="M12 4l-1.41 1.41L16.17 11H4v2h12.17l-5.58 5.59L12 20l8-8-8-8z" fill="#35644F"/></svg>
-            </div>
-            <div className="earn-step">
-              <div className="earn-amount">30%</div>
-              <div className="earn-label">Extra earnings when you refer friends</div>
-            </div>
-          </div>
         </div>
       </section>
 

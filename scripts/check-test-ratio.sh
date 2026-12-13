@@ -12,18 +12,29 @@ if [[ "${1:-}" == "--ci" ]]; then
   CI_MODE=true
 fi
 
-# Count production Go lines (exclude test files, vendor, generated)
-PROD_LINES=$(find . -name '*.go' \
-  ! -name '*_test.go' \
-  ! -path './vendor/*' \
-  ! -path './.git/*' \
-  -exec cat {} + | wc -l | tr -d ' ')
-
-# Count test Go lines
-TEST_LINES=$(find . -name '*_test.go' \
-  ! -path './vendor/*' \
-  ! -path './.git/*' \
-  -exec cat {} + | wc -l | tr -d ' ')
+# Count the Go lines the repository owns: production (no test files, no vendor) and test.
+# Inside a git work tree that means the tracked files. A find would also count untracked trees
+# (agent worktrees under .claude/worktrees, Go files shipped inside node_modules) and the ratio
+# printed would not be the repo's. Outside git there is no tracked list, so walk the tree and
+# skip those trees.
+if [ "$(git rev-parse --is-inside-work-tree 2>/dev/null)" = "true" ]; then
+  PROD_LINES=$({ git ls-files -z -- '*.go' ':(exclude)*_test.go' ':(exclude)vendor' | xargs -0 cat || true; } | wc -l | tr -d ' ')
+  TEST_LINES=$({ git ls-files -z -- '*_test.go' ':(exclude)vendor' | xargs -0 cat || true; } | wc -l | tr -d ' ')
+else
+  PROD_LINES=$(find . -name '*.go' \
+    ! -name '*_test.go' \
+    ! -path './vendor/*' \
+    ! -path './.git/*' \
+    ! -path './.claude/*' \
+    ! -path '*/node_modules/*' \
+    -exec cat {} + | wc -l | tr -d ' ')
+  TEST_LINES=$(find . -name '*_test.go' \
+    ! -path './vendor/*' \
+    ! -path './.git/*' \
+    ! -path './.claude/*' \
+    ! -path '*/node_modules/*' \
+    -exec cat {} + | wc -l | tr -d ' ')
+fi
 
 # Calculate ratio
 if [ "$PROD_LINES" -eq 0 ]; then

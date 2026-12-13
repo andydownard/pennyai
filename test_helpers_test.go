@@ -9,6 +9,7 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"net/mail"
 	"net/textproto"
 	"net/url"
 	"strings"
@@ -61,6 +62,10 @@ func hammer(t *testing.T, n int, fn func(i int)) {
 // TEST HELPERS
 // =============================================================================
 
+// testEmailWebhookSecret is the EMAIL_WEBHOOK_SECRET every test server holds;
+// requests to /api/email carry it as ?secret=.
+const testEmailWebhookSecret = "test-email-webhook-secret"
+
 // newTestServer creates a Server with its own PostgreSQL database. Each test gets a fresh database -- no leaking state between
 // tests.
 func newTestServer(t *testing.T) *Server {
@@ -69,7 +74,7 @@ func newTestServer(t *testing.T) *Server {
 	_, pgdb := openTestDB(t)
 
 	server := &Server{
-		config:   Config{Port: "8080", AppBaseURL: "https://groflo.rallytasks.com", AnthropicAPIKey: "test-key", AdminClerkUserIDs: []string{testAdminClerkID}, BcryptCost: 4},
+		config:   Config{Port: "8080", AppBaseURL: "https://groflo.rallytasks.com", AnthropicAPIKey: "test-key", AdminClerkUserIDs: []string{testAdminClerkID}, BcryptCost: 4, EmailWebhookSecret: testEmailWebhookSecret},
 		db:       pgdb,
 		sessions: NewSessionStore(pgdb),
 		parseItems: func(apiKey, text string, images []string) ([]ParsedItem, error) {
@@ -221,10 +226,47 @@ func loginUser(t *testing.T, server *Server, phone string) (*http.Cookie, string
 	return &http.Cookie{Name: "session", Value: token}, user.ID
 }
 
-// doEmailRequest sends a multipart form request mimicking SendGrid Inbound Parse.
+// emailWebhookPath is /api/email with the test server's webhook secret.
+var emailWebhookPath = "/api/email?secret=" + url.QueryEscape(testEmailWebhookSecret)
+
+// authedSenderFields returns the SPF, dkim and envelope fields SendGrid posts
+// for mail that passes aligned SPF and DKIM for the From address. Empty when
+// From does not parse.
+func authedSenderFields(from string) map[string]string {
+	addr, err := mail.ParseAddress(strings.TrimSpace(from))
+	if err != nil {
+		return nil
+	}
+	a := strings.ToLower(addr.Address)
+	domain := a[strings.LastIndex(a, "@")+1:]
+	return map[string]string{
+		"SPF":      "pass",
+		"dkim":     "{@" + domain + " : pass}",
+		"envelope": `{"to":["penny@groflo.rallytasks.com"],"from":"` + a + `"}`,
+	}
+}
+
+// authedSenderForm is authedSenderFields(from) urlencoded, to append to a
+// hand-built form body.
+func authedSenderForm(from string) string {
+	v := url.Values{}
+	for k, val := range authedSenderFields(from) {
+		v.Set(k, val)
+	}
+	return v.Encode()
+}
+
+// doEmailRequest sends a form request mimicking SendGrid Inbound Parse, with
+// the webhook secret and authenticated-sender fields for From.
 func doEmailRequest(handler http.HandlerFunc, from, text string) *httptest.ResponseRecorder {
-	body := fmt.Sprintf("from=%s&text=%s", url.QueryEscape(from), url.QueryEscape(text))
-	req := httptest.NewRequest("POST", "/api/email", strings.NewReader(body))
+	form := url.Values{}
+	form.Set("from", from)
+	form.Set("text", text)
+	for k, v := range authedSenderFields(from) {
+		form.Set(k, v)
+	}
+	body := form.Encode()
+	req := httptest.NewRequest("POST", emailWebhookPath, strings.NewReader(body))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	rr := httptest.NewRecorder()
 	handler(rr, req)
@@ -237,6 +279,9 @@ func buildMultipartEmail(t *testing.T, buf *bytes.Buffer, from, text string, ima
 	w := multipart.NewWriter(buf)
 	w.WriteField("from", from)
 	w.WriteField("text", text)
+	for k, v := range authedSenderFields(from) {
+		w.WriteField(k, v)
+	}
 	for name, data := range images {
 		ct := "image/jpeg"
 		if strings.HasSuffix(name, ".png") {
