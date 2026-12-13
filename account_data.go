@@ -274,7 +274,7 @@ const accountExportSQL = `WITH me AS (SELECT * FROM users WHERE id = ?)
 SELECT json_build_object(
 	'exported_at', NOW(),
 	'profile', (SELECT json_build_object('name', me.name, 'email', me.email, 'address', me.address,
-		'joined', me.created_at, 'referral_code', me.referral_code) FROM me),
+		'joined', me.created_at, 'referral_code', me.referral_code, 'venmo_username', me.venmo_username) FROM me),
 	'settings', (SELECT json_build_object(
 		'learn_from_my_choices', me.penny_autotune = 1,
 		'show_sponsored_deals', me.penny_deals = 1,
@@ -307,6 +307,10 @@ SELECT json_build_object(
 		'issued_at', sr.issued_at) ORDER BY sr.id)
 		FROM swap_rebates sr JOIN me ON sr.user_id = me.id JOIN brand_deals bd ON bd.id = sr.deal_id
 		WHERE sr.status <> 'duplicate'), '[]'::json),
+	'payouts', COALESCE((SELECT json_agg(json_build_object(
+		'amount_cents', p.amount_cents, 'status', p.status, 'venmo_username', p.venmo_username,
+		'requested_at', p.created_at, 'settled_at', p.settled_at) ORDER BY p.id)
+		FROM payouts p JOIN me ON p.user_id = me.id), '[]'::json),
 	'receipts', COALESCE((SELECT json_agg(json_build_object(
 		'store', r.store_name, 'store_address', r.store_address, 'date', r.transaction_date,
 		'subtotal_cents', r.subtotal_cents, 'tax_cents', r.tax_cents, 'total_cents', r.total_cents,
@@ -580,8 +584,10 @@ func (s *Server) deleteAccount(userID, token string) error {
 			"UPDATE users SET clerk_user_id = NULL, email = '', referral_code = NULL, penny_autotune = 0 WHERE id = ?",
 			"DELETE FROM auth_methods WHERE user_id = ?",
 			"DELETE FROM account_exports WHERE user_id = ?",
-			// Its share links stop opening and housemates see its claims end.
+			// Its share links stop opening, its devices get no more household
+			// nudges, and housemates see its claims end.
 			"DELETE FROM shared_links WHERE user_id = ?",
+			"DELETE FROM push_subscriptions WHERE user_id = ?",
 			"UPDATE list_items SET claimed_by = NULL, claimed_at = NULL WHERE claimed_by = ?",
 		} {
 			if _, err := tx.Exec(q, userID); err != nil {
@@ -648,7 +654,7 @@ var accountTombstone = []string{
 	"referral_code = NULL", "clerk_user_id = NULL", "household_id = NULL", "profile_photo = ''",
 	"last_cleared_items = '[]'::jsonb", "onboarding_flags = '{}'::jsonb", "referral_source = ''",
 	"referred_by = ''", "nps_dismissed_at = ''", "sms_consent_at = NULL", "sms_consent_ip = ''",
-	"sms_consent_user_agent = ''", "last_email_reply_at = NULL",
+	"sms_consent_user_agent = ''", "last_email_reply_at = NULL", "venmo_username = ''",
 }
 
 // accountPurgeSQL runs in order, in one transaction, when a deletion is due;
@@ -677,6 +683,8 @@ var accountPurgeSQL = []string{
 	"DELETE FROM receipts r WHERE r.user_id = ? AND NOT EXISTS (SELECT 1 FROM swap_claims c WHERE c.receipt_id = r.id)",
 	"DELETE FROM receipt_uploads WHERE user_id = ?",
 	"UPDATE swap_rebates SET attachment_path = '' WHERE user_id = ? AND attachment_path <> ''",
+	// A settled payout keeps its amount, not where it went.
+	"UPDATE payouts SET venmo_username = '' WHERE user_id = ? AND status <> 'sending'",
 	// What Penny learned, and what the person told us.
 	"DELETE FROM user_signals WHERE user_id = ?",
 	"DELETE FROM penny_learnings WHERE scope = 'user' AND scope_id = ?",
@@ -701,6 +709,8 @@ var accountPurgeSQL = []string{
 	"DELETE FROM sessions WHERE user_id = ?",
 	"DELETE FROM auth_methods WHERE user_id = ?",
 	"DELETE FROM password_resets WHERE user_id = ?",
+	"DELETE FROM push_subscriptions WHERE user_id = ?",
+	"DELETE FROM household_nudges WHERE sender_id = ? OR recipient_id = ?",
 	"DELETE FROM account_merges WHERE surviving_user = ? OR merged_user = ?",
 	"DELETE FROM household_members WHERE user_id = ?",
 	"DELETE FROM invites WHERE created_by = ?",

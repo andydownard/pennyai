@@ -233,6 +233,9 @@ func TestAccountExport_FileHoldsOwnDataOnly(t *testing.T) {
 	adExec(t, server, "INSERT INTO swap_events (user_id, deal_id, item_id, action) VALUES (?, ?, 0, 'offered')", alex, seen)
 	adExec(t, server, "INSERT INTO swap_events (user_id, deal_id, item_id, action) VALUES (?, ?, 0, 'declined')", alex, seen)
 	adExec(t, server, "INSERT INTO receipts (user_id, image_hash, store_name, total_cents) VALUES (?, 'h1', 'Kroger Main St', 1234)", alex)
+	adExec(t, server, "UPDATE users SET venmo_username = 'alexm' WHERE id = ?", alex)
+	adExec(t, server, "INSERT INTO payouts (user_id, amount_cents, venmo_username, status) VALUES (?, 425, 'alexm', 'paid')", alex)
+	adExec(t, server, "INSERT INTO payouts (user_id, amount_cents, venmo_username, status) VALUES (?, 990, 'venmo-sam', 'paid')", sam)
 	adExec(t, server, "INSERT INTO penny_learnings (scope, scope_id, key, value) VALUES ('user', ?, 'shop_day', 'Thursday')", alex)
 	adExec(t, server, "INSERT INTO penny_learnings (scope, scope_id, key, value) VALUES ('user', ?, 'shop_day', 'Sunday-sam')", sam)
 	adExec(t, server, "INSERT INTO brand_preferences (user_id, product_category, brand) VALUES (?, 'milk', 'Horizon')", alex)
@@ -273,8 +276,9 @@ func TestAccountExport_FileHoldsOwnDataOnly(t *testing.T) {
 	raw := rr.Body.String()
 	var file struct {
 		Profile struct {
-			Name  string `json:"name"`
-			Email string `json:"email"`
+			Name          string `json:"name"`
+			Email         string `json:"email"`
+			VenmoUsername string `json:"venmo_username"`
 		} `json:"profile"`
 		Settings struct {
 			LearnFromMyChoices bool     `json:"learn_from_my_choices"`
@@ -299,6 +303,11 @@ func TestAccountExport_FileHoldsOwnDataOnly(t *testing.T) {
 			AmountCents int    `json:"amount_cents"`
 			Status      string `json:"status"`
 		} `json:"rebates"`
+		Payouts []struct {
+			AmountCents   int    `json:"amount_cents"`
+			Status        string `json:"status"`
+			VenmoUsername string `json:"venmo_username"`
+		} `json:"payouts"`
 		Receipts []struct {
 			Store      string `json:"store"`
 			TotalCents int    `json:"total_cents"`
@@ -315,7 +324,7 @@ func TestAccountExport_FileHoldsOwnDataOnly(t *testing.T) {
 	if err := json.Unmarshal([]byte(raw), &file); err != nil {
 		t.Fatalf("file is not JSON: %v\n%s", err, raw)
 	}
-	if file.Profile.Name != "Alex" || file.Profile.Email != "alex@example.com" {
+	if file.Profile.Name != "Alex" || file.Profile.Email != "alex@example.com" || file.Profile.VenmoUsername != "alexm" {
 		t.Errorf("profile %+v", file.Profile)
 	}
 	if file.Settings.LearnFromMyChoices || len(file.Settings.Allergies) != 1 || file.Settings.Allergies[0] != "shellfish" {
@@ -334,6 +343,9 @@ func TestAccountExport_FileHoldsOwnDataOnly(t *testing.T) {
 	if len(file.Rebates) != 1 || file.Rebates[0].AmountCents != 80 || file.Rebates[0].Status != "pending" {
 		t.Errorf("rebates %+v", file.Rebates)
 	}
+	if len(file.Payouts) != 1 || file.Payouts[0].AmountCents != 425 || file.Payouts[0].Status != "paid" || file.Payouts[0].VenmoUsername != "alexm" {
+		t.Errorf("payouts %+v, want only Alex's", file.Payouts)
+	}
 	if len(file.Receipts) != 1 || file.Receipts[0].Store != "Kroger Main St" || file.Receipts[0].TotalCents != 1234 {
 		t.Errorf("receipts %+v", file.Receipts)
 	}
@@ -345,7 +357,7 @@ func TestAccountExport_FileHoldsOwnDataOnly(t *testing.T) {
 	}
 	// Nothing of Sam's, no deal the shopper never saw, and no brand-side or
 	// sign-in fields.
-	for _, leak := range []string{"Sourdough", "sam@example.com", "Sunday-sam", "sesame-sam", sam,
+	for _, leak := range []string{"Sourdough", "sam@example.com", "Sunday-sam", "sesame-sam", "venmo-sam", sam,
 		"Unreleased Crunch", "Losing Bid", "outbid", "budget", "brand_user_id", "clerk", "phone", "token"} {
 		if strings.Contains(raw, leak) {
 			t.Errorf("file contains %q:\n%s", leak, raw)
@@ -592,9 +604,11 @@ func TestAccountDelete_SignsOutEverywhere(t *testing.T) {
 		t.Fatal(err)
 	}
 	second := &http.Cookie{Name: "session", Value: tok}
-	// Both sessions are live and cached before the delete.
+	// Both sessions are live and cached before the delete, and a phone takes
+	// household nudges.
 	adStatus(t, server, cookie)
 	adStatus(t, server, second)
+	adExec(t, server, "INSERT INTO push_subscriptions (endpoint, user_id, p256dh, auth) VALUES ('https://push.example/alex', ?, 'k', 'a')", alex)
 
 	_, ask := adAsk(server, cookie)
 	rr := doRequest(server.handleAccountDelete, "POST", "/api/account/delete", map[string]interface{}{"confirm": ask["confirm"]}, []*http.Cookie{cookie})
@@ -614,6 +628,9 @@ func TestAccountDelete_SignsOutEverywhere(t *testing.T) {
 	}
 	if n := adCount(t, server, "SELECT COUNT(*) FROM auth_methods WHERE user_id = ?", alex); n != 0 {
 		t.Errorf("%d auth methods left", n)
+	}
+	if n := adCount(t, server, "SELECT COUNT(*) FROM push_subscriptions WHERE user_id = ?", alex); n != 0 {
+		t.Errorf("the deleted account's phone still takes household nudges (%d subscriptions)", n)
 	}
 	if n := adCount(t, server, "SELECT COUNT(*) FROM users WHERE id = ? AND clerk_user_id IS NULL AND email = '' AND referral_code IS NULL", alex); n != 1 {
 		t.Errorf("Rally identity, email or referral code still attached")
@@ -928,6 +945,11 @@ func adFullAccount(t *testing.T, server *Server, userID, otherID string) (keptRe
 	adExec(t, server, "INSERT INTO receipt_uploads (user_id, pending_until) VALUES (?, NOW())", userID)
 	adExec(t, server, "INSERT INTO receipts (user_id, image_hash) VALUES (?, 'unclaimed')", userID)
 	adExec(t, server, "INSERT INTO redemptions (user_id, points, amount_cents) VALUES (?, 100, 1000)", userID)
+	adExec(t, server, "INSERT INTO push_subscriptions (endpoint, user_id, p256dh, auth) VALUES (?, ?, 'k', 'a')", "https://push.example/"+userID, userID)
+	adExec(t, server, "INSERT INTO household_nudges (kind, sender_id, recipient_id, sent_at) VALUES ('shopping', ?, ?, NOW())", userID, otherID)
+	adExec(t, server, "INSERT INTO household_nudges (kind, sender_id, recipient_id, sent_at) VALUES ('shopping', ?, ?, NOW())", otherID, userID)
+	adExec(t, server, "UPDATE users SET venmo_username = 'alexm' WHERE id = ?", userID)
+	adExec(t, server, "INSERT INTO payouts (user_id, amount_cents, venmo_username, status) VALUES (?, 425, 'alexm', 'paid')", userID)
 
 	deal := adHouseDeal(t, server, 80)
 	adExec(t, server, "INSERT INTO swap_events (user_id, deal_id, item_id, action) VALUES (?, ?, ?, 'offered')", userID, deal, item)
@@ -1005,6 +1027,8 @@ func TestAccountPurge_After30DaysKeepsOnlyMoneyRecords(t *testing.T) {
 		"SELECT COUNT(*) FROM receipt_uploads WHERE user_id = ?",
 		"SELECT COUNT(*) FROM swap_suppressions WHERE user_id = ?",
 		"SELECT COUNT(*) FROM swap_propagations WHERE adopter_user_id = ?",
+		"SELECT COUNT(*) FROM push_subscriptions WHERE user_id = ?",
+		"SELECT COUNT(*) FROM household_nudges WHERE sender_id = ? OR recipient_id = ?",
 		"SELECT COUNT(*) FROM swap_events WHERE user_id = ? AND action <> 'accepted'",
 		"SELECT COUNT(*) FROM receipts WHERE user_id = ? AND image_hash = 'unclaimed'",
 		"SELECT COUNT(*) FROM sessions WHERE user_id = ?",
@@ -1031,6 +1055,7 @@ func TestAccountPurge_After30DaysKeepsOnlyMoneyRecords(t *testing.T) {
 		{"SELECT COUNT(*) FROM receipts WHERE id = ?", []interface{}{keptReceipt}},
 		{"SELECT COUNT(*) FROM receipt_line_items WHERE id = ?", []interface{}{keptLine}},
 		{"SELECT COUNT(*) FROM redemptions WHERE user_id = ?", []interface{}{alex}},
+		{"SELECT COUNT(*) FROM payouts WHERE user_id = ? AND amount_cents = 425 AND venmo_username = ''", []interface{}{alex}},
 	} {
 		if n := adCount(t, server, c.q, c.args...); n != 1 {
 			t.Errorf("%s: %d rows, want the money record kept", c.q, n)
@@ -1050,7 +1075,7 @@ func TestAccountPurge_After30DaysKeepsOnlyMoneyRecords(t *testing.T) {
 	}
 	if n := adCount(t, server, `SELECT COUNT(*) FROM users WHERE id = ? AND email = '' AND name = '' AND display_name = '' AND address = ''
 		AND phone IS NULL AND clerk_user_id IS NULL AND referral_code IS NULL AND profile_photo = '' AND household_id IS NULL
-		AND onboarding_flags = '{}'::jsonb AND last_cleared_items = '[]'::jsonb`, alex); n != 1 {
+		AND onboarding_flags = '{}'::jsonb AND last_cleared_items = '[]'::jsonb AND venmo_username = ''`, alex); n != 1 {
 		t.Error("the users row still names the person")
 	}
 	if n := adCount(t, server, "SELECT COUNT(*) FROM account_deletions WHERE user_id = ? AND purged_at IS NOT NULL", alex); n != 1 {
@@ -1068,6 +1093,29 @@ func TestAccountPurge_After30DaysKeepsOnlyMoneyRecords(t *testing.T) {
 	// The job runs again without finding anything.
 	if n := server.purgeDueAccounts(); n != 0 {
 		t.Errorf("second run purged %d", n)
+	}
+}
+
+// A payout that fails after the delete puts its rebates back to their earlier
+// status. Even then a deleted account is never payable.
+func TestAccountDelete_RebateBackFromAFailedPayoutIsNeverPayable(t *testing.T) {
+	server := newTestServer(t)
+	_, alex := adShopper(t, server, "Alex")
+	_, sam := adShopper(t, server, "Sam")
+	adDeleteNow(t, server, alex)
+	for _, id := range []string{alex, sam} {
+		deal := adHouseDeal(t, server, 100)
+		ev := adAcceptedSwap(t, server, id, deal, 100, "pending")
+		adProve(t, server, id, deal, ev, time.Now().Add(-time.Hour))
+	}
+	payable := func(userID string) int {
+		return adCount(t, server, "SELECT COUNT(*) FROM swap_rebates sr WHERE sr.user_id = ? AND "+payableRebateSQL, userID, rebateHoldCutoff())
+	}
+	if n := payable(alex); n != 0 {
+		t.Errorf("a deleted account has %d payable rebates", n)
+	}
+	if n := payable(sam); n != 1 {
+		t.Errorf("a live account's due rebate is not payable (%d)", n)
 	}
 }
 
@@ -1147,6 +1195,9 @@ func TestAccountPurge_EveryUserColumnIsClassified(t *testing.T) {
 		"swap_rebates.user_id":         "money record: brand settlement and payouts",
 		"redemptions.user_id":          "money record: a points payout",
 		"swap_rebates.issued_by":       "the admin who paid it",
+		"payouts.requested_by":         "who asked for the payout: the word shopper, or an admin",
+		"payouts.sending_by":           "the admin sending it",
+		"payouts.settled_by":           "the admin who recorded the transfer",
 		"brand_deals.reviewed_by":      "the admin who reviewed a brand deal",
 		"invites.used_by":              "another member's invite, which now points at the emptied row",
 		"household_members.invited_by": "another member's row, which now points at the emptied row",

@@ -640,8 +640,11 @@ const grandfatheredRebateSQL = `(NOT sr.ledger_required AND NOT EXISTS (SELECT 1
 // collected from the brand's deposits (funded_at). Groflo never fronts brand
 // money: while the brand owes, the rebate stays coming, and it becomes
 // payable when a deposit covers it. House deals and grandfathered rows keep
-// the old rules. Its one placeholder takes rebateHoldCutoff().
-const payableRebateSQL = `(sr.payout_id IS NULL AND ((sr.status = 'pending' AND EXISTS (SELECT 1 FROM swap_claims sc
+// the old rules. An account that asked to be deleted is never paid, even when
+// a failed payout puts its rebates back. Its one placeholder takes
+// rebateHoldCutoff().
+const payableRebateSQL = `(sr.payout_id IS NULL AND NOT EXISTS (SELECT 1 FROM account_deletions ad WHERE ad.user_id = sr.user_id)
+	AND ((sr.status = 'pending' AND EXISTS (SELECT 1 FROM swap_claims sc
 	WHERE sc.swap_event_id = sr.swap_event_id AND sc.user_id = sr.user_id AND sc.status = 'verified'
 	AND sc.payout_held_until IS NOT NULL AND sc.payout_held_until <= NOW()))
 	OR (sr.status = 'verified' AND sr.verified_at IS NOT NULL AND sr.verified_at <= ?))
@@ -834,7 +837,7 @@ func handlePrivacyPolicy(w http.ResponseWriter, r *http.Request) {
 <p>We protect your data with encrypted connections (TLS), HttpOnly session cookies, and industry-standard server hardening. We do not store payment card numbers; Stripe does.</p>
 
 <h2>9. Your rights</h2>
-<p>You have the right to access, correct, export, or delete your personal data at any time. To get a copy of your data, open Settings and tap Download my data. We prepare a file with your profile, list, saved lists, swaps, rebates, receipt details, what Penny has learned about you and your settings. The download link works for 24 hours. To delete your account, open Settings and tap Delete my account. California residents have additional rights under the CCPA, including the right not to be discriminated against for exercising those rights. We do not sell or share personal information as those terms are defined under the CCPA. To exercise any other right, or if you cannot sign in, email <a href="mailto:privacy@groflo.io">privacy@groflo.io</a>.</p>
+<p>You have the right to access, correct, export, or delete your personal data at any time. To get a copy of your data, open Settings and tap Download my data. We prepare a file with your profile, list, saved lists, swaps, rebates, payouts, receipt details, what Penny has learned about you and your settings. The download link works for 24 hours. To delete your account, open Settings and tap Delete my account. California residents have additional rights under the CCPA, including the right not to be discriminated against for exercising those rights. We do not sell or share personal information as those terms are defined under the CCPA. To exercise any other right, or if you cannot sign in, email <a href="mailto:privacy@groflo.io">privacy@groflo.io</a>.</p>
 
 <h2>10. Children</h2>
 <p>Groflo is not for children under 13 and we do not knowingly collect data from children under 13.</p>
