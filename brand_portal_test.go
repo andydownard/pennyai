@@ -1655,20 +1655,17 @@ func TestCompetitiveIntel_ReturnsData(t *testing.T) {
 		t.Errorf("expected your_acceptance_rate ~0.4, got %v", yourRate)
 	}
 
-	// Category avg: (4+4)/(10+20) = 8/30 ≈ 0.267
-	catAvg := deal["category_avg_rate"].(float64)
-	if catAvg < 0.26 || catAvg > 0.28 {
-		t.Errorf("expected category_avg_rate ~0.267, got %v", catAvg)
+	// One other brand is in the category, so its numbers stay hidden
+	// (FIX_LIST row 15, brand_intel_floor.go): no pooled average, no count of
+	// its deals, and the rank only as a band (0.4 against its 0.2: rank 1).
+	if deal["category_avg_rate"].(float64) != 0 || deal["category_avg_hidden"] != true {
+		t.Errorf("category average with one rival: got %v hidden %v", deal["category_avg_rate"], deal["category_avg_hidden"])
 	}
-
-	// Competing deals: 2 total in category - 1 (self) = 1
-	if int(deal["competing_deals"].(float64)) != 1 {
-		t.Errorf("expected competing_deals 1, got %v", deal["competing_deals"])
+	if int(deal["competing_deals"].(float64)) != 0 || deal["competing_deals_hidden"] != true {
+		t.Errorf("competing deals with one rival: got %v hidden %v", deal["competing_deals"], deal["competing_deals_hidden"])
 	}
-
-	// Our deal has 0.4 rate vs competitor's 0.2, so we should be rank 1
-	if int(deal["category_rank"].(float64)) != 1 {
-		t.Errorf("expected category_rank 1 (best), got %v", deal["category_rank"])
+	if int(deal["category_rank"].(float64)) != 0 || deal["category_rank_band"] != "top 3" {
+		t.Errorf("rank with one rival: got %v band %v, want only the band top 3", deal["category_rank"], deal["category_rank_band"])
 	}
 
 	// Check category_summary
@@ -1680,8 +1677,8 @@ func TestCompetitiveIntel_ReturnsData(t *testing.T) {
 	if !ok {
 		t.Fatal("expected 'Dairy' in category_summary")
 	}
-	if int(dairy["total_deals"].(float64)) != 2 {
-		t.Errorf("expected Dairy total_deals 2, got %v", dairy["total_deals"])
+	if int(dairy["total_deals"].(float64)) != 0 || dairy["total_deals_hidden"] != true {
+		t.Errorf("Dairy total_deals with one rival: got %v hidden %v", dairy["total_deals"], dairy["total_deals_hidden"])
 	}
 	if int(dairy["your_deals"].(float64)) != 1 {
 		t.Errorf("expected Dairy your_deals 1, got %v", dairy["your_deals"])
@@ -1822,22 +1819,22 @@ func TestCategoryReport_PremiumTier(t *testing.T) {
 		t.Error("premium tier should not include upgrade_prompt")
 	}
 
-	// Validate decline reasons contain our test data
+	// These deals have no brand account and one shopper, so nothing passes the
+	// intel floor (FIX_LIST row 15): the arrays are there, and empty. The case
+	// with enough brands and shoppers is TestCategoryReport_PremiumEachNumberBehindTheFloor.
 	reasons, ok := body["top_decline_reasons"].([]interface{})
 	if !ok {
 		t.Fatal("top_decline_reasons should be an array")
 	}
-	if len(reasons) < 1 {
-		t.Error("expected at least one decline reason")
+	if len(reasons) != 0 {
+		t.Errorf("decline reasons from one shopper: got %v, want none", reasons)
 	}
-
-	// Validate subcategories is an array
 	subs, ok := body["subcategories"].([]interface{})
 	if !ok {
 		t.Fatal("subcategories should be an array")
 	}
-	if len(subs) < 1 {
-		t.Error("expected at least one subcategory")
+	if len(subs) != 0 {
+		t.Errorf("subcategories without another brand's live deal: got %v, want none", subs)
 	}
 }
 
