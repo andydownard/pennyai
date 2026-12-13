@@ -308,6 +308,13 @@ func ledgerSettle(tx *PGTx, swapEventID, provenCents int, enforce bool) (ledgerO
 	if err != nil {
 		return 0, 0, fmt.Errorf("load hold: %w", err)
 	}
+	// Lock order as at accept: the deal row, then the brand's ledger lock,
+	// then its balance (a released amount returns to the deal's budget).
+	if dealID > 0 {
+		if _, err := tx.Exec("SELECT 1 FROM brand_deals WHERE id = ? FOR UPDATE", dealID); err != nil {
+			return 0, 0, fmt.Errorf("lock deal %d: %w", dealID, err)
+		}
+	}
 	if err := lockBrandLedger(tx, brandUserID); err != nil {
 		return 0, 0, err
 	}
@@ -333,6 +340,9 @@ func ledgerSettle(tx *PGTx, swapEventID, provenCents int, enforce bool) (ledgerO
 		return 0, 0, fmt.Errorf("record release: %w", err)
 	}
 	if n, _ := res.RowsAffected(); n == 1 {
+		if err := returnSwapBudget(tx, swapEventID, dealID, capCents-paid); err != nil {
+			return 0, 0, err
+		}
 		if _, err := tx.Exec("UPDATE brand_balance SET balance_cents = balance_cents + ? WHERE brand_user_id = ?", capCents-paid, brandUserID); err != nil {
 			return 0, 0, fmt.Errorf("return unused hold: %w", err)
 		}
@@ -379,6 +389,23 @@ func markFundedRebates(q dbExecer, brandUserID int) error {
 	return nil
 }
 
+// returnSwapBudget gives a released swap rebate amount back to the deal's
+// budget (a swap accept spent fee + rebate from it; the fee stays spent).
+// A fully_free acceptance is skipped: its budget holds the rebate as a
+// reservation (reserved_until set), which its own release returns. Runs
+// before the brand_balance update, keeping the deal-then-balance lock order.
+func returnSwapBudget(tx *PGTx, swapEventID, dealID, cents int) error {
+	if cents <= 0 || dealID <= 0 {
+		return nil
+	}
+	if _, err := tx.Exec(`UPDATE brand_deals SET budget_spent_cents = GREATEST(budget_spent_cents - ?, 0)
+		WHERE id = ? AND EXISTS (SELECT 1 FROM swap_rebates sr WHERE sr.swap_event_id = ? AND sr.reserved_until IS NULL)`,
+		cents, dealID, swapEventID); err != nil {
+		return fmt.Errorf("return deal budget: %w", err)
+	}
+	return nil
+}
+
 // ledgerReleaseHold closes swapEventID's hold in full inside tx, if it is
 // still open (and, with onlyExpired, past its expiry and not protected by an
 // on-time receipt). Returns whether it released.
@@ -387,15 +414,18 @@ func ledgerReleaseHold(tx *PGTx, swapEventID int, onlyExpired bool) (bool, error
 	if onlyExpired {
 		cond = " AND h.hold_expires_at <= NOW() AND NOT " + holdProtectedSQL("h.swap_event_id", "h.hold_expires_at")
 	}
-	var brandUserID, capCents int
+	var brandUserID, dealID, capCents int
 	err := tx.QueryRow(`INSERT INTO brand_transactions (brand_user_id, type, amount_cents, description, deal_id, swap_event_id)
 		SELECT h.brand_user_id, 'hold_release', h.amount_cents, 'Hold released', h.deal_id, h.swap_event_id
 		FROM brand_transactions h WHERE h.swap_event_id = ? AND h.type = 'rebate_hold'`+cond+`
-		ON CONFLICT DO NOTHING RETURNING brand_user_id, amount_cents`, swapEventID).Scan(&brandUserID, &capCents)
+		ON CONFLICT DO NOTHING RETURNING brand_user_id, COALESCE(deal_id, 0), amount_cents`, swapEventID).Scan(&brandUserID, &dealID, &capCents)
 	if err == sql.ErrNoRows {
 		return false, nil
 	}
 	if err != nil {
+		return false, err
+	}
+	if err := returnSwapBudget(tx, swapEventID, dealID, capCents); err != nil {
 		return false, err
 	}
 	if _, err := tx.Exec("UPDATE brand_balance SET balance_cents = balance_cents + ? WHERE brand_user_id = ?", capCents, brandUserID); err != nil {
