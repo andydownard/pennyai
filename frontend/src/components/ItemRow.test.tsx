@@ -1,5 +1,5 @@
-// A brand swap's savings are not in hand until the shopper buys it: the badge
-// says "Saving", never "Saved".
+// A brand swap's money is not in hand until the receipt proves the buy: the
+// badge says "Up to $X back", never "Saved" (FIX_LIST 46).
 
 import { describe, it, expect, vi } from 'vitest'
 import { render, screen } from '@testing-library/react'
@@ -22,14 +22,14 @@ function renderRow(overrides: Partial<ListItem> = {}) {
 }
 
 describe('ItemRow swap badge', () => {
-  it('says Saving, not Saved', () => {
+  it('says up to the amount back, never saved', () => {
     renderRow()
-    expect(screen.getByText('Saving $1.50')).toBeInTheDocument()
-    expect(screen.queryByText(/^Saved/)).not.toBeInTheDocument()
+    expect(screen.getByText('Up to $1.50 back')).toBeInTheDocument()
+    expect(screen.queryByText(/Sav/)).not.toBeInTheDocument()
   })
 
   it('shows no badge without savings', () => {
     renderRow({ swap_savings_cents: 0 })
-    expect(screen.queryByText(/Saving/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/back/)).not.toBeInTheDocument()
   })
 })
