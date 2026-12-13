@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"database/sql"
 	"encoding/base64"
 	"fmt"
 	"image"
@@ -232,13 +233,23 @@ func (s *Server) retryEnrichItems(userID string) {
 		return
 	}
 
+	// changed notes whether any UPDATE below actually rewrote a row.
+	changed := false
+	wrote := func(res sql.Result, err error) error {
+		if err == nil {
+			if n, _ := res.RowsAffected(); n > 0 {
+				changed = true
+			}
+		}
+		return err
+	}
 	for _, item := range items {
 		// Re-parse each item individually via Claude
 		cmd, err := parseCommandWithClaude(s.config.AnthropicAPIKey, item.name, nil, "", "")
 		if err != nil {
 			log.Printf("[enrich-retry] failed for item %d (%s): %v", item.id, item.name, err)
 			// Mark as no longer needing enrichment after 1 failed retry
-			s.db.Exec("UPDATE list_items SET needs_enrichment = 0 WHERE id = ?", item.id)
+			wrote(s.db.Exec("UPDATE list_items SET needs_enrichment = 0 WHERE id = ?", item.id))
 			continue
 		}
 		if len(cmd.Items) > 0 {
@@ -252,22 +263,24 @@ func (s *Server) retryEnrichItems(userID string) {
 			if dept == "" {
 				dept = "Other"
 			}
-			_, err := s.db.Exec(
+			err := wrote(s.db.Exec(
 				"UPDATE list_items SET name = ?, department = ?, brand = ?, emoji = ?, needs_enrichment = 0 WHERE id = ?",
 				name, dept, p.Brand, emoji, item.id,
-			)
+			))
 			if err != nil {
 				log.Printf("[enrich-retry] update error for item %d: %v", item.id, err)
 			} else {
 				log.Printf("[enrich-retry] enriched item %d: %s → %s (%s)", item.id, item.name, name, dept)
 			}
 		} else {
-			s.db.Exec("UPDATE list_items SET needs_enrichment = 0 WHERE id = ?", item.id)
+			wrote(s.db.Exec("UPDATE list_items SET needs_enrichment = 0 WHERE id = ?", item.id))
 		}
 	}
-	// Every branch above rewrote a row (new xmin), so clients must reload or
-	// their next versioned swipe delete is refused for a change never shown.
-	s.broadcastListUpdate(getUserHouseholdID(s.db, userID), userID)
+	// A rewritten row has a new xmin, so clients must reload or their next
+	// versioned swipe delete is refused for a change never shown.
+	if changed {
+		s.broadcastListUpdate(getUserHouseholdID(s.db, userID), userID)
+	}
 }
 
 // checkImageDimensions analyzes base64 image data for AI-generation signals.

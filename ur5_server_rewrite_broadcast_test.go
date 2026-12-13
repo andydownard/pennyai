@@ -63,6 +63,30 @@ func TestRetryEnrichItems_NothingPendingNoBroadcast(t *testing.T) {
 	}
 }
 
+// A retry whose update touches no row (the item was deleted while the model
+// call ran) changed nothing, so it tells no one to reload.
+func TestRetryEnrichItems_NoRowChangedNoBroadcast(t *testing.T) {
+	server := newTestServer(t)
+	_, userID := loginPhonelessUser(t, server, "UR5 05")
+	itemID := createListItem(t, server.db, userID, "yoghurt", "Other")
+	server.db.Exec("UPDATE list_items SET needs_enrichment = 1 WHERE id = ?", itemID)
+	ai := l28StubAI(t, server)
+	stream := l28Stream(server, userID)
+
+	done := make(chan struct{})
+	go func() { server.retryEnrichItems(userID); close(done) }()
+	ai.awaitHit(t)
+	server.db.Exec("DELETE FROM list_items WHERE id = ?", itemID)
+	ai.release()
+	<-done
+
+	select {
+	case m := <-stream.ch:
+		t.Fatalf("unexpected frame when no row changed: %q", m)
+	case <-time.After(200 * time.Millisecond):
+	}
+}
+
 func TestBrandResolve_BroadcastsListUpdate(t *testing.T) {
 	server := newTestServer(t)
 	cookie, userID := loginPhonelessUser(t, server, "UR5 03")
