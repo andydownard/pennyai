@@ -45,8 +45,8 @@ func reb3Offer(t *testing.T, server *Server, userID, itemName string, d reb3Deal
 	}
 	dealID, _ = res.LastInsertId()
 	if _, err := server.db.Exec(
-		"INSERT INTO swap_events (user_id, deal_id, item_id, action) VALUES (?, ?, ?, 'offered')",
-		userID, dealID, itemID); err != nil {
+		"INSERT INTO swap_events (user_id, deal_id, item_id, action, item_key) VALUES (?, ?, ?, 'offered', ?)",
+		userID, dealID, itemID, offerItemKey(itemName, "")); err != nil {
 		t.Fatalf("seeding offer for %s: %v", itemName, err)
 	}
 	return itemID, dealID

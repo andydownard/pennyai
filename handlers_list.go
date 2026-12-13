@@ -227,7 +227,7 @@ func (s *Server) handleListSwaps(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	whereClause, whereArgs := householdItemsWhereClause(s.db, session.UserID)
+	whereClause, whereArgs := liveHouseholdItemsSQL("li.user_id", session.UserID)
 	args := append([]interface{}{session.UserID}, whereArgs...)
 	rows, err := s.db.Query(`
 		SELECT se.item_id, se.deal_id,
@@ -238,7 +238,7 @@ func (s *Server) handleListSwaps(w http.ResponseWriter, r *http.Request) {
 		       bd.why_bullets, bd.allergen_notes,
 		       bd.deal_type, bd.quantity_offered, bd.trial_product_name, bd.trial_size, bd.campaign_tag,
 		       COALESCE(bd.ends_at,''), bd.require_verified_identity,
-		       li.name, COALESCE(li.brand, '')
+		       COALESCE(se.item_key, ''), li.name, COALESCE(li.brand, '')
 		FROM swap_events se
 		JOIN brand_deals bd ON bd.id = se.deal_id
 		JOIN list_items li ON li.id = se.item_id AND li.checked = 0
@@ -253,7 +253,7 @@ func (s *Server) handleListSwaps(w http.ResponseWriter, r *http.Request) {
 		      AND se2.action IN ('accepted', 'declined')
 		      AND se2.id > se.id
 		  )
-		  AND li.`+whereClause+`
+		  AND `+whereClause+`
 		ORDER BY se.created_at DESC
 	`, args...)
 	if err != nil {
@@ -263,6 +263,7 @@ func (s *Server) handleListSwaps(w http.ResponseWriter, r *http.Request) {
 	type restored struct {
 		ps                      PendingSwap
 		requireVerifiedIdentity int
+		itemKey                 string
 		itemName, itemBrand     string
 	}
 	var found []restored
@@ -277,7 +278,7 @@ func (s *Server) handleListSwaps(w http.ResponseWriter, r *http.Request) {
 			&ps.OfferUnitPrice, &ps.OriginalUnitPrice,
 			&whyJSON, &allergen,
 			&ps.DealType, &ps.QuantityOffered, &ps.TrialProductName, &ps.TrialSize, &ps.CampaignTag,
-			&ps.EndsAt, &rs.requireVerifiedIdentity, &rs.itemName, &rs.itemBrand,
+			&ps.EndsAt, &rs.requireVerifiedIdentity, &rs.itemKey, &rs.itemName, &rs.itemBrand,
 		); err != nil {
 			log.Printf("[swaps] scan error: %v", err)
 			continue
@@ -294,12 +295,13 @@ func (s *Server) handleListSwaps(w http.ResponseWriter, r *http.Request) {
 	swaps := []PendingSwap{}
 	for _, rs := range found {
 		ps := rs.ps
-		if !dealMatchesItem(ps.CompetitorProduct, rs.itemBrand, rs.itemName) {
+		// The offer stands only on the item revision it was made on.
+		if rs.itemKey != offerItemKey(rs.itemName, rs.itemBrand) || !dealMatchesItem(ps.CompetitorProduct, rs.itemBrand, rs.itemName) {
 			continue
 		}
 		if !swapEligible(s.db, session.UserID, viewer, swapDealGate{
 			id: ps.DealID, dealType: ps.DealType, allergenNotes: ps.AllergenWarning,
-			offerProduct: ps.OfferProduct, offerBrand: ps.OfferBrand,
+			offerProduct: ps.OfferProduct, offerBrand: ps.OfferBrand, trialProductName: ps.TrialProductName,
 			requireVerifiedIdentity: rs.requireVerifiedIdentity,
 		}) {
 			continue
@@ -1652,7 +1654,7 @@ func sharedListSnapshot(q dbExecer, userID string) (string, error) {
 	if err := q.QueryRow("SELECT COALESCE(name, '') FROM users WHERE id = ?", userID).Scan(&snap.SharerName); err != nil {
 		return "", err
 	}
-	whereClause, whereArgs := householdItemsWhereClause(q, userID)
+	whereClause, whereArgs := liveHouseholdItemsSQL("user_id", userID)
 	rows, err := q.Query(
 		"SELECT name, COALESCE(brand, ''), COALESCE(department, ''), COALESCE(quantity, 1), checked FROM list_items WHERE "+whereClause+" ORDER BY name",
 		whereArgs...,

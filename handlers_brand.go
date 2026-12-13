@@ -819,7 +819,7 @@ func (s *Server) handleCategoryIntel(w http.ResponseWriter, r *http.Request) {
 	if !requireMethod(w, r, http.MethodGet) {
 		return
 	}
-	_, ok := s.requireBrandSession(w, r)
+	bs, ok := s.requireBrandSession(w, r)
 	if !ok {
 		return
 	}
@@ -838,35 +838,48 @@ func (s *Server) handleCategoryIntel(w http.ResponseWriter, r *http.Request) {
 	// the category keyword). Only active deals count: pending, rejected and
 	// paused deals stay private to their brand. LIKE wildcards in the term are
 	// matched literally. A brand sees category totals only, never another
-	// brand's per-deal counts, and nothing when fewer than
-	// minAggregateShoppers shoppers are in the group.
+	// brand's per-deal counts. The caller's own deals are left out, and the
+	// rest count only when they come from at least two other brands, so a
+	// narrow search cannot single out one rival's deal. Each total is shown
+	// only when at least minAggregateShoppers different shoppers are behind
+	// that action.
 	likeTerm := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(strings.ToLower(category))
-	var accepted, offered, shoppers int
+	var accepted, offered, acceptShoppers, offerShoppers, brands int
 	if err := s.db.QueryRow(`
 		SELECT COUNT(CASE WHEN se.action = 'accepted' THEN 1 END),
 			   COUNT(CASE WHEN se.action = 'offered' THEN 1 END),
-			   COUNT(DISTINCT se.user_id)
+			   COUNT(DISTINCT CASE WHEN se.action = 'accepted' THEN se.user_id END),
+			   COUNT(DISTINCT CASE WHEN se.action = 'offered' THEN se.user_id END),
+			   COUNT(DISTINCT COALESCE(bd.brand_user_id, 0))
 		FROM brand_deals bd
-		JOIN swap_events se ON se.deal_id = bd.id
-		WHERE bd.competitor_product ILIKE ? ESCAPE '\' AND bd.status = 'active'`, "%"+likeTerm+"%",
-	).Scan(&accepted, &offered, &shoppers); err != nil {
+		JOIN swap_events se ON se.deal_id = bd.id AND se.action IN ('offered', 'accepted')
+		WHERE bd.competitor_product ILIKE ? ESCAPE '\' AND bd.status = 'active'
+		  AND COALESCE(bd.brand_user_id, 0) <> ?`, "%"+likeTerm+"%", bs.BrandUserID,
+	).Scan(&accepted, &offered, &acceptShoppers, &offerShoppers, &brands); err != nil {
 		dbError(w, err, "Failed to query category intel")
 		return
 	}
-	suppressed := shoppers < minAggregateShoppers
+	// suppressed: nothing in the category may be shown. swap_outs_suppressed:
+	// offers may be shown but too few shoppers accepted to show that count.
+	suppressed := brands < minIntelBrands || offerShoppers < minAggregateShoppers
+	swapOutsSuppressed := suppressed || acceptShoppers < minAggregateShoppers
 	if suppressed {
-		accepted, offered = 0, 0
+		offered = 0
+	}
+	if swapOutsSuppressed {
+		accepted = 0
 	}
 
 	// top_brands and details stay in the reply, always empty, for clients
 	// that read them.
 	writeJSON(w, http.StatusOK, map[string]interface{}{
-		"category":        category,
-		"total_swap_outs": accepted,
-		"total_offered":   offered,
-		"suppressed":      suppressed,
-		"top_brands":      []struct{}{},
-		"details":         []struct{}{},
+		"category":             category,
+		"total_swap_outs":      accepted,
+		"total_offered":        offered,
+		"suppressed":           suppressed,
+		"swap_outs_suppressed": swapOutsSuppressed,
+		"top_brands":           []struct{}{},
+		"details":              []struct{}{},
 	})
 }
 

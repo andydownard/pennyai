@@ -13,8 +13,6 @@ import (
 // handleSwapAction processes swap accept/decline requests.
 // Returns true if handled (caller should return), false if not a swap request.
 func (s *Server) handleSwapAction(w http.ResponseWriter, req ParseAndAddRequest, session Session) {
-	hhIDs, _ := getHouseholdUserIDs(s.db, session.UserID)
-	whereClause, whereArgs := householdItemsWhereClause(s.db, session.UserID, hhIDs)
 	resp := ParseResponse{Items: []ListItem{}, Skipped: []SkippedItem{}}
 
 	if req.Text == "accept_swap" {
@@ -90,11 +88,20 @@ func (s *Server) handleSwapAction(w http.ResponseWriter, req ParseAndAddRequest,
 		// The item must be on the caller's household list (REB-1). Any error,
 		// including no row, fails closed before anything is written.
 		// It must also be unchanged since the offer: still unchecked and still
-		// the product the deal swaps out. FOR UPDATE holds it that way until
-		// the swap is written.
+		// the product the deal swaps out. Membership is checked in this
+		// statement, not from a list read before the transaction: the item is
+		// locked for update, and the caller's and the owner's users rows for
+		// share, so nobody can leave or join a household until the swap is
+		// written.
 		var itemName, itemBrand string
-		itemArgs := append([]interface{}{req.SwapItemID}, whereArgs...)
-		if err := tx.QueryRow("SELECT name, COALESCE(brand, '') FROM list_items WHERE id = ? AND checked = 0 AND "+whereClause+" FOR UPDATE", itemArgs...).Scan(&itemName, &itemBrand); err != nil {
+		if err := tx.QueryRow(`SELECT li.name, COALESCE(li.brand, '')
+			FROM list_items li
+			JOIN users owner ON owner.id = li.user_id
+			JOIN users me ON me.id = ?
+			WHERE li.id = ? AND li.checked = 0
+			  AND (li.user_id = me.id OR (me.household_id IS NOT NULL AND owner.household_id = me.household_id))
+			FOR UPDATE OF li FOR SHARE OF owner, me`,
+			session.UserID, req.SwapItemID).Scan(&itemName, &itemBrand); err != nil {
 			writeBadRequest(w, "Deal no longer available")
 			return
 		}
@@ -103,19 +110,21 @@ func (s *Server) handleSwapAction(w http.ResponseWriter, req ParseAndAddRequest,
 			return
 		}
 
-		// Penny must have offered exactly this deal on exactly this item to this
-		// user, and the user must not have declined it since (REB-1).
+		// Penny must have offered exactly this deal on exactly this item, at
+		// its current revision (offerItemKey), to this user, and the user must
+		// not have declined it since (REB-1).
 		var offered int
 		if err := tx.QueryRow(
 			`SELECT 1 FROM swap_events se
 			 WHERE se.user_id = ? AND se.deal_id = ? AND se.item_id = ? AND se.action = 'offered'
+			   AND se.item_key = ?
 			   AND NOT EXISTS (
 			     SELECT 1 FROM swap_events se2
 			     WHERE se2.user_id = se.user_id AND se2.deal_id = se.deal_id AND se2.item_id = se.item_id
 			       AND se2.action = 'declined' AND se2.id > se.id
 			   )
 			 LIMIT 1`,
-			session.UserID, req.SwapDealID, req.SwapItemID,
+			session.UserID, req.SwapDealID, req.SwapItemID, offerItemKey(itemName, itemBrand),
 		).Scan(&offered); err != nil {
 			writeBadRequest(w, "Deal no longer available")
 			return
@@ -140,7 +149,7 @@ func (s *Server) handleSwapAction(w http.ResponseWriter, req ParseAndAddRequest,
 		}
 		if !swapEligible(tx, session.UserID, viewer, swapDealGate{
 			id: req.SwapDealID, dealType: dealType, allergenNotes: allergenNotes,
-			offerProduct: offerProduct, offerBrand: offerBrand,
+			offerProduct: offerProduct, offerBrand: offerBrand, trialProductName: trialProductName,
 			requireVerifiedIdentity: requireVerifiedIdentity,
 		}) {
 			writeBadRequest(w, "Deal no longer available")
@@ -236,9 +245,9 @@ func (s *Server) handleSwapAction(w http.ResponseWriter, req ParseAndAddRequest,
 				if qty < 2 {
 					qty = 2
 				}
-				updateArgs := append([]interface{}{offerProduct, offerBrand, qty, req.SwapItemID}, whereArgs...)
+				updateArgs := []interface{}{offerProduct, offerBrand, qty, req.SwapItemID}
 				res, err := tx.Exec(
-					"UPDATE list_items SET name = ?, brand = ?, quantity = ? WHERE id = ? AND checked = 0 AND "+whereClause,
+					"UPDATE list_items SET name = ?, brand = ?, quantity = ? WHERE id = ? AND checked = 0", // the item and its household are locked above
 					updateArgs...,
 				)
 				if err != nil {
@@ -274,9 +283,9 @@ func (s *Server) handleSwapAction(w http.ResponseWriter, req ParseAndAddRequest,
 				}
 				_ = freeResult
 			default:
-				updateArgs := append([]interface{}{offerProduct, offerBrand, req.SwapItemID}, whereArgs...)
+				updateArgs := []interface{}{offerProduct, offerBrand, req.SwapItemID}
 				res, err := tx.Exec(
-					"UPDATE list_items SET name = ?, brand = ? WHERE id = ? AND checked = 0 AND "+whereClause,
+					"UPDATE list_items SET name = ?, brand = ? WHERE id = ? AND checked = 0", // the item and its household are locked above
 					updateArgs...,
 				)
 				if err != nil {
@@ -292,9 +301,9 @@ func (s *Server) handleSwapAction(w http.ResponseWriter, req ParseAndAddRequest,
 
 			// Record savings on the swapped list item
 			if dealType != "trial" && dealType != "fully_free" {
-				savingsArgs := append([]interface{}{discountCents, req.SwapItemID}, whereArgs...)
+				savingsArgs := []interface{}{discountCents, req.SwapItemID}
 				if _, err := tx.Exec(
-					"UPDATE list_items SET swap_savings_cents = ? WHERE id = ? AND "+whereClause,
+					"UPDATE list_items SET swap_savings_cents = ? WHERE id = ?",
 					savingsArgs...,
 				); err != nil {
 					log.Printf("[swaps] failed to set swap_savings_cents on item %d: %v", req.SwapItemID, err)

@@ -768,10 +768,11 @@ func (s *Server) processSegmentAnalysis() {
 	var userSegments []userSegment
 
 	rows, err := s.db.Query(`
-		SELECT scope_id, value
-		FROM penny_learnings
-		WHERE scope = 'user' AND key = 'price_sensitivity' AND value != ''
-	`)
+		SELECT pl.scope_id, pl.value
+		FROM penny_learnings pl
+		JOIN users u ON u.id = pl.scope_id AND COALESCE(u.penny_autotune, 0) = 1
+		WHERE pl.scope = 'user' AND pl.key = 'price_sensitivity' AND pl.value != ''
+	`) // learning off: their learned facts are not read
 	if err != nil {
 		log.Printf("[segment] failed to query penny_learnings: %v", err)
 		return

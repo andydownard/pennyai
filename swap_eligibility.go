@@ -26,6 +26,7 @@ type swapDealGate struct {
 	allergenNotes           string
 	offerProduct            string
 	offerBrand              string
+	trialProductName        string // the product a trial deal adds to the list
 	requireVerifiedIdentity int
 }
 
@@ -49,7 +50,8 @@ func swapEligible(q dbExecer, userID string, v swapViewer, d swapDealGate) bool 
 	if !v.ok || !v.optedIn {
 		return false
 	}
-	if dealBlockedByAllergens(v.allergens, d.allergenNotes, d.offerProduct, d.offerBrand) {
+	// The text checked covers every product the swap puts on the list.
+	if dealBlockedByAllergens(v.allergens, d.allergenNotes, d.offerProduct+" "+d.trialProductName, d.offerBrand) {
 		return false
 	}
 	if d.dealType == "fully_free" && fullyFreeBlocked(q, userID, d.id, d.requireVerifiedIdentity) {
@@ -70,19 +72,54 @@ func dealMatchesItem(competitorProduct, itemBrand, itemName string) bool {
 		strings.Contains(strings.ToLower(itemName), competitor)
 }
 
+// liveHouseholdItemsSQL is a WHERE fragment for col (a list_items.user_id
+// column) that matches items owned by userID or by a current member of
+// userID's household. Membership is resolved inside the same statement as
+// the items it filters, never from a list read earlier, so someone who has
+// left the household drops out at once.
+func liveHouseholdItemsSQL(col, userID string) (string, []interface{}) {
+	return "(" + col + " = ? OR " + col + ` IN (SELECT hm.user_id FROM household_members hm
+		WHERE hm.household_id = (SELECT household_id FROM users WHERE id = ? AND household_id IS NOT NULL)))`,
+		[]interface{}{userID, userID}
+}
+
+// offerItemKey is the revision of a list item an offer is bound to: its name
+// and brand as they were when Penny offered the swap. Restore and accept
+// refuse an offer whose item no longer has the same key, so an edit such as
+// "milk" to "oat milk" is never overwritten by an old swap.
+func offerItemKey(name, brand string) string {
+	return strings.ToLower(strings.TrimSpace(name)) + "\x1f" + strings.ToLower(strings.TrimSpace(brand))
+}
+
 // sponsoredDealsBackfill names the one-time data migration that turned "Show
 // sponsored deals" on for every user who existed before the default changed.
 const sponsoredDealsBackfill = "penny_deals_default_on_2026_12_13"
 
 // sponsoredDealsDefaultOn makes "Show sponsored deals" on by default (owner
-// decision 2026-12-13). New users get it from the column default. Existing
-// users are turned on once: the data_migrations row is claimed in the same
-// transaction as the update, so a later boot, or a concurrent one, never
-// flips back on a user who has since turned it off.
+// decision 2026-12-13). New users get it where they are created
+// (upsertClerkUser, createPhonelessTestUser); the column itself is never
+// altered. Existing users are turned on once: the data_migrations row is
+// claimed in the same transaction as the update, so a later boot, or a
+// concurrent one, never flips back on a user who has since turned it off.
 func sponsoredDealsDefaultOn(db *sql.DB) error {
-	if _, err := db.Exec("ALTER TABLE users ALTER COLUMN penny_deals SET DEFAULT 1"); err != nil {
-		return err
-	}
+	return runDataMigrationOnce(db, sponsoredDealsBackfill, "UPDATE users SET penny_deals = 1 WHERE penny_deals <> 1")
+}
+
+// shareInvitesExpiry names the one-time data migration that expired every
+// unused invite a list share link ever carried. Those codes were shown to
+// whoever opened the link; the join claim also refuses them.
+const shareInvitesExpiry = "expire_share_link_invites_2026_12_13"
+
+func expireShareLinkInvites(db *sql.DB) error {
+	return runDataMigrationOnce(db, shareInvitesExpiry, `UPDATE invites SET expires_at = NOW()
+		WHERE used_by IS NULL AND expires_at > NOW()
+		  AND code IN (SELECT invite_code FROM shared_links WHERE COALESCE(invite_code, '') <> '')`)
+}
+
+// runDataMigrationOnce runs stmt the first time name is seen, ever. The
+// data_migrations row is claimed in the same transaction as stmt, so a later
+// or concurrent boot never runs it again.
+func runDataMigrationOnce(db *sql.DB, name, stmt string) error {
 	if _, err := db.Exec(`CREATE TABLE IF NOT EXISTS data_migrations (
 		name       TEXT PRIMARY KEY,
 		applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
@@ -94,14 +131,14 @@ func sponsoredDealsDefaultOn(db *sql.DB) error {
 		return err
 	}
 	defer tx.Rollback()
-	res, err := tx.Exec("INSERT INTO data_migrations (name) VALUES ('" + sponsoredDealsBackfill + "') ON CONFLICT DO NOTHING")
+	res, err := tx.Exec("INSERT INTO data_migrations (name) VALUES ($1) ON CONFLICT DO NOTHING", name)
 	if err != nil {
 		return err
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
 		return nil // already applied
 	}
-	if _, err := tx.Exec("UPDATE users SET penny_deals = 1 WHERE penny_deals <> 1"); err != nil {
+	if _, err := tx.Exec(stmt); err != nil {
 		return err
 	}
 	return tx.Commit()

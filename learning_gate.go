@@ -22,6 +22,35 @@ func learningOn(q dbExecer, userID string) bool {
 	return on == 1
 }
 
+// lockLearner locks userID's users row until tx ends and reports whether
+// learning is on. Every write of a learned fact about one user, and forget,
+// takes this lock first, so a forget and a learning write never interleave:
+// a write that runs after a forget sees the fact as forgotten.
+func lockLearner(tx dbExecer, userID string) bool {
+	var on int
+	if err := tx.QueryRow("SELECT COALESCE(penny_autotune, 0) FROM users WHERE id = ? FOR UPDATE", userID).Scan(&on); err != nil {
+		return false
+	}
+	return on == 1
+}
+
+// withLearner runs fn in a transaction holding userID's learner lock, only
+// while learning is on. fn's error rolls everything back.
+func withLearner(db *PGDB, userID string, fn func(tx dbExecer) error) error {
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if !lockLearner(tx, userID) {
+		return nil
+	}
+	if err := fn(tx); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 // learningOffUsers returns every user with learning off, for the background
 // jobs. On error the jobs skip their run rather than learn about anyone.
 func learningOffUsers(q dbExecer) (map[string]bool, error) {
@@ -121,6 +150,13 @@ func (s *Server) handleForgetFact(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback()
+	// The learner lock: no learning write for this user runs between the
+	// delete below and the commit. Forget works with learning on or off.
+	var lockedID string
+	if err := tx.QueryRow("SELECT id FROM users WHERE id = ? FOR UPDATE", session.UserID).Scan(&lockedID); err != nil {
+		dbError(w, err, "Failed to forget")
+		return
+	}
 	if _, err := tx.Exec("INSERT INTO learning_forgotten (user_id, fact) VALUES (?, ?) ON CONFLICT DO NOTHING", session.UserID, fact); err != nil {
 		dbError(w, err, "Failed to forget")
 		return

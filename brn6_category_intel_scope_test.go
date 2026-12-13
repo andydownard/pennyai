@@ -108,15 +108,69 @@ func TestCategoryIntel_CountsActiveDeals(t *testing.T) {
 	cookieA, _ := brandRegister(t, server, "brn6-act-a@brand.com", "password1234", "TestBrandCo")
 	cookieB, _ := brandRegister(t, server, "brn6-act-b@brand.com", "password1234", "OtherCo")
 
-	dealID := createTestDeal(t, server, cookieA) // active, competitor "Competitor Cola 12pk"
-	brn6Offer(t, server, dealID, 5)
+	cookieC, _ := brandRegister(t, server, "brn6-act-c@brand.com", "password1234", "ThirdCo")
 
-	if n := intelOffered(t, server, cookieB, "/brand/category-intel/cola"); n != 5 {
-		t.Errorf("active deal: total_offered = %v, want 5", n)
+	dealA := createTestDeal(t, server, cookieA) // active, competitor "Competitor Cola 12pk"
+	dealC := createTestDeal(t, server, cookieC)
+	brn6Offer(t, server, dealA, 3)
+	brn6Offer(t, server, dealC, 3)
+
+	if n := intelOffered(t, server, cookieB, "/brand/category-intel/cola"); n != 6 {
+		t.Errorf("active deals of two rivals: total_offered = %v, want 6", n)
 	}
 	// Case-insensitive match still works.
-	if n := intelOffered(t, server, cookieB, "/brand/category-intel/COLA"); n != 5 {
-		t.Errorf("upper-case term: total_offered = %v, want 5", n)
+	if n := intelOffered(t, server, cookieB, "/brand/category-intel/COLA"); n != 6 {
+		t.Errorf("upper-case term: total_offered = %v, want 6", n)
+	}
+}
+
+// One rival's deal alone is never shown, however many shoppers it reached:
+// a narrow search must not isolate a single competitor.
+func TestCategoryIntel_SingleRivalSuppressed(t *testing.T) {
+	server := newTestServer(t)
+	cookieA, _ := brandRegister(t, server, "brn6-one-a@brand.com", "password1234", "TestBrandCo")
+	cookieB, _ := brandRegister(t, server, "brn6-one-b@brand.com", "password1234", "OtherCo")
+	brn6Offer(t, server, createTestDeal(t, server, cookieA), 8)
+	body := intelBody(t, server, cookieB, "/brand/category-intel/cola")
+	if body["suppressed"] != true || body["total_offered"].(float64) != 0 {
+		t.Errorf("one rival: want suppressed, got %v", body)
+	}
+}
+
+// The caller's own deals are left out of the totals.
+func TestCategoryIntel_ExcludesCallersOwnDeals(t *testing.T) {
+	server := newTestServer(t)
+	cookieA, _ := brandRegister(t, server, "brn6-own-a@brand.com", "password1234", "TestBrandCo")
+	cookieB, _ := brandRegister(t, server, "brn6-own-b@brand.com", "password1234", "OtherCo")
+	cookieC, _ := brandRegister(t, server, "brn6-own-c@brand.com", "password1234", "ThirdCo")
+	brn6Offer(t, server, createTestDeal(t, server, cookieA), 3)
+	brn6Offer(t, server, createTestDeal(t, server, cookieC), 3)
+	// A's own deal would make a second brand, but it does not count for A.
+	if n := intelOffered(t, server, cookieA, "/brand/category-intel/cola"); n != 0 {
+		t.Errorf("A sees C alone (A's own deal excluded): total_offered = %v, want 0", n)
+	}
+	brn6Offer(t, server, createTestDeal(t, server, cookieB), 3)
+	if n := intelOffered(t, server, cookieA, "/brand/category-intel/cola"); n != 6 {
+		t.Errorf("A sees B and C: total_offered = %v, want 6 (A's own 3 left out)", n)
+	}
+}
+
+// Each action has its own floor: five shoppers offered but four accepting
+// shows the offers and hides the accepts.
+func TestCategoryIntel_FloorPerAction(t *testing.T) {
+	server := newTestServer(t)
+	cookieA, _ := brandRegister(t, server, "brn6-act2-a@brand.com", "password1234", "TestBrandCo")
+	cookieB, _ := brandRegister(t, server, "brn6-act2-b@brand.com", "password1234", "OtherCo")
+	cookieC, _ := brandRegister(t, server, "brn6-act2-c@brand.com", "password1234", "ThirdCo")
+	dealA := createTestDeal(t, server, cookieA)
+	brn6Offer(t, server, dealA, 3)
+	brn6Offer(t, server, createTestDeal(t, server, cookieC), 3)
+	for i := 0; i < 4; i++ {
+		server.db.Exec("INSERT INTO swap_events (user_id, deal_id, action) VALUES (?, ?, 'accepted')", fmt.Sprintf("brn6-shopper-%d-%d", dealA, i%3), dealA)
+	}
+	body := intelBody(t, server, cookieB, "/brand/category-intel/cola")
+	if body["total_offered"].(float64) != 6 || body["total_swap_outs"].(float64) != 0 {
+		t.Errorf("accepts from 3 shoppers must be hidden: got %v", body)
 	}
 }
 

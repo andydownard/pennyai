@@ -1261,7 +1261,7 @@ function CreateDealForm({ onCreated, onCancel }: { onCreated: () => void; onCanc
 
 function IntelPanel({ onCreateDeal }: { onCreateDeal: () => void }) {
   const [category, setCategory] = useState('')
-  const [data, setData] = useState<{ category: string; total_swap_outs: number; total_offered?: number; suppressed?: boolean; top_brands: { brand: string; count: number }[]; details: { competitor_product: string; offer_brand: string; accepted: number; offered: number }[] } | null>(null)
+  const [data, setData] = useState<{ category: string; total_swap_outs: number; total_offered?: number; suppressed?: boolean; swap_outs_suppressed?: boolean; top_brands: { brand: string; count: number }[]; details: { competitor_product: string; offer_brand: string; accepted: number; offered: number }[] } | null>(null)
   const [searching, setSearching] = useState(false)
 
   const search = async (cat?: string) => {
@@ -1300,7 +1300,9 @@ function IntelPanel({ onCreateDeal }: { onCreateDeal: () => void }) {
             <div style={{ fontFamily: FONT, fontSize: '18px', fontWeight: 600, color: TEXT }}>
               {data.suppressed
                 ? `${data.category}: not enough shoppers yet to show totals`
-                : `${data.category}: ${data.total_swap_outs} swaps accepted of ${data.total_offered ?? 0} offered`}
+                : data.swap_outs_suppressed
+                  ? `${data.category}: ${data.total_offered ?? 0} swaps offered (too few shoppers accepted to show a count)`
+                  : `${data.category}: ${data.total_swap_outs} swaps accepted of ${data.total_offered ?? 0} offered`}
             </div>
             {data.top_brands.length > 0 && (
               <div style={{ marginTop: '16px' }}>

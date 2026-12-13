@@ -507,7 +507,9 @@ func TestCategoryIntel_TotalsOnlyWithFloor(t *testing.T) {
 	server := newTestServer(t)
 	_, rivalID := brandRegister(t, server, "pt-rival@brand.com", "password1234", "RivalCo")
 	cookie, _ := brandRegister(t, server, "pt-spy@brand.com", "password1234", "SpyCo")
+	_, rival2ID := brandRegister(t, server, "pt-rival2@brand.com", "password1234", "RivalTwoCo")
 	ptDealWithShoppers(t, server, rivalID, 961, "zesty cola", "Rival Cola", 4)
+	ptDealWithShoppers(t, server, rival2ID, 962, "zesty lime", "Rival Lime", 0)
 
 	get := func() map[string]interface{} {
 		rr := doRequest(server.handleCategoryIntel, "GET", "/brand/category-intel/zesty", nil, []*http.Cookie{cookie})
@@ -522,7 +524,7 @@ func TestCategoryIntel_TotalsOnlyWithFloor(t *testing.T) {
 	}
 
 	server.db.Exec("INSERT INTO users (id) VALUES ('pt-fifth')")
-	server.db.Exec("INSERT INTO swap_events (user_id, deal_id, action) VALUES ('pt-fifth', 961, 'offered')")
+	server.db.Exec("INSERT INTO swap_events (user_id, deal_id, action) VALUES ('pt-fifth', 962, 'offered')")
 	body = get()
 	if body["suppressed"] != false || body["total_offered"].(float64) != 5 {
 		t.Errorf("5 shoppers: want total_offered 5, got %v", body)
@@ -542,12 +544,21 @@ func TestCategoryIntel_TotalsOnlyWithFloor(t *testing.T) {
 func TestSponsoredDeals_DefaultOnAndBackfilledOnce(t *testing.T) {
 	rawDB, pgdb := openTestDB(t)
 
-	// New users are on by default.
-	pgdb.Exec("INSERT INTO users (id) VALUES ('pt-new')")
+	// New users are on by default where they are created (Rally sign-in).
+	newUser, _, err := upsertClerkUser(pgdb, ClerkIdentity{ClerkUserID: "clerk-pt-new", Name: "New"})
+	if err != nil {
+		t.Fatalf("upsertClerkUser: %v", err)
+	}
 	var n int
-	pgdb.QueryRow("SELECT penny_deals FROM users WHERE id = 'pt-new'").Scan(&n)
+	pgdb.QueryRow("SELECT penny_deals FROM users WHERE id = ?", newUser.ID).Scan(&n)
 	if n != 1 {
 		t.Errorf("new user penny_deals = %d, want 1", n)
+	}
+	// The column itself is not altered (additive-only schema).
+	var def string
+	pgdb.QueryRow("SELECT COALESCE(column_default, '') FROM information_schema.columns WHERE table_name = 'users' AND column_name = 'penny_deals'").Scan(&def)
+	if def != "0" {
+		t.Errorf("penny_deals column default = %q, want the original 0", def)
 	}
 
 	// A user from before the change, with the backfill not yet applied.
@@ -607,5 +618,194 @@ func TestLearningOff_BrandAndStoreAggregatesExcludeUser(t *testing.T) {
 	}
 	if n := ptCount(t, server, "SELECT COUNT(*) FROM penny_learnings WHERE scope = 'store' AND key = 'price_level:offmart'"); n != 1 {
 		t.Errorf("learning on: store price_level rows = %d, want 1", n)
+	}
+}
+
+// =============================================================================
+// PR 163 review fixes
+// =============================================================================
+
+// Review #1: a trial deal adds trial_product_name to the list; the allergen
+// check covers it on restore and accept.
+func TestSwapAllergen_TrialProductChecked(t *testing.T) {
+	server := newTestServer(t)
+	cookies := ptSwapSetup(t, server, 1, "Free of soy")
+	server.db.Exec("UPDATE brand_deals SET deal_type = 'trial', trial_product_name = 'Peanut Brittle Bites' WHERE id = 880")
+	server.db.Exec(`INSERT INTO user_dietary_profiles (user_id, allergens, diets) VALUES ('pt-s', '["peanuts"]', '[]')`)
+	if got := ptRestored(t, server, cookies); len(got) != 0 {
+		t.Errorf("restore showed a trial whose product holds a household allergen: %v", got)
+	}
+	if code, body := ptAccept(server, cookies); code != http.StatusBadRequest {
+		t.Errorf("accept of an allergen trial: got %d %s, want 400", code, body)
+	}
+	if n := ptCount(t, server, "SELECT COUNT(*) FROM list_items WHERE name = 'Peanut Brittle Bites'"); n != 0 {
+		t.Errorf("the allergen trial product was added to the list")
+	}
+}
+
+// Review #7: an offer is bound to the item revision it was made on. An edit
+// that keeps the deal's match ("Jif" stays in the name) still voids it.
+func TestSwapOffer_BoundToItemRevision(t *testing.T) {
+	server := newTestServer(t)
+	cookies := ptSwapSetup(t, server, 1, "Free of top 9 allergens")
+	server.db.Exec("UPDATE list_items SET name = 'Peanut Butter Crunchy' WHERE id = 801")
+	if got := ptRestored(t, server, cookies); len(got) != 0 {
+		t.Errorf("restore kept an offer on an edited item: %v", got)
+	}
+	if code, body := ptAccept(server, cookies); code != http.StatusBadRequest {
+		t.Errorf("accept on an edited item: got %d %s, want 400", code, body)
+	}
+	var name string
+	server.db.QueryRow("SELECT name FROM list_items WHERE id = 801").Scan(&name)
+	if name != "Peanut Butter Crunchy" {
+		t.Errorf("the edit was overwritten: name = %q", name)
+	}
+	// An offer recorded before offers carried a revision is refused too.
+	server.db.Exec("UPDATE list_items SET name = 'Peanut Butter' WHERE id = 801")
+	server.db.Exec("UPDATE swap_events SET item_key = NULL WHERE user_id = 'pt-s'")
+	if got := ptRestored(t, server, cookies); len(got) != 0 {
+		t.Errorf("restore showed a legacy offer with no item revision: %v", got)
+	}
+}
+
+// Review #2: once a housemate leaves, their items drop out of restore and
+// accept at once; nothing reads a household list cached earlier.
+func TestSwap_DepartedHousemateItemDropsOut(t *testing.T) {
+	server := newTestServer(t)
+	server.db.Exec("INSERT INTO households (id) VALUES (91), (92)")
+	cookies := ptUser(t, server, "pt-a", 1, 1)
+	ptUser(t, server, "pt-b", 1, 1)
+	server.db.Exec("UPDATE users SET household_id = 91 WHERE id IN ('pt-a', 'pt-b')")
+	server.db.Exec("INSERT INTO household_members (household_id, user_id, role) VALUES (91, 'pt-a', 'owner'), (91, 'pt-b', 'member')")
+	server.db.Exec(`INSERT INTO brand_deals (id, competitor_product, offer_brand, offer_product, discount_cents, total_budget_cents, status, allergen_notes)
+		VALUES (880, 'jif', 'Acme', 'Acme Sunflower Butter', 150, 100000, 'active', 'none')`)
+	server.db.Exec("INSERT INTO list_items (id, user_id, name, brand, department, checked) VALUES (801, 'pt-b', 'Peanut Butter', 'Jif', 'Pantry & Dry Goods', 0)")
+	seedSwapOffer(t, server, "pt-a", 880, 801)
+	if got := ptRestored(t, server, cookies); len(got) != 1 {
+		t.Fatalf("setup: housemate's item offer restored %d, want 1", len(got))
+	}
+
+	// B leaves for household 92.
+	server.db.Exec("UPDATE users SET household_id = 92 WHERE id = 'pt-b'")
+	server.db.Exec("UPDATE household_members SET household_id = 92 WHERE user_id = 'pt-b'")
+	if got := ptRestored(t, server, cookies); len(got) != 0 {
+		t.Errorf("restore still shows a departed housemate's item: %v", got)
+	}
+	rr := doRequest(server.handleParseAndAdd, "POST", "/api/list/parse",
+		map[string]interface{}{"text": "accept_swap", "swap_deal_id": 880, "swap_item_id": 801}, cookies)
+	if rr.Code != http.StatusBadRequest {
+		t.Errorf("accept on a departed housemate's item: got %d %s, want 400", rr.Code, rr.Body.String())
+	}
+	var name string
+	server.db.QueryRow("SELECT name FROM list_items WHERE id = 801").Scan(&name)
+	if name != "Peanut Butter" {
+		t.Errorf("departed housemate's item was rewritten: %q", name)
+	}
+}
+
+// Review #3: an invite a list share link ever carried is never redeemable,
+// and the one-time migration expires the unused ones.
+func TestJoin_ShareLinkInviteRefused(t *testing.T) {
+	server := newTestServer(t)
+	joiner := ptJoinSetup(t, server, false)
+	server.db.Exec("INSERT INTO shared_links (code, user_id, household_id, invite_code, expires_at) VALUES ('old-share', 'pt-inviter', 81, 'pt-invite', NOW() + INTERVAL '1 day')")
+	rr := doRequest(server.handleJoin, "POST", "/api/join", map[string]interface{}{"code": "pt-invite"}, joiner)
+	if rr.Code != http.StatusGone {
+		t.Errorf("join with a share-link invite: got %d %s, want 410", rr.Code, rr.Body.String())
+	}
+	if hid := getUserHouseholdID(server.db, "pt-joiner"); hid != 82 {
+		t.Errorf("joiner moved to household %d", hid)
+	}
+}
+
+func TestMigration_ExpiresShareLinkInvitesOnce(t *testing.T) {
+	rawDB, pgdb := openTestDB(t)
+	pgdb.Exec("INSERT INTO users (id) VALUES ('pt-inv')")
+	pgdb.Exec("INSERT INTO households (id) VALUES (95)")
+	pgdb.Exec("INSERT INTO invites (household_id, code, created_by, expires_at) VALUES (95, 'leaked', 'pt-inv', NOW() + INTERVAL '1 day'), (95, 'private', 'pt-inv', NOW() + INTERVAL '1 day')")
+	pgdb.Exec("INSERT INTO shared_links (code, user_id, invite_code, expires_at) VALUES ('s1', 'pt-inv', 'leaked', NOW() + INTERVAL '1 day')")
+	pgdb.Exec("DELETE FROM data_migrations WHERE name = ?", shareInvitesExpiry)
+	if err := expireShareLinkInvites(rawDB); err != nil {
+		t.Fatalf("migration: %v", err)
+	}
+	live := func(code string) bool {
+		var n int
+		pgdb.QueryRow("SELECT COUNT(*) FROM invites WHERE code = ? AND expires_at > NOW()", code).Scan(&n)
+		return n == 1
+	}
+	if live("leaked") {
+		t.Error("an invite a share link carried is still live")
+	}
+	if !live("private") {
+		t.Error("an invite never shared by link was expired")
+	}
+}
+
+// Review #6: concurrent joins by one shopper run one at a time, so a second
+// join sees the household the first one made and asks first.
+func TestJoin_ConcurrentJoinsNeedConfirm(t *testing.T) {
+	server := newTestServer(t)
+	joiner := ptJoinSetup(t, server, false)
+	server.db.Exec("INSERT INTO households (id) VALUES (83)")
+	ptUser(t, server, "pt-inviter2", 0, 1)
+	server.db.Exec("UPDATE users SET household_id = 83 WHERE id = 'pt-inviter2'")
+	server.db.Exec("INSERT INTO household_members (household_id, user_id, role) VALUES (83, 'pt-inviter2', 'owner')")
+	server.db.Exec("INSERT INTO invites (household_id, code, created_by, expires_at) VALUES (83, 'pt-invite2', 'pt-inviter2', NOW() + INTERVAL '1 day')")
+
+	codes := []string{"pt-invite", "pt-invite2"}
+	got := make([]int, 2)
+	hammer(t, 2, func(i int) {
+		got[i] = doRequest(server.handleJoin, "POST", "/api/join", map[string]interface{}{"code": codes[i]}, joiner).Code
+	})
+	ok := 0
+	for _, c := range got {
+		switch c {
+		case http.StatusOK:
+			ok++
+		case http.StatusConflict:
+		default:
+			t.Errorf("join status %d, want 200 or 409", c)
+		}
+	}
+	if ok != 1 {
+		t.Errorf("successful joins = %d (%v), want exactly 1: the second leaves a shared household and must ask", ok, got)
+	}
+}
+
+// Review #4: a learning write rechecks forgotten facts under the learner
+// lock, so it never lands after a forget.
+func TestLearning_WriteRechecksForgottenAndLearningOff(t *testing.T) {
+	server := newTestServer(t)
+	ptUser(t, server, "pt-on", 0, 1)
+	server.db.Exec("INSERT INTO learning_forgotten (user_id, fact) VALUES ('pt-on', 'preferred_shopping_day')")
+	server.updateLearning("user", "pt-on", "preferred_shopping_day", "Thursday", 0.9)
+	server.updateLearning("user", "pt-on", "shopping_frequency", "weekly", 0.9)
+	if n := ptCount(t, server, "SELECT COUNT(*) FROM penny_learnings WHERE scope_id = 'pt-on' AND key = 'preferred_shopping_day'"); n != 0 {
+		t.Error("a forgotten fact was written")
+	}
+	if n := ptCount(t, server, "SELECT COUNT(*) FROM penny_learnings WHERE scope_id = 'pt-on' AND key = 'shopping_frequency'"); n != 1 {
+		t.Error("a fact that was not forgotten was not written")
+	}
+	server.db.Exec("UPDATE users SET penny_autotune = 0 WHERE id = 'pt-on'")
+	server.updateLearning("user", "pt-on", "items_per_month", "12", 0.9)
+	if n := ptCount(t, server, "SELECT COUNT(*) FROM penny_learnings WHERE scope_id = 'pt-on' AND key = 'items_per_month'"); n != 0 {
+		t.Error("a fact was written with learning off")
+	}
+}
+
+// Claude review (a): the population brand default reads no history from
+// users with learning off.
+func TestLearningOff_GlobalBrandDefaultSkipsUser(t *testing.T) {
+	server := newTestServer(t)
+	for _, id := range []string{"pt-g1", "pt-g2", "pt-g3"} {
+		ptUser(t, server, id, 0, 0)
+		server.db.Exec("INSERT INTO brand_choices (user_id, product_category, brand) VALUES (?, 'yogurt', 'Fage')", id)
+	}
+	if brand, ok := getGlobalBrandDefault(server.db, "yogurt"); ok {
+		t.Errorf("learning-off users set the default: %q", brand)
+	}
+	server.db.Exec("UPDATE users SET penny_autotune = 1")
+	if brand, ok := getGlobalBrandDefault(server.db, "yogurt"); !ok || brand != "Fage" {
+		t.Errorf("learning on: default = %q %v, want Fage", brand, ok)
 	}
 }

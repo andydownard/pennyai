@@ -169,7 +169,7 @@ func upsertUser(db *PGDB, phone string) (User, error) {
 	defer tx.Rollback()
 
 	newID := uuid.New().String()
-	if _, err = tx.Exec("INSERT OR IGNORE INTO users (id, phone) VALUES (?, ?)", newID, phone); err != nil {
+	if _, err = tx.Exec("INSERT OR IGNORE INTO users (id, phone, penny_deals) VALUES (?, ?, 1)", newID, phone); err != nil {
 		return User{}, fmt.Errorf("upserting user: %w", err)
 	}
 

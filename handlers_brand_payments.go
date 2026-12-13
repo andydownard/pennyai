@@ -194,6 +194,10 @@ func (s *Server) handleBrandExport(w http.ResponseWriter, r *http.Request) {
 // count for. Smaller groups are left out, so no row describes one person.
 const minAggregateShoppers = 5
 
+// minIntelBrands is the fewest other brands whose deals category intel must
+// pool before it shows any total.
+const minIntelBrands = 2
+
 // csvSafe prefixes a field a spreadsheet would read as a formula with a
 // single quote.
 func csvSafe(v string) string {

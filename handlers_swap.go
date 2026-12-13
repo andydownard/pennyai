@@ -174,7 +174,7 @@ func (s *Server) checkDealsForItems(userID string, addedItems []ListItem) *Pendi
 			// SAFETY: the one eligibility rule (allergens, fully_free gates).
 			if !swapEligible(s.db, userID, viewer, swapDealGate{
 				id: deal.ID, dealType: deal.DealType, allergenNotes: deal.AllergenNotes,
-				offerProduct: deal.OfferProduct, offerBrand: deal.OfferBrand,
+				offerProduct: deal.OfferProduct, offerBrand: deal.OfferBrand, trialProductName: deal.TrialProductName,
 				requireVerifiedIdentity: deal.RequireVerifiedIdentity,
 			}) {
 				continue
@@ -243,8 +243,14 @@ func (s *Server) checkDealsForItems(userID string, addedItems []ListItem) *Pendi
 
 		{
 			// Found a match via auction! Log the offer and return it
-			s.db.Exec("INSERT INTO swap_events (user_id, deal_id, item_id, action) VALUES (?, ?, ?, 'offered')",
-				userID, deal.ID, item.ID)
+			// The offer is bound to the item as stored now (offerItemKey).
+			var curName, curBrand string
+			if err := s.db.QueryRow("SELECT name, COALESCE(brand, '') FROM list_items WHERE id = ?", item.ID).Scan(&curName, &curBrand); err != nil {
+				log.Printf("[swaps] item %d vanished before the offer: %v", item.ID, err)
+				return nil
+			}
+			s.db.Exec("INSERT INTO swap_events (user_id, deal_id, item_id, action, item_key) VALUES (?, ?, ?, 'offered', ?)",
+				userID, deal.ID, item.ID, offerItemKey(curName, curBrand))
 			s.db.Exec("UPDATE users SET deal_shown_count = deal_shown_count + 1 WHERE id = ?", userID)
 
 			// Parse why_bullets JSON array

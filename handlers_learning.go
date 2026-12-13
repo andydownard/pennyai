@@ -26,15 +26,35 @@ func (s *Server) recordSignal(userID string, signal, category, value string, ctx
 // scope: "user", "household", "brand", "store", "global"
 // confidence: 0.0 to 1.0 — increases with more confirming signals
 func (s *Server) updateLearning(scope string, scopeID interface{}, key, value string, confidence float64) {
+	// A fact about one user is written under that user's learner lock, and
+	// only while learning is on and the fact is not forgotten, so it never
+	// lands after a forget of the same fact.
+	if scope == "user" {
+		uid := fmt.Sprint(scopeID)
+		if err := withLearner(s.db, uid, func(tx dbExecer) error {
+			if factForgotten(tx, uid, key) {
+				return nil
+			}
+			return upsertLearning(tx, scope, uid, key, value, confidence)
+		}); err != nil {
+			log.Printf("[learning] failed to upsert %s/%v/%s: %v", scope, scopeID, key, err)
+		}
+		return
+	}
+	if err := upsertLearning(s.db, scope, scopeID, key, value, confidence); err != nil {
+		log.Printf("[learning] failed to upsert %s/%v/%s: %v", scope, scopeID, key, err)
+	}
+}
+
+func upsertLearning(ex dbExecer, scope string, scopeID interface{}, key, value string, confidence float64) error {
 	// scope_id is TEXT. Callers pass ints (household/brand/store ids); PostgreSQL
 	// will not coerce an int parameter into a TEXT column, so stringify here.
-	if _, err := s.db.Exec(`INSERT INTO penny_learnings (scope, scope_id, key, value, confidence, updated_at)
+	_, err := ex.Exec(`INSERT INTO penny_learnings (scope, scope_id, key, value, confidence, updated_at)
 		VALUES (?, ?, ?, ?, ?, datetime('now'))
 		ON CONFLICT(scope, scope_id, key)
 		DO UPDATE SET value = ?, confidence = ?, updated_at = datetime('now')`,
-		scope, fmt.Sprint(scopeID), key, value, confidence, value, confidence); err != nil {
-		log.Printf("[learning] failed to upsert %s/%v/%s: %v", scope, scopeID, key, err)
-	}
+		scope, fmt.Sprint(scopeID), key, value, confidence, value, confidence)
+	return err
 }
 
 // handlePennyInsights returns Penny's accumulated learnings for a user.
@@ -588,15 +608,22 @@ func (s *Server) processLearnings() {
 		}
 	}
 	for uid := range userIDSet {
-		ctx := s.rebuildLearningContext(uid)
-		if ctx != "" {
+		// Built and cached under the learner lock: a forget either finished
+		// before (and the rebuild no longer sees the fact) or waits and then
+		// clears this cache.
+		if err := withLearner(s.db, uid, func(tx dbExecer) error {
+			ctx := s.rebuildLearningContext(uid)
+			if ctx == "" {
+				return nil
+			}
 			enc := encodeContextCache(ctx)
-			if _, err := s.db.Exec(`INSERT INTO penny_context_cache (user_id, context_json, computed_at)
+			_, err := tx.Exec(`INSERT INTO penny_context_cache (user_id, context_json, computed_at)
 				VALUES (?, ?, datetime('now'))
 				ON CONFLICT(user_id) DO UPDATE SET context_json = ?, computed_at = datetime('now')`,
-				uid, enc, enc); err != nil {
-				log.Printf("[learning] could not cache context for user %s: %v", uid, err)
-			}
+				uid, enc, enc)
+			return err
+		}); err != nil {
+			log.Printf("[learning] could not cache context for user %s: %v", uid, err)
 		}
 	}
 

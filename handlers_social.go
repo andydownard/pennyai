@@ -242,12 +242,31 @@ func (s *Server) handleJoin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Move user to the inviter's household — all in one transaction
+	tx, err := s.db.Begin()
+	if err != nil {
+		dbError(w, err, "We couldn't join you to this household. Please try again.")
+		return
+	}
+	defer tx.Rollback()
+
+	// Lock the joiner's row so their joins and leaves run one at a time, then
+	// read their household again under the lock.
+	if err := tx.QueryRow("SELECT COALESCE(household_id, 0) FROM users WHERE id = ? FOR UPDATE", session.UserID).Scan(&curHID); err != nil {
+		dbError(w, err, "We couldn't join you to this household. Please try again.")
+		return
+	}
+	if curHID != 0 && int(curHID) == householdID {
+		writeJSON(w, http.StatusOK, map[string]string{"message": "You're already in this household."})
+		return
+	}
+
 	// B3: a join moves the user out of their current household. When they
 	// share it with someone, the join waits for their explicit yes.
 	leavingHousehold := curHID != 0 && int(curHID) != householdID
 	if leavingHousehold && !req.ConfirmLeave {
 		var others int
-		if err := s.db.QueryRow("SELECT COUNT(*) FROM household_members WHERE household_id = ? AND user_id <> ?", curHID, session.UserID).Scan(&others); err != nil {
+		if err := tx.QueryRow("SELECT COUNT(*) FROM household_members WHERE household_id = ? AND user_id <> ?", curHID, session.UserID).Scan(&others); err != nil {
 			dbError(w, err, "We couldn't join you to this household. Please try again.")
 			return
 		}
@@ -260,19 +279,15 @@ func (s *Server) handleJoin(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// Move user to the inviter's household — all in one transaction
-	tx, err := s.db.Begin()
-	if err != nil {
-		dbError(w, err, "We couldn't join you to this household. Please try again.")
-		return
-	}
-	defer tx.Rollback()
-
 	// Atomically claim the invite — prevents TOCTOU race with concurrent requests.
 	// The invite counts only while its creator still belongs to the household
-	// it points to.
+	// it points to, and never when a list share link carried it: those codes
+	// were shown to whoever opened the link.
 	claimResult, err := tx.Exec(
-		"UPDATE invites SET used_by = ?, used_at = CURRENT_TIMESTAMP WHERE id = ? AND used_by IS NULL AND expires_at > ? AND household_id = (SELECT household_id FROM users WHERE id = invites.created_by)",
+		`UPDATE invites SET used_by = ?, used_at = CURRENT_TIMESTAMP
+		 WHERE id = ? AND used_by IS NULL AND expires_at > ?
+		   AND household_id = (SELECT household_id FROM users WHERE id = invites.created_by)
+		   AND NOT EXISTS (SELECT 1 FROM shared_links sl WHERE sl.invite_code = invites.code)`,
 		session.UserID, inviteID, time.Now(),
 	)
 	if err != nil {
