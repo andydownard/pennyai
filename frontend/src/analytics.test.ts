@@ -4,9 +4,10 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 // non-identifying fields, never money amounts, brands or deal IDs.
 const capture = vi.fn()
 const identifyFn = vi.fn()
-vi.mock('posthog-js', () => ({ default: { __loaded: true, capture, identify: identifyFn } }))
+const reset = vi.fn()
+vi.mock('posthog-js', () => ({ default: { __loaded: true, capture, identify: identifyFn, reset } }))
 
-import { track, analyticsProps } from './analytics'
+import { track, analyticsProps, resetAnalytics } from './analytics'
 
 beforeEach(() => { capture.mockClear() })
 
@@ -22,6 +23,11 @@ describe('analytics', () => {
     track('swap_offered', { deal_id: 7, offer_brand: 'Oatly', discount_cents: 150 })
     await vi.waitFor(() => expect(capture).toHaveBeenCalled())
     expect(capture).toHaveBeenCalledWith('swap_offered', {})
+  })
+
+  it('forgets who was signed in, so the next person on the device starts fresh', async () => {
+    resetAnalytics()
+    await vi.waitFor(() => expect(reset).toHaveBeenCalledTimes(1))
   })
 
   it('passes an event with no properties through', async () => {

@@ -13,6 +13,7 @@ import { useState, useRef, useEffect, useCallback } from 'react'
 import { clerkSignOut, setClerkExchangeHandler, setClerkResolving } from '../auth/clerkToken'
 import { clearPendingInvites } from '../auth/pendingLinks'
 import { forgetThisDevice, thisDeviceEndpoint } from '../householdPush'
+import { resetAnalytics } from '../analytics'
 
 /** GET /auth/me for a signed-in user. */
 export interface MeResponse {
@@ -185,9 +186,10 @@ export function useAuthState(options: UseAuthStateOptions) {
   //
   // Once the Groflo session has ended, the household invites a visitor left waiting
   // are forgotten, so the next person to sign in on a shared device is not offered
-  // them, and this browser drops its push subscription, so it takes no household
+  // them, this browser drops its push subscription, so it takes no household
   // nudges (the sign-out request names it, so the server removes this device and
-  // no other). That is done before the Rally sign-out, which may leave the page.
+  // no other), and analytics forgets who was signed in. That is done before the
+  // Rally sign-out, which may leave the page.
   // A server that answers with an error has not ended the session: stay put.
   //
   // Nothing here can loop: ClerkSessionExchange exchanges automatically once
@@ -219,6 +221,7 @@ export function useAuthState(options: UseAuthStateOptions) {
       }
       await forgetThisDevice()
       clearPendingInvites()
+      resetAnalytics()
       await clerkSignOut()
       setError('')
       setScreenRef.current('login', true)

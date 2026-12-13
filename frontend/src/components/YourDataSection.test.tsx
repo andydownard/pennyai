@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { render, screen, fireEvent, waitFor, act } from '@testing-library/react'
-import { YourDataSection, EXPORT_POLL_MS, EXPORT_MAX_POLLS } from './YourDataSection'
+import { YourDataSection, EXPORT_POLL_MS, EXPORT_MAX_POLLS, EXPORT_SLOW_POLL_MS } from './YourDataSection'
 
 vi.mock('../api', () => ({ fetchAction: vi.fn(), fetchAPI: vi.fn() }))
 import { fetchAction, fetchAPI } from '../api'
@@ -35,13 +35,15 @@ describe('YourDataSection: Download my data', () => {
     expect(fetchAPI).toHaveBeenCalledWith('/api/account/export')
   })
 
-  it('asks the server for the file, then shows Preparing your file', async () => {
+  it('asks the server for the file and shows what it answers: Preparing your file', async () => {
     renderSection()
     const button = await screen.findByRole('button', { name: 'Download my data' })
-    vi.mocked(fetchAPI).mockResolvedValue({ status: 'preparing' })
+    vi.mocked(fetchAction).mockResolvedValue({ ok: true, status: 200, data: { status: 'preparing' } })
     fireEvent.click(button)
     expect(await screen.findByRole('status')).toHaveTextContent(/^Preparing your file\.$/)
-    expect(fetchAction).toHaveBeenCalledWith('/api/account/export', expect.objectContaining({ method: 'POST' }))
+    expect(fetchAction).toHaveBeenCalledWith('/api/account/export', expect.objectContaining({ method: 'POST' }), { readBody: true })
+    // The answer to the request is the state: no second read that could fail.
+    expect(fetchAPI).toHaveBeenCalledTimes(1)
     expect(screen.queryByRole('button', { name: 'Download my data' })).toBeNull()
   })
 
@@ -74,14 +76,20 @@ describe('YourDataSection: Download my data', () => {
     expect(fetchAPI).toHaveBeenCalledTimes(2)
   })
 
-  it('stops checking after a while if the file is still being made', async () => {
+  it('after the first minute checks less often, and still shows the file once it is ready', async () => {
     vi.useFakeTimers()
     vi.mocked(fetchAPI).mockResolvedValue({ status: 'preparing' })
     renderSection()
     await act(async () => { await vi.advanceTimersByTimeAsync(0) })
-    await act(async () => { await vi.advanceTimersByTimeAsync(EXPORT_POLL_MS * (EXPORT_MAX_POLLS + 10)) })
+    await act(async () => { await vi.advanceTimersByTimeAsync(EXPORT_POLL_MS * EXPORT_MAX_POLLS) })
+    expect(fetchAPI).toHaveBeenCalledTimes(1 + EXPORT_MAX_POLLS)
+    await act(async () => { await vi.advanceTimersByTimeAsync(EXPORT_SLOW_POLL_MS - 1) })
     expect(fetchAPI).toHaveBeenCalledTimes(1 + EXPORT_MAX_POLLS)
     expect(screen.getByRole('status')).toHaveTextContent('Preparing your file.')
+    vi.mocked(fetchAPI).mockResolvedValue({ status: 'ready', download_url: '/api/account/export/download?token=abc' })
+    await act(async () => { await vi.advanceTimersByTimeAsync(1) })
+    expect(fetchAPI).toHaveBeenCalledTimes(2 + EXPORT_MAX_POLLS)
+    expect(screen.getByRole('link', { name: 'Download ready' })).toBeInTheDocument()
   })
 
   it('a failed request shows the error toast and keeps the button', async () => {
@@ -133,7 +141,7 @@ describe('YourDataSection: Delete my account', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Delete' }))
     await waitFor(() => expect(props.onAccountDeleted).toHaveBeenCalledTimes(1))
     expect(deletes()).toHaveLength(1)
-    expect(fetchAction).toHaveBeenCalledWith('/api/account/delete', expect.objectContaining({ method: 'POST', body: JSON.stringify({ confirm: 'tok' }) }))
+    expect(fetchAction).toHaveBeenCalledWith('/api/account/delete', expect.objectContaining({ method: 'POST', body: JSON.stringify({ confirm: 'tok' }) }), { readBody: false })
     expect(screen.queryByRole('alertdialog')).toBeNull()
   })
 
@@ -172,6 +180,21 @@ describe('YourDataSection: Delete my account', () => {
     await act(async () => {})
     expect(props.showToast).not.toHaveBeenCalled()
     expect(screen.queryByRole('alertdialog')).toBeNull()
+  })
+
+  it('says the account is being deleted while the server works, and nothing can be tapped', async () => {
+    let finish: (v: ActionResult) => void = () => {}
+    vi.mocked(fetchAction).mockImplementation((_url, options) =>
+      options?.method === 'POST' ? new Promise(r => { finish = r }) : Promise.resolve(ASKED))
+    const props = renderSection()
+    fireEvent.click(await screen.findByRole('button', { name: 'Delete my account' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Delete' }))
+    const busy = await screen.findByRole('button', { name: 'Deleting your account…' })
+    expect(busy).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Download my data' })).toBeDisabled()
+    await act(async () => { finish({ ok: false, status: 500, error: 'Error 500' }) })
+    expect(screen.getByRole('button', { name: 'Delete my account' })).not.toBeDisabled()
+    expect(props.onAccountDeleted).not.toHaveBeenCalled()
   })
 
   it('leaves a 401 on Delete to the session-expired handler', async () => {

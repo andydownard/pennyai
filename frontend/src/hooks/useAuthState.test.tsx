@@ -12,6 +12,8 @@ vi.mock('@clerk/clerk-react', () => ({
   useAuth: () => clerkAuth,
 }))
 
+vi.mock('../analytics', async (original) => ({ ...(await original<typeof import('../analytics')>()), resetAnalytics: vi.fn() }))
+import { resetAnalytics } from '../analytics'
 import { useAuthState, type MeResponse } from './useAuthState'
 import { ClerkSessionExchange } from '../auth/ClerkSessionExchange'
 import {
@@ -132,6 +134,8 @@ describe('useAuthState', () => {
       expect(signOut).toHaveBeenCalledTimes(1)
       expect(setScreen).toHaveBeenCalledWith('login', true)
       expect(showToast).not.toHaveBeenCalled()
+      // The next person on this device is not counted as the deleted account.
+      expect(resetAnalytics).toHaveBeenCalled()
     })
 
     it('stays put and says so when the server could not end the session', async () => {

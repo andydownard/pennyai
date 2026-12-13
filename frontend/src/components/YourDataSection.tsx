@@ -21,9 +21,11 @@ interface DeleteTerms {
   confirm: string
 }
 
-/** While the file is made, ask again this often, at most EXPORT_MAX_POLLS times. */
+/** While the file is made, ask again every EXPORT_POLL_MS for EXPORT_MAX_POLLS
+ * times (about a minute), then every EXPORT_SLOW_POLL_MS until it is ready. */
 export const EXPORT_POLL_MS = 3000
 export const EXPORT_MAX_POLLS = 20
+export const EXPORT_SLOW_POLL_MS = 30_000
 
 const FAILED = 'Something went wrong. Try again.'
 
@@ -66,6 +68,7 @@ export function YourDataSection({ showToast, onAccountDeleted }: {
   const [file, setFile] = useState<AccountExport>({ status: 'none' })
   const [terms, setTerms] = useState<DeleteTerms | null>(null)
   const [busy, setBusy] = useState(false)
+  const [deleting, setDeleting] = useState(false)
   const busyRef = useRef(false)
 
   const loadFile = useCallback(async () => {
@@ -75,36 +78,44 @@ export function YourDataSection({ showToast, onAccountDeleted }: {
 
   useEffect(() => { void loadFile() }, [loadFile])
 
-  // While the file is made, ask again every few seconds, for about a minute.
+  // While the file is made, ask again every few seconds for about a minute,
+  // then every half minute until it is ready.
   const preparing = file.status === 'preparing'
   useEffect(() => {
     if (!preparing) return
     let polls = 0
-    const timer = setInterval(() => {
-      polls += 1
-      if (polls > EXPORT_MAX_POLLS) clearInterval(timer)
-      else void loadFile()
-    }, EXPORT_POLL_MS)
-    return () => clearInterval(timer)
+    let timer: ReturnType<typeof setTimeout>
+    const next = () => {
+      timer = setTimeout(() => {
+        polls += 1
+        void loadFile()
+        next()
+      }, polls < EXPORT_MAX_POLLS ? EXPORT_POLL_MS : EXPORT_SLOW_POLL_MS)
+    }
+    next()
+    return () => clearTimeout(timer)
   }, [preparing, loadFile])
 
   // One request per tap: a tap while a request runs sends nothing.
-  const post = async (url: string, body: object) => {
+  const post = async (url: string, body: object, readBody = false) => {
     if (busyRef.current) return null
     busyRef.current = true
     setBusy(true)
     try {
-      return await fetchAction(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+      return await fetchAction(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }, { readBody })
     } finally {
       busyRef.current = false
       setBusy(false)
     }
   }
 
-  // A 401 is the session-expired handler's to announce.
+  // The answer is the file's state. A 401 is the session-expired handler's to
+  // announce.
   const requestFile = async () => {
-    const r = await post('/api/account/export', {})
-    if (r?.ok) await loadFile()
+    const r = await post('/api/account/export', {}, true)
+    const data = r?.data as AccountExport | undefined
+    if (r?.ok && data?.status) setFile(data)
+    else if (r?.ok) await loadFile()
     else if (r && r.status !== 401) showToast(FAILED, 'error')
   }
 
@@ -131,9 +142,14 @@ export function YourDataSection({ showToast, onAccountDeleted }: {
     const confirm = terms?.confirm
     setTerms(null)
     if (!confirm) return
+    setDeleting(true)
     const r = await post('/api/account/delete', { confirm })
-    if (r?.ok) onAccountDeleted()
-    else if (r?.status === 409) showToast(r.error || FAILED, 'error')
+    if (r?.ok) {
+      onAccountDeleted()
+      return
+    }
+    setDeleting(false)
+    if (r?.status === 409) showToast(r.error || FAILED, 'error')
     else if (r && r.status !== 401) showToast(FAILED, 'error')
   }
 
@@ -150,7 +166,9 @@ export function YourDataSection({ showToast, onAccountDeleted }: {
       ) : (
         <button type="button" onClick={requestFile} disabled={busy} style={neutralButton}><DownloadIcon />Download my data</button>
       )}
-      <button type="button" onClick={askDelete} disabled={busy} style={{ ...buttons.destructive, minHeight: '44px', fontWeight: 600 }}>Delete my account</button>
+      <button type="button" onClick={askDelete} disabled={busy} style={{ ...buttons.destructive, minHeight: '44px', fontWeight: 600 }}>
+        {deleting ? 'Deleting your account…' : 'Delete my account'}
+      </button>
       <ConfirmModal
         open={terms !== null}
         title="Delete your account?"
