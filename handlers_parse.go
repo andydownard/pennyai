@@ -89,11 +89,12 @@ func (s *Server) handleSwapAction(w http.ResponseWriter, req ParseAndAddRequest,
 		var offerBrand, offerProduct, status, dealType, trialProductName, trialSize, allergenNotes, competitorProduct string
 		var discountCents, budgetTotal, budgetSpent, quantityOffered, maxRebateCents, requireVerifiedIdentity, platformFeeCents int
 		var brandUserID, receiptGraceDays int
+		var dealEndsAt string
 		err = tx.QueryRow(
 			`SELECT offer_brand, offer_product, discount_cents, total_budget_cents, budget_spent_cents, status,
 			        deal_type, quantity_offered, trial_product_name, trial_size, max_rebate_cents,
 			        COALESCE(allergen_notes, ''), require_verified_identity, platform_fee_cents,
-			        COALESCE(brand_user_id, 0), receipt_grace_days, COALESCE(competitor_product, '')
+			        COALESCE(brand_user_id, 0), receipt_grace_days, COALESCE(competitor_product, ''), COALESCE(ends_at, '')
 			 FROM brand_deals WHERE id = ?
 			   AND (starts_at <= datetime('now') OR starts_at IS NULL)
 			   AND (ends_at IS NULL OR ends_at >= datetime('now'))
@@ -101,7 +102,7 @@ func (s *Server) handleSwapAction(w http.ResponseWriter, req ParseAndAddRequest,
 			req.SwapDealID,
 		).Scan(&offerBrand, &offerProduct, &discountCents, &budgetTotal, &budgetSpent, &status,
 			&dealType, &quantityOffered, &trialProductName, &trialSize, &maxRebateCents,
-			&allergenNotes, &requireVerifiedIdentity, &platformFeeCents, &brandUserID, &receiptGraceDays, &competitorProduct)
+			&allergenNotes, &requireVerifiedIdentity, &platformFeeCents, &brandUserID, &receiptGraceDays, &competitorProduct, &dealEndsAt)
 		if err != nil || status != "active" {
 			writeBadRequest(w, "Deal no longer available")
 			return
@@ -275,12 +276,10 @@ func (s *Server) handleSwapAction(w http.ResponseWriter, req ParseAndAddRequest,
 		// in this transaction. Every deal type, fully_free included, takes
 		// this one path. Short funds refuse the accept and change nothing.
 		if brandUserID > 0 {
-			capCents, window := discountCents, time.Duration(receiptGraceDays)*24*time.Hour
+			// One rule for the hold and the shown deadline (swapReceiptWindow).
+			capCents, window := discountCents, swapReceiptWindow(dealType, receiptGraceDays)
 			if isFullyFree {
-				capCents, window = maxRebateCents, fullyFreeReservationTTL
-			}
-			if window <= 0 {
-				window = 7 * 24 * time.Hour
+				capCents = maxRebateCents
 			}
 			if err := ledgerHoldAtAccept(tx, brandUserID, req.SwapDealID, int(swapEventID), capCents, window, s.config.BrandFundsRequired); err != nil {
 				if errors.Is(err, errLedgerNoFunds) {
@@ -440,6 +439,8 @@ func (s *Server) handleSwapAction(w http.ResponseWriter, req ParseAndAddRequest,
 
 		resp.Action = "swap_accepted"
 		resp.SwapCreditsCents = newBalance
+		// The real deadline, from the moment of accept (the card's was from offer time).
+		resp.ReceiptBy = swapReceiptBy(time.Now().UTC(), dealType, receiptGraceDays, dealEndsAt).Format(time.RFC3339)
 		switch dealType {
 		case "bogo":
 			resp.Message = fmt.Sprintf("BOGO! Get %d for the price of 1. You save $%.2f. ($%.2f total saved!)", quantityOffered, float64(discountCents)/100, float64(newBalance)/100)
