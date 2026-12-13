@@ -182,11 +182,11 @@ export function BrandDealDeepDive({ dealId, onClose }: BrandDealDeepDiveProps) {
         <div style={{ display: 'flex', gap: '16px', marginTop: '8px' }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
             <div style={{ width: '12px', height: '12px', borderRadius: '2px', backgroundColor: 'color-mix(in srgb, var(--brand) 19%, transparent)' }} />
-            <span style={{ fontFamily: FONT, fontSize: '12px', color: 'var(--text-secondary)' }}>Impressions</span>
+            <span style={{ fontFamily: FONT, fontSize: '13px', color: 'var(--text-secondary)' }}>Impressions</span>
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
             <div style={{ width: '12px', height: '12px', borderRadius: '2px', backgroundColor: 'var(--brand)' }} />
-            <span style={{ fontFamily: FONT, fontSize: '12px', color: 'var(--text-secondary)' }}>Accepts</span>
+            <span style={{ fontFamily: FONT, fontSize: '13px', color: 'var(--text-secondary)' }}>Accepts</span>
           </div>
         </div>
       </div>
@@ -243,7 +243,7 @@ export function BrandDealDeepDive({ dealId, onClose }: BrandDealDeepDiveProps) {
                 {/* Priority badge */}
                 <span style={{
                   fontFamily: FONT,
-                  fontSize: '10px',
+                  fontSize: '13px',
                   fontWeight: 700,
                   textTransform: 'uppercase',
                   color: priorityColor.text,
@@ -256,7 +256,7 @@ export function BrandDealDeepDive({ dealId, onClose }: BrandDealDeepDiveProps) {
                 {/* Category tag */}
                 <span style={{
                   fontFamily: FONT,
-                  fontSize: '10px',
+                  fontSize: '13px',
                   fontWeight: 600,
                   color: 'var(--text-secondary)',
                   backgroundColor: 'var(--surface)',
@@ -322,14 +322,14 @@ export function BrandDealDeepDive({ dealId, onClose }: BrandDealDeepDiveProps) {
               padding: '14px',
               border: '1px solid var(--border)',
             }}>
-              <div style={{ fontFamily: FONT, fontSize: '11px', color: 'var(--text-secondary)', marginBottom: '4px', textTransform: 'uppercase', letterSpacing: '0.5px' }}>
+              <div style={{ fontFamily: FONT, fontSize: '13px', color: 'var(--text-secondary)', marginBottom: '4px', textTransform: 'uppercase', letterSpacing: '0.5px' }}>
                 {s.label}
               </div>
               <div style={{ fontFamily: FONT, fontSize: '22px', fontWeight: 700, color: valueColor }}>
                 {s.value}
               </div>
               {s.detail && (
-                <div style={{ fontFamily: FONT, fontSize: '11px', color: 'var(--text-secondary)', marginTop: '2px' }}>
+                <div style={{ fontFamily: FONT, fontSize: '13px', color: 'var(--text-secondary)', marginTop: '2px' }}>
                   {s.detail}
                 </div>
               )}

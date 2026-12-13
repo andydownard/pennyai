@@ -22,7 +22,7 @@ export function CohortsTab({ loading, data }: CohortsTabProps) {
       <div style={{
         display: 'grid', gridTemplateColumns: '1fr 55px 60px 65px 55px',
         gap: '6px', padding: '8px 0', borderBottom: '2px solid var(--border)',
-        fontFamily: FONT, fontSize: '10px', fontWeight: 700, color: 'var(--text-secondary)', textTransform: 'uppercase' as const,
+        fontFamily: FONT, fontSize: '13px', fontWeight: 700, color: 'var(--text-secondary)', textTransform: 'uppercase' as const,
       }}>
         <div>Cohort</div>
         <div style={{ textAlign: 'center' }}>Users</div>
@@ -53,7 +53,7 @@ export function CohortsTab({ loading, data }: CohortsTabProps) {
             </div>
             <div style={{ textAlign: 'center' }}>
               <span style={{
-                fontFamily: FONT, fontSize: '12px', fontWeight: 700,
+                fontFamily: FONT, fontSize: '13px', fontWeight: 700,
                 color: '#fff', backgroundColor: retentionColor(retentionRate),
                 padding: '2px 8px', borderRadius: '10px', display: 'inline-block',
               }}>

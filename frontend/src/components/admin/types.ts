@@ -108,7 +108,7 @@ export const EMPTY_FORM = {
 // --- Shared style constants ---
 
 export const inputStyle = { width: '100%', padding: '8px', borderRadius: '6px', border: '1px solid var(--border)', fontFamily: FONT, fontSize: '14px' }
-export const labelStyle = { fontFamily: FONT, fontSize: '12px', color: 'var(--text-secondary)', display: 'block' as const, marginBottom: '2px' }
+export const labelStyle = { fontFamily: FONT, fontSize: '13px', color: 'var(--text-secondary)', display: 'block' as const, marginBottom: '2px' }
 export const metricCard: React.CSSProperties = { backgroundColor: 'var(--surface)', borderRadius: '12px', padding: '16px', border: '1px solid var(--border)' }
 
 // --- Color helpers ---

@@ -64,7 +64,7 @@ export function EmbedView() {
         </span>
         <span style={{
           marginLeft: 'auto',
-          fontSize: '0.75rem',
+          fontSize: '0.8125rem',
           color: '#525252',
           fontWeight: 500,
         }}>
@@ -82,7 +82,7 @@ export function EmbedView() {
         gap: 8,
         flexShrink: 0,
       }}>
-        <span style={{ fontSize: '0.8rem', color: '#525252', fontStyle: 'italic' }}>
+        <span style={{ fontSize: '0.8125rem', color: '#525252', fontStyle: 'italic' }}>
           "I organized your list by department — happy shopping!"
         </span>
       </div>
@@ -99,7 +99,7 @@ export function EmbedView() {
             {/* Department header */}
             <div style={{
               padding: '8px 16px 4px',
-              fontSize: '0.6875rem',
+              fontSize: '0.8125rem',
               fontWeight: 700,
               textTransform: 'uppercase',
               letterSpacing: '0.04em',
@@ -151,7 +151,7 @@ export function EmbedView() {
                       transition: 'all 0.2s ease',
                       flexShrink: 0,
                     }}>
-                      {isDone && <span style={{ color: '#fff', fontSize: 11, fontWeight: 700, lineHeight: 1 }}>✓</span>}
+                      {isDone && <span style={{ color: '#fff', fontSize: 13, fontWeight: 700, lineHeight: 1 }}>✓</span>}
                     </div>
                   </div>
 
@@ -169,7 +169,7 @@ export function EmbedView() {
                       {item.name}
                     </div>
                     <div style={{
-                      fontSize: '0.75rem',
+                      fontSize: '0.8125rem',
                       color: '#525252',
                       marginTop: 1,
                     }}>
@@ -193,25 +193,25 @@ export function EmbedView() {
                 borderLeft: `3px solid ${BRAND}`,
                 marginBottom: 2,
               }}>
-                <div style={{ fontSize: '0.75rem', color: '#525252', fontWeight: 600, marginBottom: 4, display: 'flex', alignItems: 'center', gap: 4 }}>
+                <div style={{ fontSize: '0.8125rem', color: '#525252', fontWeight: 600, marginBottom: 4, display: 'flex', alignItems: 'center', gap: 4 }}>
                   <PennyAvatar size={14} />
                   Penny suggests
-                  <span style={{ marginLeft: 'auto', fontSize: '0.625rem', color: '#888', fontWeight: 400 }}>Brand Partner</span>
+                  <span style={{ marginLeft: 'auto', fontSize: '0.8125rem', color: '#888', fontWeight: 400 }}>Brand Partner</span>
                 </div>
                 <div style={{ fontSize: '0.8125rem', fontWeight: 600, color: '#2A2A2A' }}>
                   Try Justin's Classic Peanut Butter
                 </div>
-                <div style={{ fontSize: '0.6875rem', color: '#525252', marginTop: 2, lineHeight: 1.4 }}>
+                <div style={{ fontSize: '0.8125rem', color: '#525252', marginTop: 2, lineHeight: 1.4 }}>
                   Organic, palm oil free · 16 oz · Save $0.80
                 </div>
                 <div style={{ display: 'flex', gap: 6, marginTop: 8 }}>
                   <button onClick={(e) => { e.stopPropagation(); setSwapState('accepted') }} style={{
                     padding: '5px 14px', borderRadius: 6, border: 'none', backgroundColor: BRAND,
-                    color: '#fff', fontSize: '0.75rem', fontWeight: 600, fontFamily: FONT, cursor: 'pointer',
+                    color: '#fff', fontSize: '0.8125rem', fontWeight: 600, fontFamily: FONT, cursor: 'pointer',
                   }}>Swap</button>
                   <button onClick={(e) => { e.stopPropagation(); setSwapState('dismissed') }} style={{
                     padding: '5px 14px', borderRadius: 6, border: `1px solid #ccc`, backgroundColor: 'transparent',
-                    color: '#525252', fontSize: '0.75rem', fontWeight: 500, fontFamily: FONT, cursor: 'pointer',
+                    color: '#525252', fontSize: '0.8125rem', fontWeight: 500, fontFamily: FONT, cursor: 'pointer',
                   }}>No thanks</button>
                 </div>
               </div>
@@ -222,7 +222,7 @@ export function EmbedView() {
                 padding: '8px 12px',
                 backgroundColor: '#F0F7F3',
                 borderRadius: 10,
-                fontSize: '0.75rem',
+                fontSize: '0.8125rem',
                 color: BRAND,
                 fontWeight: 600,
                 marginBottom: 2,

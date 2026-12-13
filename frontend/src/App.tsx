@@ -2360,7 +2360,7 @@ function AppInner() {
                   bgColor="transparent"
                   data-testid="invite-qr"
                 />
-                <p style={{ fontFamily: 'Avenir, Avenir Next, sans-serif', fontSize: '11px', color: 'var(--text-secondary)', marginTop: '8px', textAlign: 'center' }}>
+                <p style={{ fontFamily: 'Avenir, Avenir Next, sans-serif', fontSize: '13px', color: 'var(--text-secondary)', marginTop: '8px', textAlign: 'center' }}>
                   Scan with phone camera to join your list
                 </p>
               </div>
@@ -2718,7 +2718,7 @@ function AppInner() {
                   display: 'flex', alignItems: 'center', gap: '4px',
                 }}
               >
-                <span style={{ fontSize: '0.75rem' }}>+</span> {nudge.item_name}
+                <span style={{ fontSize: '0.8125rem' }}>+</span> {nudge.item_name}
               </button>
             ))}
           </div>
@@ -3516,7 +3516,7 @@ const listStyles = {
     textAlign: 'left' as const,
     gap: '0px',
     fontFamily: FONT,
-    fontSize: '0.6875rem',
+    fontSize: '0.8125rem',
     fontWeight: 700,
     color: open ? 'var(--brand)' : 'var(--text-secondary)',
     textTransform: 'uppercase' as const,
@@ -3524,7 +3524,7 @@ const listStyles = {
   }),
 
   deptCount: {
-    fontSize: '0.625rem',
+    fontSize: '0.8125rem',
     fontWeight: 600,
     color: 'var(--brand)',
     marginLeft: 'auto',

@@ -261,7 +261,7 @@ export function EarningsScreen({ onViewReceipts, onGoToList, onEarningsLoaded }:
                     </div>
                   )}
                   {formatDate(tx.created_at) && (
-                    <div style={{ fontFamily: FONT, fontSize: '0.6875rem', color: 'var(--text-secondary)', marginTop: '4px' }}>
+                    <div style={{ fontFamily: FONT, fontSize: '0.8125rem', color: 'var(--text-secondary)', marginTop: '4px' }}>
                       {formatDate(tx.created_at)}
                     </div>
                   )}

@@ -240,7 +240,7 @@ export function PennyBar({
               {!hasDisambig && pennyTyping && <span className="cursor-blink" style={{ fontWeight: 300, marginLeft: '1px' }}>|</span>}
             </span>
             {disambig.length > 1 && hasDisambig && keyboardOpen && (
-              <span style={{ fontFamily: FONT, fontSize: '0.6875rem', color: 'var(--text-secondary)', flexShrink: 0 }}>{disambigIndex + 1}/{disambig.length}</span>
+              <span style={{ fontFamily: FONT, fontSize: '0.8125rem', color: 'var(--text-secondary)', flexShrink: 0 }}>{disambigIndex + 1}/{disambig.length}</span>
             )}
           </div>
           {/* Screen reader gets full text after typing completes */}
@@ -267,7 +267,7 @@ export function PennyBar({
                     <button onClick={() => { setShowAltsForAuto(false); onBrandPick(d.current_brand) }} style={{ ...btnStyle, padding: keyboardOpen ? '4px 10px' : '5px 12px', flexShrink: 0 }}>OK</button>
                     <button onClick={() => setShowAltsForAuto(true)} style={{ ...btnStyle, background: 'transparent', color: 'var(--text)', border: '1px solid var(--border)', padding: keyboardOpen ? '4px 10px' : '5px 12px', flexShrink: 0 }}>Change</button>
                     {disambig.length > 1 && (
-                      <span style={{ fontFamily: FONT, fontSize: '0.6875rem', color: 'var(--text-secondary)', alignSelf: 'center', paddingLeft: '4px', flexShrink: 0 }}>{disambigIndex + 1}/{disambig.length}</span>
+                      <span style={{ fontFamily: FONT, fontSize: '0.8125rem', color: 'var(--text-secondary)', alignSelf: 'center', paddingLeft: '4px', flexShrink: 0 }}>{disambigIndex + 1}/{disambig.length}</span>
                     )}
                   </>
                 ) : (
@@ -285,7 +285,7 @@ export function PennyBar({
                     ))}
                     <button onClick={() => { setShowAltsForAuto(false); onSkipDisambig() }} aria-label="Skip brand selection" style={{ ...btnStyle, background: 'transparent', color: 'var(--text-secondary)', border: '1px solid var(--border)', padding: keyboardOpen ? '4px 10px' : '5px 12px', flexShrink: 0 }}>Skip</button>
                     {disambig.length > 1 && !keyboardOpen && (
-                      <span style={{ fontFamily: FONT, fontSize: '0.6875rem', color: 'var(--text-secondary)', alignSelf: 'center', paddingLeft: '4px', flexShrink: 0 }}>{disambigIndex + 1}/{disambig.length}</span>
+                      <span style={{ fontFamily: FONT, fontSize: '0.8125rem', color: 'var(--text-secondary)', alignSelf: 'center', paddingLeft: '4px', flexShrink: 0 }}>{disambigIndex + 1}/{disambig.length}</span>
                     )}
                   </>
                 )}

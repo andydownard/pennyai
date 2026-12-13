@@ -271,7 +271,7 @@ function ItemRowBase({ item, isNew, currentUserId, swap, onToggle, onTap, onDele
             </span>
           )}
           {ts && (
-            <span style={{ fontFamily: FONT, fontSize: '0.625rem', color: 'var(--text-secondary)' }}>
+            <span style={{ fontFamily: FONT, fontSize: '0.8125rem', color: 'var(--text-secondary)' }}>
               {ts}
             </span>
           )}
