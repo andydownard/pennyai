@@ -2,6 +2,7 @@ package main
 
 import (
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -126,9 +127,13 @@ func (s *Server) handleSwapAction(w http.ResponseWriter, req ParseAndAddRequest,
 			JOIN users me ON me.id = ?
 			WHERE li.id = ? AND li.checked = 0
 			  AND (li.user_id = me.id OR (me.household_id IS NOT NULL AND owner.household_id = me.household_id))
-			FOR UPDATE OF li, me FOR SHARE OF owner`,
+			FOR NO KEY UPDATE OF li, me FOR SHARE OF owner`,
 			session.UserID, req.SwapItemID).Scan(&itemName, &itemBrand); err != nil {
-			writeBadRequest(w, "Deal no longer available")
+			if errors.Is(err, sql.ErrNoRows) {
+				writeBadRequest(w, "Deal no longer available")
+				return
+			}
+			dbError(w, err, "Failed to process swap")
 			return
 		}
 		if !dealMatchesItem(competitorProduct, itemBrand, itemName) {
