@@ -105,9 +105,52 @@ test.describe('invite sheet QR', () => {
     await homeInput(page).press('Enter')
     await page.getByRole('region', { name: 'Penny' }).getByRole('button', { name: 'Invite', exact: true }).click()
     expect((await minted).status()).toBe(200)
-    await expect(page.getByRole('heading', { name: 'Invite your household' })).toBeVisible()
+    await expect(page.getByRole('dialog', { name: 'Invite your household' })).toBeVisible()
     await expect(page.getByTestId('invite-qr')).toBeVisible()
     await expect(page).toHaveURL(/\/$/)
+  })
+
+  // PR 167 review #3: the invite sheet is a modal like the others. Escape closes it, Back closes
+  // it (and only it), and it never follows the shopper to another screen.
+  test('Escape and Back close the invite sheet, and it never follows you to the list', async ({ page }) => {
+    await login(page)
+    await page.goto('/share')
+    const open = page.getByRole('button', { name: 'Invite someone to this list' })
+    const qr = page.getByTestId('invite-qr')
+    await expect(open).toBeVisible({ timeout: 10_000 })
+
+    await open.click()
+    await expect(page.getByRole('dialog', { name: 'Invite your household' })).toBeVisible()
+    await expect(qr).toBeVisible()
+    await page.keyboard.press('Escape')
+    await expect(qr).toBeHidden()
+
+    await open.click()
+    await expect(qr).toBeVisible()
+    await page.goBack()
+    await expect(qr).toBeHidden()
+    await expect(page).toHaveURL(/\/share$/)
+    await page.goBack()
+    await expect(page).toHaveURL(/\/$/)
+    await expect(qr).toHaveCount(0)
+  })
+
+  // PR 167 review #4: a failed invite says so inside the sheet (it covers Penny's own message),
+  // and Try again mints the link.
+  test('a failed invite shows the error and Try again inside the sheet', async ({ page }) => {
+    await login(page)
+    let fail = true
+    await page.route('**/api/settings/invite', route => fail
+      ? route.fulfill({ status: 500, contentType: 'application/json', body: '{"error":"unavailable"}' })
+      : route.continue())
+    await page.goto('/share')
+    await page.getByRole('button', { name: 'Invite someone to this list' }).click({ timeout: 10_000 })
+    const sheet = page.getByRole('dialog', { name: 'Invite your household' })
+    await expect(sheet.getByRole('alert')).toContainText("Couldn't create invite link")
+    fail = false
+    await sheet.getByRole('button', { name: 'Try again' }).click()
+    await expect(page.getByTestId('invite-qr')).toBeVisible()
+    await expect(sheet.getByRole('alert')).toHaveCount(0)
   })
 
   test('closing and reopening the sheet without sharing mints nothing new', async ({ page }) => {

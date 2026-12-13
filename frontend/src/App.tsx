@@ -30,6 +30,7 @@ import { useListStream } from './hooks/useListStream'
 
 import { PennyAvatar } from './components/PennyAvatar'
 import { ActionSheet } from './components/ActionSheet'
+import { BottomSheet } from './components/BottomSheet'
 import { ConfirmModal } from './components/ConfirmModal'
 import { NPSSurveyModal } from './components/NPSSurveyModal'
 import { useNpsPrompt } from './hooks/useNpsPrompt'
@@ -431,6 +432,7 @@ function AppInner() {
     listNameDraft, setListNameDraft,
     inviteLoading,
     inviteLink,
+    inviteError,
     showInviteSheet, setShowInviteSheet,
     referralCode,
     referralFriends,
@@ -864,6 +866,7 @@ function AppInner() {
         setSelectedItem(null)
         setShowReviewSheet(false)
         setShowSaveSheet(false)
+        setShowInviteSheet(false)
 
       } else {
         // No state — resolve from URL
@@ -878,7 +881,7 @@ function AppInner() {
           setSelectedItem(null)
           setShowReviewSheet(false)
           setShowSaveSheet(false)
-    
+          setShowInviteSheet(false)
         }
       }
     }
@@ -1809,6 +1812,15 @@ function AppInner() {
     }
   }
 
+  // The invite sheet has a history entry while it is open, however it opened, so Back closes it
+  // (and only it). However it closes (Back, Escape, the overlay, a finished share), the entry goes.
+  const inviteSheetWasOpen = useRef(false)
+  useEffect(() => {
+    if (showInviteSheet && !inviteSheetWasOpen.current) pushModalState()
+    if (!showInviteSheet && inviteSheetWasOpen.current) popModalState()
+    inviteSheetWasOpen.current = showInviteSheet
+  }, [showInviteSheet]) // eslint-disable-line react-hooks/exhaustive-deps
+
   // closeEditSheet — extracted to useListState hook
 
   // --- Escape key closes topmost modal/sheet ---
@@ -2164,13 +2176,12 @@ function AppInner() {
   }
 
   // The household invite sheet. The Share & Earn screen opens it, and so do Penny's invite
-  // buttons on the list, so both screens draw it.
-  const renderInviteSheet = () => showInviteSheet && (
-    <div style={{ position: 'fixed', inset: 0, zIndex: 9000, backgroundColor: 'rgba(0,0,0,0.4)', display: 'flex', alignItems: 'flex-end', justifyContent: 'center' }} onClick={() => setShowInviteSheet(false)}>
-      <div style={{ width: '100%', maxWidth: '480px', backgroundColor: 'var(--surface)', borderRadius: '20px 20px 0 0', padding: '20px 20px 40px' }} onClick={e => e.stopPropagation()}>
-        <div style={{ width: '36px', height: '4px', borderRadius: '2px', backgroundColor: 'var(--border)', margin: '0 auto 16px' }} />
-        <h3 style={{ fontFamily: 'Avenir, Avenir Next, sans-serif', fontSize: '18px', fontWeight: 700, color: 'var(--text)', margin: '0 0 16px' }}>Invite your household</h3>
-
+  // buttons on the list, so both screens draw it. It is the shared BottomSheet, so Escape and the
+  // overlay close it; like the other sheets it has a history entry, so Back closes it too.
+  // A failed mint shows its reason here, since the sheet covers Penny's own message.
+  const inviteFailed = !!inviteError && !inviteLink && !inviteLoading
+  const renderInviteSheet = () => (
+    <BottomSheet open={showInviteSheet} onClose={() => setShowInviteSheet(false)} title="Invite your household">
         {/* QR code for sharing */}
         <p style={{ fontFamily: 'Avenir, Avenir Next, sans-serif', fontSize: '14px', color: 'var(--text-secondary)', margin: '0 0 8px' }}>
           Send the link, or have them scan this.
@@ -2196,11 +2207,15 @@ function AppInner() {
           <p style={{ fontFamily: 'Avenir, Avenir Next, sans-serif', fontSize: '14px', color: 'var(--text-secondary)', textAlign: 'center', padding: '8px 0 16px', margin: 0 }}>
             Creating link…
           </p>
+        ) : inviteFailed ? (
+          <p role="alert" style={{ fontFamily: 'Avenir, Avenir Next, sans-serif', fontSize: '14px', color: 'var(--error)', textAlign: 'center', padding: '8px 0 16px', margin: 0 }}>
+            {inviteError}
+          </p>
         ) : null}
 
-        {/* Share or copy the invite link */}
+        {/* Share or copy the invite link; after a failed mint, mint again */}
         <button
-          onClick={handleShareInviteLink}
+          onClick={inviteFailed ? handleOpenInviteSheet : handleShareInviteLink}
           disabled={inviteLoading}
           style={{
             width: '100%', padding: '14px', fontFamily: 'Avenir, Avenir Next, sans-serif', fontSize: '16px', fontWeight: 600,
@@ -2208,10 +2223,9 @@ function AppInner() {
             opacity: inviteLoading ? 0.5 : 1,
           }}
         >
-          Invite your household
+          {inviteFailed ? 'Try again' : 'Invite your household'}
         </button>
-      </div>
-    </div>
+    </BottomSheet>
   )
 
   if (screen === 'settings-share') {

@@ -240,21 +240,24 @@ describe('useSettingsState invite', () => {
     expect(r.result.current.showInviteSheet).toBe(true)
   })
 
-  it('toasts when no link comes back, and clears loading', async () => {
+  // The sheet shows why a mint failed (inviteError); a toast would sit under it.
+  it('says why inside the sheet when no link comes back, and clears loading', async () => {
     for (const bad of [null, [], {}]) {
       api.mockResolvedValueOnce(bad as never)
       const r = setup('home')
       await act(async () => { await r.result.current.handleShareInviteLink() })
-      expect(r.opts.showToast).toHaveBeenCalledWith("Couldn't create invite link — please try again", 'error')
+      expect(r.result.current.inviteError).toBe("Couldn't create invite link — please try again")
+      expect(r.opts.showToast).not.toHaveBeenCalled()
       expect(r.result.current.inviteLoading).toBe(false)
     }
   })
 
-  it('toasts a connection error when the request throws', async () => {
+  it('says the connection failed inside the sheet when the request throws', async () => {
     api.mockRejectedValue(new Error('x'))
     const r = setup('home')
     await act(async () => { await r.result.current.handleShareInviteLink() })
-    expect(r.opts.showToast).toHaveBeenCalledWith(expect.stringContaining("Couldn't connect"), 'error')
+    expect(r.result.current.inviteError).toContain("Couldn't connect")
+    expect(r.opts.showToast).not.toHaveBeenCalled()
     expect(r.result.current.inviteLoading).toBe(false)
   })
 
