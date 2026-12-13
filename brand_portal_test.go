@@ -649,13 +649,13 @@ func TestBrandPortal_CategoryIntel(t *testing.T) {
 	if body["total_swap_outs"].(float64) != 0 {
 		t.Errorf("total_swap_outs: got %v, want 0", body["total_swap_outs"])
 	}
-	// details should contain the deal we created
+	// Category totals only (FIX_LIST row 15): details stays an empty array.
 	details, ok := body["details"].([]interface{})
 	if !ok {
 		t.Fatal("expected 'details' to be an array")
 	}
-	if len(details) != 1 {
-		t.Errorf("expected 1 detail row, got %d", len(details))
+	if len(details) != 0 {
+		t.Errorf("expected no per-deal detail rows, got %d", len(details))
 	}
 
 	// Query empty category should still return valid response

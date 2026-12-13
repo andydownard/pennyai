@@ -1261,7 +1261,7 @@ function CreateDealForm({ onCreated, onCancel }: { onCreated: () => void; onCanc
 
 function IntelPanel({ onCreateDeal }: { onCreateDeal: () => void }) {
   const [category, setCategory] = useState('')
-  const [data, setData] = useState<{ category: string; total_swap_outs: number; top_brands: { brand: string; count: number }[]; details: { competitor_product: string; offer_brand: string; accepted: number; offered: number }[] } | null>(null)
+  const [data, setData] = useState<{ category: string; total_swap_outs: number; total_offered?: number; suppressed?: boolean; top_brands: { brand: string; count: number }[]; details: { competitor_product: string; offer_brand: string; accepted: number; offered: number }[] } | null>(null)
   const [searching, setSearching] = useState(false)
 
   const search = async (cat?: string) => {
@@ -1298,7 +1298,9 @@ function IntelPanel({ onCreateDeal }: { onCreateDeal: () => void }) {
         <>
           <div style={{ ...cardStyle, marginTop: '16px' }}>
             <div style={{ fontFamily: FONT, fontSize: '18px', fontWeight: 600, color: TEXT }}>
-              {data.category} — {data.total_swap_outs} total swap-outs
+              {data.suppressed
+                ? `${data.category}: not enough shoppers yet to show totals`
+                : `${data.category}: ${data.total_swap_outs} swaps accepted of ${data.total_offered ?? 0} offered`}
             </div>
             {data.top_brands.length > 0 && (
               <div style={{ marginTop: '16px' }}>

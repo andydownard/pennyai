@@ -834,62 +834,39 @@ func (s *Server) handleCategoryIntel(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Find live deals in this category (by competitor_product containing the
-	// category keyword). Only active deals: shoppers already see those, while
-	// pending, rejected and paused deals stay private to their brand. LIKE
-	// wildcards in the term are matched literally.
+	// Totals for live deals in this category (by competitor_product containing
+	// the category keyword). Only active deals count: pending, rejected and
+	// paused deals stay private to their brand. LIKE wildcards in the term are
+	// matched literally. A brand sees category totals only, never another
+	// brand's per-deal counts, and nothing when fewer than
+	// minAggregateShoppers shoppers are in the group.
 	likeTerm := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(strings.ToLower(category))
-	rows, err := s.db.Query(`
-		SELECT bd.competitor_product, bd.offer_brand, bd.offer_product,
-			   COUNT(CASE WHEN se.action = 'accepted' THEN 1 END) as accepted,
-			   COUNT(CASE WHEN se.action = 'offered' THEN 1 END) as offered
+	var accepted, offered, shoppers int
+	if err := s.db.QueryRow(`
+		SELECT COUNT(CASE WHEN se.action = 'accepted' THEN 1 END),
+			   COUNT(CASE WHEN se.action = 'offered' THEN 1 END),
+			   COUNT(DISTINCT se.user_id)
 		FROM brand_deals bd
-		LEFT JOIN swap_events se ON se.deal_id = bd.id
-		WHERE bd.competitor_product ILIKE ? ESCAPE '\' AND bd.status = 'active'
-		GROUP BY bd.id
-		ORDER BY accepted DESC`, "%"+likeTerm+"%")
-	if err != nil {
+		JOIN swap_events se ON se.deal_id = bd.id
+		WHERE bd.competitor_product ILIKE ? ESCAPE '\' AND bd.status = 'active'`, "%"+likeTerm+"%",
+	).Scan(&accepted, &offered, &shoppers); err != nil {
 		dbError(w, err, "Failed to query category intel")
 		return
 	}
-	defer rows.Close()
-
-	type intelRow struct {
-		CompetitorProduct string `json:"competitor_product"`
-		OfferBrand        string `json:"offer_brand"`
-		OfferProduct      string `json:"offer_product"`
-		Accepted          int    `json:"accepted"`
-		Offered           int    `json:"offered"`
-	}
-	results := []intelRow{}
-	for rows.Next() {
-		var r intelRow
-		rows.Scan(&r.CompetitorProduct, &r.OfferBrand, &r.OfferProduct, &r.Accepted, &r.Offered)
-		results = append(results, r)
+	suppressed := shoppers < minAggregateShoppers
+	if suppressed {
+		accepted, offered = 0, 0
 	}
 
-	// Aggregate: total swap-outs, top replacements
-	totalSwapOuts := 0
-	brandCounts := map[string]int{}
-	for _, r := range results {
-		totalSwapOuts += r.Accepted
-		brandCounts[r.OfferBrand] += r.Accepted
-	}
-
-	type topBrand struct {
-		Brand string `json:"brand"`
-		Count int    `json:"count"`
-	}
-	topBrands := []topBrand{}
-	for brand, count := range brandCounts {
-		topBrands = append(topBrands, topBrand{Brand: brand, Count: count})
-	}
-
+	// top_brands and details stay in the reply, always empty, for clients
+	// that read them.
 	writeJSON(w, http.StatusOK, map[string]interface{}{
 		"category":        category,
-		"total_swap_outs": totalSwapOuts,
-		"top_brands":      topBrands,
-		"details":         results,
+		"total_swap_outs": accepted,
+		"total_offered":   offered,
+		"suppressed":      suppressed,
+		"top_brands":      []struct{}{},
+		"details":         []struct{}{},
 	})
 }
 

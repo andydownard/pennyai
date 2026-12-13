@@ -1,7 +1,9 @@
 package main
 
-// BRN-6: GET /brand/category-intel/{q} shows live (active) deals only, and
-// treats '%', '_' and '\' in the search term literally.
+// BRN-6: GET /brand/category-intel/{q} counts live (active) deals only, and
+// treats '%', '_' and '\' in the search term literally. FIX_LIST row 15: it
+// returns category totals only (never another brand's per-deal counts) and
+// nothing for a group of fewer than five shoppers.
 
 import (
 	"fmt"
@@ -35,32 +37,39 @@ func createPendingDeal(t *testing.T, server *Server, cookie *http.Cookie, compet
 	return id
 }
 
-func intelDetails(t *testing.T, server *Server, cookie *http.Cookie, path string) []map[string]interface{} {
+// brn6Offer records an offer of dealID to n new shoppers.
+func brn6Offer(t *testing.T, server *Server, dealID, n int) {
+	t.Helper()
+	for i := 0; i < n; i++ {
+		uid := fmt.Sprintf("brn6-shopper-%d-%d", dealID, i)
+		server.db.Exec("INSERT INTO users (id) VALUES (?) ON CONFLICT DO NOTHING", uid)
+		if _, err := server.db.Exec("INSERT INTO swap_events (user_id, deal_id, action) VALUES (?, ?, 'offered')", uid, dealID); err != nil {
+			t.Fatalf("insert swap event: %v", err)
+		}
+	}
+}
+
+// intelBody GETs path and returns the decoded reply.
+func intelBody(t *testing.T, server *Server, cookie *http.Cookie, path string) map[string]interface{} {
 	t.Helper()
 	rr := doRequest(server.handleCategoryIntel, "GET", path, nil, []*http.Cookie{cookie})
 	if rr.Code != http.StatusOK {
 		t.Fatalf("GET %s: expected 200, got %d: %s", path, rr.Code, rr.Body.String())
 	}
-	raw, ok := parseJSON(rr)["details"].([]interface{})
-	if !ok {
-		t.Fatalf("GET %s: details is not an array: %s", path, rr.Body.String())
+	body := parseJSON(rr)
+	if d, _ := body["details"].([]interface{}); len(d) != 0 {
+		t.Errorf("GET %s: per-deal details returned: %v", path, d)
 	}
-	out := make([]map[string]interface{}, 0, len(raw))
-	for _, d := range raw {
-		if m, ok := d.(map[string]interface{}); ok {
-			out = append(out, m)
-		}
+	if b, _ := body["top_brands"].([]interface{}); len(b) != 0 {
+		t.Errorf("GET %s: per-brand counts returned: %v", path, b)
 	}
-	return out
+	return body
 }
 
-func hasOfferProduct(details []map[string]interface{}, product string) bool {
-	for _, d := range details {
-		if d["offer_product"] == product {
-			return true
-		}
-	}
-	return false
+func intelOffered(t *testing.T, server *Server, cookie *http.Cookie, path string) float64 {
+	t.Helper()
+	v, _ := intelBody(t, server, cookie, path)["total_offered"].(float64)
+	return v
 }
 
 func TestCategoryIntel_HidesUnapprovedDealsOfOtherBrands(t *testing.T) {
@@ -68,11 +77,11 @@ func TestCategoryIntel_HidesUnapprovedDealsOfOtherBrands(t *testing.T) {
 	cookieA, _ := brandRegister(t, server, "brn6-a@brand.com", "password1234", "ZetaCo")
 	cookieB, _ := brandRegister(t, server, "brn6-b@brand.com", "password1234", "SpyCo")
 
-	createPendingDeal(t, server, cookieA, "Zeta Cola", "Zeta Secret Cola 6pk")
+	dealID := createPendingDeal(t, server, cookieA, "Zeta Cola", "Zeta Secret Cola 6pk")
+	brn6Offer(t, server, dealID, 5)
 
-	details := intelDetails(t, server, cookieB, "/brand/category-intel/cola")
-	if hasOfferProduct(details, "Zeta Secret Cola 6pk") {
-		t.Errorf("brand B can see brand A's pending_review deal: %v", details)
+	if n := intelOffered(t, server, cookieB, "/brand/category-intel/cola"); n != 0 {
+		t.Errorf("brand B counts brand A's pending_review deal: total_offered = %v", n)
 	}
 }
 
@@ -82,33 +91,45 @@ func TestCategoryIntel_HidesRejectedAndPaused(t *testing.T) {
 	cookieB, _ := brandRegister(t, server, "brn6-rej-b@brand.com", "password1234", "SpyCo")
 
 	dealID := createPendingDeal(t, server, cookieA, "Zeta Cola", "Zeta Secret Cola 6pk")
+	brn6Offer(t, server, dealID, 5)
 
 	for _, status := range []string{"rejected", "paused", "deleted"} {
 		if _, err := server.db.Exec("UPDATE brand_deals SET status = ? WHERE id = ?", status, dealID); err != nil {
 			t.Fatalf("set status %s: %v", status, err)
 		}
-		details := intelDetails(t, server, cookieB, "/brand/category-intel/cola")
-		if hasOfferProduct(details, "Zeta Secret Cola 6pk") {
-			t.Errorf("status %s: brand B can see brand A's deal", status)
+		if n := intelOffered(t, server, cookieB, "/brand/category-intel/cola"); n != 0 {
+			t.Errorf("status %s: brand B counts brand A's deal: %v", status, n)
 		}
 	}
 }
 
-func TestCategoryIntel_ShowsActiveDeals(t *testing.T) {
+func TestCategoryIntel_CountsActiveDeals(t *testing.T) {
 	server := newTestServer(t)
 	cookieA, _ := brandRegister(t, server, "brn6-act-a@brand.com", "password1234", "TestBrandCo")
 	cookieB, _ := brandRegister(t, server, "brn6-act-b@brand.com", "password1234", "OtherCo")
 
-	createTestDeal(t, server, cookieA) // active, competitor "Competitor Cola 12pk"
+	dealID := createTestDeal(t, server, cookieA) // active, competitor "Competitor Cola 12pk"
+	brn6Offer(t, server, dealID, 5)
 
-	details := intelDetails(t, server, cookieB, "/brand/category-intel/cola")
-	if !hasOfferProduct(details, "TestBrand Cola 12pk") {
-		t.Errorf("active deal missing from intel: %v", details)
+	if n := intelOffered(t, server, cookieB, "/brand/category-intel/cola"); n != 5 {
+		t.Errorf("active deal: total_offered = %v, want 5", n)
 	}
 	// Case-insensitive match still works.
-	details = intelDetails(t, server, cookieB, "/brand/category-intel/COLA")
-	if !hasOfferProduct(details, "TestBrand Cola 12pk") {
-		t.Errorf("active deal missing from intel for upper-case term: %v", details)
+	if n := intelOffered(t, server, cookieB, "/brand/category-intel/COLA"); n != 5 {
+		t.Errorf("upper-case term: total_offered = %v, want 5", n)
+	}
+}
+
+func TestCategoryIntel_SmallGroupSuppressed(t *testing.T) {
+	server := newTestServer(t)
+	cookieA, _ := brandRegister(t, server, "brn6-small-a@brand.com", "password1234", "TestBrandCo")
+	cookieB, _ := brandRegister(t, server, "brn6-small-b@brand.com", "password1234", "OtherCo")
+
+	dealID := createTestDeal(t, server, cookieA)
+	brn6Offer(t, server, dealID, 4)
+	body := intelBody(t, server, cookieB, "/brand/category-intel/cola")
+	if body["suppressed"] != true || body["total_offered"].(float64) != 0 || body["total_swap_outs"].(float64) != 0 {
+		t.Errorf("4 shoppers: want suppressed zero totals, got %v", body)
 	}
 }
 
@@ -117,7 +138,8 @@ func TestCategoryIntel_PercentIsLiteral(t *testing.T) {
 	cookieA, _ := brandRegister(t, server, "brn6-pct-a@brand.com", "password1234", "TestBrandCo")
 	cookieB, _ := brandRegister(t, server, "brn6-pct-b@brand.com", "password1234", "OtherCo")
 
-	createTestDeal(t, server, cookieA) // active, "Competitor Cola 12pk"
+	dealID := createTestDeal(t, server, cookieA) // active, "Competitor Cola 12pk"
+	brn6Offer(t, server, dealID, 5)
 
 	for _, path := range []string{
 		"/brand/category-intel/%25%25", // "%%"
@@ -125,8 +147,8 @@ func TestCategoryIntel_PercentIsLiteral(t *testing.T) {
 		"/brand/category-intel/C_la",
 		"/brand/category-intel/%5C%25", // `\%`
 	} {
-		if details := intelDetails(t, server, cookieB, path); len(details) != 0 {
-			t.Errorf("GET %s: wildcard matched %d deals, want 0", path, len(details))
+		if n := intelOffered(t, server, cookieB, path); n != 0 {
+			t.Errorf("GET %s: wildcard matched, total_offered = %v, want 0", path, n)
 		}
 	}
 }
