@@ -31,6 +31,8 @@ import { useListStream } from './hooks/useListStream'
 import { PennyAvatar } from './components/PennyAvatar'
 import { ActionSheet } from './components/ActionSheet'
 import { ConfirmModal } from './components/ConfirmModal'
+import { NPSSurveyModal } from './components/NPSSurveyModal'
+import { useNpsPrompt } from './hooks/useNpsPrompt'
 import { ErrorBoundary } from './components/ErrorBoundary'
 import { type SwapOffer } from './components/SwapCard'
 import { ItemRow, type ListItem } from './components/ItemRow'
@@ -1702,6 +1704,8 @@ function AppInner() {
   // Swap accept/decline/brand-pick/disambig — extracted to useSwapState hook
 
   // --- Receipt submit ---
+  const { showNPS, askAfterReceipt: askNPSAfterReceipt, submitNPS, closeNPS } = useNpsPrompt(showToast)
+
   const handleReceiptSubmit = async (imageData: string[]) => {
     haptic.tap()
     setChatLoading(true)
@@ -1729,6 +1733,8 @@ function AppInner() {
           answer(data.message || 'Receipt processed!')
         }
         if (screenRef.current === 'receipts') setReceiptsVersion(v => v + 1)
+        // The receipt flow is done: the one moment the NPS question may appear.
+        askNPSAfterReceipt()
       } else {
         answer('Hmm, I couldn\'t read that receipt. Try a clearer photo?', 'error')
       }
@@ -2354,6 +2360,7 @@ function AppInner() {
         {renderReceiptInput()}
         {renderPennyToast()}
         {renderNavMenu()}
+        {showNPS && <NPSSurveyModal onClose={closeNPS} onSubmit={submitNPS} />}
       </div>
       </ScreenTransition>
     )
@@ -2990,6 +2997,9 @@ function AppInner() {
       />
 
       {renderNavMenu()}
+
+      {/* NPS: only right after a receipt has been read (useNpsPrompt), never on open */}
+      {showNPS && <NPSSurveyModal onClose={closeNPS} onSubmit={submitNPS} />}
 
       {/* Allergies and diets: "Yes" on Penny's allergy question (G30) */}
       <DietarySheet
