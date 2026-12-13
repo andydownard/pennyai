@@ -31,8 +31,11 @@ test.describe('Penny settings screen', () => {
     await expect(dealsSwitch).toBeVisible({ timeout: 10_000 })
     const before = await dealsSwitch.getAttribute('aria-checked')
     const after = before === 'true' ? 'false' : 'true'
+    // The switch flips at once; reload only after the server has saved it.
+    const saved = page.waitForResponse(res => new URL(res.url()).pathname === '/api/settings' && res.request().method() === 'PATCH')
     await dealsSwitch.click()
     await expect(dealsSwitch).toHaveAttribute('aria-checked', after)
+    expect((await saved).ok()).toBe(true)
     await page.reload()
     await expect(page.getByRole('switch', { name: 'Show sponsored deals' })).toHaveAttribute('aria-checked', after, { timeout: 10_000 })
   })
