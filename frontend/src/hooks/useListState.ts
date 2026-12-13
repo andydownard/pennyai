@@ -232,6 +232,16 @@ export function useListState(options: UseListStateOptions) {
     if (!items.some(i => i.id === selectedItem.id)) closeEditSheet(selectedItem.id)
   }, [items, selectedItem, listLoading]) // eslint-disable-line react-hooks/exhaustive-deps
 
+  // A department that was not on the list a moment ago starts open: the shopper never closed it.
+  // Items reach a new department by reload (a join, a housemate's add) and by edits, not only by adds.
+  const shownDeptsRef = useRef<Set<string>>(new Set())
+  useEffect(() => {
+    const depts = new Set(items.map(i => i.department))
+    const fresh = [...depts].filter(d => !shownDeptsRef.current.has(d))
+    shownDeptsRef.current = depts
+    if (fresh.length > 0) setExpandedDepts(prev => new Set([...prev, ...fresh]))
+  }, [items])
+
   // --- Save edited item ---
   const handleEditSave = async () => {
     if (!selectedItem || !editForm.name.trim() || editLoading) return

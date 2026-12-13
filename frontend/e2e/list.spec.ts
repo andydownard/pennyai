@@ -20,6 +20,19 @@ test.describe('List operations', () => {
     await expect(page.getByText('Bananas')).toBeVisible({ timeout: 10_000 })
   })
 
+  // Regression: QA pass 2026-12-13. Saving an edit that moved an item to a department not yet on
+  // the list put it under a collapsed header, so the item seemed to vanish.
+  test('an item moved to a new department stays in view', async ({ page }) => {
+    await addItemViaAPI(page, { name: 'Milk', department: 'Dairy & Eggs' })
+    await page.reload()
+    await page.getByRole('button', { name: 'Edit Milk' }).click()
+    const sheet = page.getByRole('dialog', { name: 'Edit item' })
+    await sheet.getByRole('combobox', { name: 'Department' }).selectOption('Beverages')
+    await sheet.getByRole('button', { name: 'Save' }).click()
+    await expect(sheet).toHaveCount(0)
+    await expect(page.getByRole('button', { name: 'Check off Milk' })).toBeVisible()
+  })
+
   test('toggle item checked via API', async ({ page }) => {
     await addItemViaAPI(page, { name: 'Milk', department: 'Dairy & Eggs' })
     await page.reload()
