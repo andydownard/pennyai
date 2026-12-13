@@ -106,6 +106,28 @@ jobs:
       - run: npm ci
       - run: npm run build
 
+  # The marketing site has its own type check and tests (legal pages, copy rules).
+  # npm run build is tsc -b, then vite build.
+  marketing:
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: marketing
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+          cache-dependency-path: marketing/package-lock.json
+
+      - run: npm ci
+      - run: npm run build
+      - run: npx vitest run
+
   # The end-to-end suite, a Pre-Merge Checklist gate. frontend/playwright.config.ts
   # makes its own throwaway database with createdb and starts the server with
   # `go run .` against it; createdb, dropdb and the server's pgx driver all read

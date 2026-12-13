@@ -1,40 +1,15 @@
 /**
  * A/B Testing Client
  *
- * Usage:
- *   const variant = await getVariant('swap_card_layout');
- *   if (variant === 'variant') { ... show new layout ... }
+ * The server assigns each test's variant by household (ab_testing.go) and reads
+ * it where it acts (Penny's onboarding_v2 check), so the app keeps no copy of a
+ * variant that could go stale when someone joins or leaves a household. The app
+ * only reports events:
  *
- *   trackEvent('swap_card_layout', 'swap_accepted', 1);
+ *   trackEvent('swap_cta_copy', 'swap_accepted', 1);
  */
 
 const API_BASE = '';
-
-// Cache variants in memory to avoid re-fetching per render
-const variantCache: Record<string, string> = {};
-
-/**
- * Get the variant assigned to the current user for a given test.
- * Returns empty string if test doesn't exist or user is not in test.
- * Caches in memory for the session.
- */
-export async function getVariant(testName: string): Promise<string> {
-  if (variantCache[testName] !== undefined) {
-    return variantCache[testName];
-  }
-
-  try {
-    const res = await fetch(`${API_BASE}/api/ab/variant?test=${encodeURIComponent(testName)}`, {
-      credentials: 'include',
-    });
-    if (!res.ok) return '';
-    const data = await res.json();
-    variantCache[testName] = data.variant || '';
-    return variantCache[testName];
-  } catch {
-    return '';
-  }
-}
 
 /**
  * Track a metric event for an A/B test.
