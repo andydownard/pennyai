@@ -120,7 +120,8 @@ export function useChatState(options: UseChatStateOptions) {
   const onboardingSwapsMentioned = useRef(localStorage.getItem('ob_swaps') === '1')
   const onboardingLinkEmailMentioned = useRef(localStorage.getItem('ob_link_email') === '1')
   const onboardingDietAsked = useRef(localStorage.getItem('ob_diet') === '1')
-  const nameInputMode = useRef(false)
+  // The name question's buttons, while they are the ones Penny shows.
+  const nameQuestionBtns = useRef<{ label: string; onClick: () => void }[] | null>(null)
   // The "Allergies and diets" sheet, opened by "Yes" on the allergy question.
   const [dietarySheetOpen, setDietarySheetOpen] = useState(false)
 
@@ -423,10 +424,14 @@ export function useChatState(options: UseChatStateOptions) {
         localStorage.setItem('ob_name', '1')
         syncOnboardingFlags()
         setTimeout(() => {
-          typePennyHome("By the way, what should I call you?", asQuestion([
-            { label: 'Skip', onClick: () => { nameInputMode.current = false; typePennyHome("No worries! Just keep adding items.") } },
-          ]))
-          nameInputMode.current = true
+          // The name is saved only from the name field in Profile, never from the chat box,
+          // so a grocery typed here ("Tofu") is never taken for a name (FIX_LIST row 49).
+          // While the question is up, a typed reply is held (see handleSendChat).
+          nameQuestionBtns.current = asQuestion([
+            { label: 'Add my name', onClick: () => { typePennyHome('You can add your name in Profile.'); optRef.current.setScreen('profile') } },
+            { label: 'Skip', onClick: () => typePennyHome("No worries! Just keep adding items.") },
+          ])
+          typePennyHome("By the way, what should I call you?", nameQuestionBtns.current)
         }, 2500)
       }
       // After 2nd item on list: ask about allergies and diets (G30)
@@ -496,44 +501,11 @@ export function useChatState(options: UseChatStateOptions) {
     const { pendingImages } = optRef.current
     if ((!chatText.trim() && pendingImages.length === 0) || chatLoading || sendInFlightRef.current) return
 
-    // Name input mode: user typed their name in response to "what should I call you?"
-    if (nameInputMode.current && chatText.trim() && pendingImages.length === 0) {
-      nameInputMode.current = false
-      const input = chatText.trim()
-      setChatText('')
-      // Detect if user typed grocery items instead of their name
-      const groceryNouns = new Set(['milk','eggs','bread','butter','cheese','chicken','beef','pork','rice','pasta',
-        'flour','sugar','salt','pepper','oil','water','juice','coffee','tea','cereal','yogurt','cream',
-        'banana','bananas','apple','apples','orange','oranges','tomato','tomatoes','onion','onions',
-        'potato','potatoes','lettuce','spinach','broccoli','carrot','carrots','avocado','avocados'])
-      // Modifiers that look like groceries only when paired with a noun
-      const groceryModifiers = new Set([
-        'large','small','medium','organic','frozen','fresh','whole','skim','low','fat','free','diet',
-        'pack','box','bag','can','bottle','gallon','dozen','lb','oz','lbs'])
-      const words = input.toLowerCase().split(/\s+/)
-      // Treat as groceries if: 3+ words, starts with digit, or contains at least one grocery noun
-      const hasGroceryNoun = words.some(w => groceryNouns.has(w))
-      const allGroceryRelated = words.every(w => groceryNouns.has(w) || groceryModifiers.has(w))
-      const looksLikeGroceries = words.length > 2 || (hasGroceryNoun && allGroceryRelated) || /^\d/.test(input)
-      if (looksLikeGroceries) {
-        // User typed groceries, not their name — route to normal parsing
-        setChatText(input)
-        // Fall through to normal send flow below (nameInputMode already false)
-      } else {
-        // Save name to backend
-        const parts = input.split(' ')
-        const firstName = parts[0] || ''
-        const lastName = parts.slice(1).join(' ')
-        optRef.current.setSettingsFirstName(firstName)
-        optRef.current.setSettingsLastName(lastName)
-        fetch('/api/settings', {
-          method: 'PATCH',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ name: input }),
-        }).catch(() => {})
-        typePennyHome(`Nice to meet you, ${firstName}! Keep adding — I'll sort everything by aisle.`)
-        return
-      }
+    // The name question is still up: a typed reply is neither a name nor an item until it is
+    // answered. The text stays in the box; Penny points at the buttons (FIX_LIST row 49).
+    if (nameQuestionBtns.current && homePennyBtns === nameQuestionBtns.current) {
+      typePennyHome('Tap Add my name to set it in Profile, or Skip.', nameQuestionBtns.current)
+      return
     }
 
     // Disambiguation-aware routing: handle brand picks via chat input
@@ -705,7 +677,7 @@ export function useChatState(options: UseChatStateOptions) {
     onboardingSwapsMentioned,
     onboardingLinkEmailMentioned,
     onboardingDietAsked,
-    nameInputMode, syncOnboardingFlags,
+    syncOnboardingFlags,
     dietarySheetOpen, closeDietarySheet, handleDietarySaved, handleDietaryFailed,
     // Functions
     typePennyHome,

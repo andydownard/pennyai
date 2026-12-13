@@ -24,7 +24,7 @@ const statusBadge = (status: string) => {
     <span style={{
       display: 'inline-block', padding: '2px 8px', borderRadius: '10px',
       backgroundColor: c.bg, color: c.fg,
-      fontFamily: FONT, fontSize: '11px', fontWeight: 600,
+      fontFamily: FONT, fontSize: '13px', fontWeight: 600,
       textTransform: 'capitalize' as const,
     }}>{status}</span>
   )
@@ -32,7 +32,7 @@ const statusBadge = (status: string) => {
 
 const urgencyLabel = (urg: string) => {
   const colors: Record<string, string> = { critical: 'var(--error)', high: 'var(--warning)', normal: 'var(--text-secondary)', low: 'var(--text-secondary)' }
-  return <span style={{ fontFamily: FONT, fontSize: '11px', fontWeight: urg === 'critical' || urg === 'high' ? 700 : 400, color: colors[urg] || 'var(--text-secondary)' }}>{urg}</span>
+  return <span style={{ fontFamily: FONT, fontSize: '13px', fontWeight: urg === 'critical' || urg === 'high' ? 700 : 400, color: colors[urg] || 'var(--text-secondary)' }}>{urg}</span>
 }
 
 export function FeedbackTab({ loading, items, filter, onFilterChange, onItemsChange, onUnresolvedCountChange, showToast }: FeedbackTabProps) {
@@ -67,7 +67,7 @@ export function FeedbackTab({ loading, items, filter, onFilterChange, onItemsCha
             padding: '4px 10px', borderRadius: '12px', border: 'none',
             backgroundColor: filter === f ? 'var(--brand)' : 'color-mix(in srgb, var(--border) 50%, transparent)',
             color: filter === f ? '#fff' : 'var(--text)',
-            fontFamily: FONT, fontSize: '12px', fontWeight: 600, cursor: 'pointer',
+            fontFamily: FONT, fontSize: '13px', fontWeight: 600, cursor: 'pointer',
             textTransform: 'capitalize' as const,
           }}>{f} {f !== 'all' ? `(${items.filter(i => i.status === f).length})` : `(${items.length})`}</button>
         ))}
@@ -83,12 +83,12 @@ export function FeedbackTab({ loading, items, filter, onFilterChange, onItemsCha
           <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '6px', flexWrap: 'wrap' as const }}>
             <span style={{
               padding: '1px 6px', borderRadius: '4px', backgroundColor: 'color-mix(in srgb, var(--brand) 8%, transparent)',
-              fontFamily: FONT, fontSize: '10px', fontWeight: 700, color: 'var(--brand)',
+              fontFamily: FONT, fontSize: '13px', fontWeight: 700, color: 'var(--brand)',
               textTransform: 'uppercase' as const,
             }}>{f.type}</span>
             {urgencyLabel(f.urgency)}
             {statusBadge(f.status)}
-            <span style={{ marginLeft: 'auto', fontFamily: FONT, fontSize: '11px', color: 'var(--text-secondary)' }}>
+            <span style={{ marginLeft: 'auto', fontFamily: FONT, fontSize: '13px', color: 'var(--text-secondary)' }}>
               #{f.id}
             </span>
           </div>
@@ -99,7 +99,7 @@ export function FeedbackTab({ loading, items, filter, onFilterChange, onItemsCha
           </div>
 
           {/* Meta */}
-          <div style={{ fontFamily: FONT, fontSize: '11px', color: 'var(--text-secondary)', marginBottom: '8px' }}>
+          <div style={{ fontFamily: FONT, fontSize: '13px', color: 'var(--text-secondary)', marginBottom: '8px' }}>
             {f.user_name || `User #${f.user_id}`}
             {' · '}
             {new Date(f.created_at).toLocaleDateString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}
@@ -113,19 +113,19 @@ export function FeedbackTab({ loading, items, filter, onFilterChange, onItemsCha
             {f.status !== 'reviewed' && (
               <button onClick={() => handleTriageFeedback(f.id, 'reviewed')} style={{
                 padding: '4px 10px', borderRadius: '8px', border: '1px solid var(--border)',
-                backgroundColor: 'var(--surface)', fontFamily: FONT, fontSize: '12px', color: 'var(--text)', cursor: 'pointer',
+                backgroundColor: 'var(--surface)', fontFamily: FONT, fontSize: '13px', color: 'var(--text)', cursor: 'pointer',
               }}>Mark Reviewed</button>
             )}
             {f.status !== 'roadmapped' && (
               <button onClick={() => handleTriageFeedback(f.id, 'roadmapped')} style={{
                 padding: '4px 10px', borderRadius: '8px', border: '1px solid var(--brand)',
-                backgroundColor: 'color-mix(in srgb, var(--brand) 6%, transparent)', fontFamily: FONT, fontSize: '12px', color: 'var(--brand)', cursor: 'pointer',
+                backgroundColor: 'color-mix(in srgb, var(--brand) 6%, transparent)', fontFamily: FONT, fontSize: '13px', color: 'var(--brand)', cursor: 'pointer',
               }}>Roadmap</button>
             )}
             {f.status !== 'done' && (
               <button onClick={() => handleTriageFeedback(f.id, 'done')} style={{
                 padding: '4px 10px', borderRadius: '8px', border: '1px solid var(--brand)',
-                backgroundColor: 'var(--brand)', fontFamily: FONT, fontSize: '12px', color: '#fff', cursor: 'pointer',
+                backgroundColor: 'var(--brand)', fontFamily: FONT, fontSize: '13px', color: '#fff', cursor: 'pointer',
               }}>Done</button>
             )}
           </div>

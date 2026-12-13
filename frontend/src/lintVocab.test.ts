@@ -1,11 +1,13 @@
 import { describe, expect, it } from 'vitest'
-import { findViolations } from '../scripts/lint-vocab.mjs'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { findViolations, findTextViolations } from '../scripts/lint-vocab.mjs'
 
 const labels = (src: string) => findViolations(src).map((v) => v.label)
 
 describe('lint-vocab', () => {
   it('flags each forbidden word in a string literal', () => {
-    expect(labels(`const a = 'Ask our AI assistant'`)).toEqual(['AI assistant'])
+    expect(labels(`const a = 'Ask our AI assistant'`)).toEqual(['AI', 'assistant'])
     expect(labels(`const a = "Meet the chatbot"`)).toEqual(['chatbot'])
     expect(labels('const a = `Hi, I am a bot`')).toEqual(['bot'])
     expect(labels(`const a = 'Welcome to Thriftly'`)).toEqual(['Thriftly'])
@@ -47,6 +49,33 @@ describe('lint-vocab', () => {
 
   it('leaves legacy storage keys alone', () => {
     expect(findViolations(`const k = 'thriftly_first_swap'`)).toEqual([])
+  })
+
+  it('flags AI as a word, and Penny AI, but not words that contain ai', () => {
+    expect(labels(`const a = 'Try Penny AI'`)).toEqual(['AI'])
+    expect(labels(`<span>Penny AI</span>`)).toEqual(['AI'])
+    expect(findViolations(`const a = 'Said, aisle, email, AIRPORT'`)).toEqual([])
+  })
+
+  it('flags cart and carts, including a contraction, but not words that contain cart', () => {
+    expect(labels(`const a = "Cart's filling up nicely!"`)).toEqual(['cart'])
+    expect(labels(`<p>Your carts</p>`)).toEqual(['cart'])
+    expect(findViolations(`const a = 'cartoon, carton of eggs'`)).toEqual([])
+  })
+
+  it('flags assistant', () => {
+    expect(labels(`const a = 'Your shopping assistant'`)).toEqual(['assistant'])
+  })
+
+  it('checks plain text such as index.html and the manifest, skipping HTML comments', () => {
+    const v = findTextViolations('<meta content="Your AI Shopping Assistant" />\n<!-- AI cart -->\n"description": "a cart"')
+    expect(v.map((x) => [x.line, x.label])).toEqual([[1, 'AI'], [1, 'assistant'], [3, 'cart']])
+  })
+
+  it('index.html and manifest.json are clean', () => {
+    for (const f of ['index.html', 'public/manifest.json']) {
+      expect(findTextViolations(readFileSync(join(__dirname, '..', f), 'utf8'))).toEqual([])
+    }
   })
 
   it('does not flag clean copy', () => {

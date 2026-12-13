@@ -21,6 +21,7 @@ func reb1Setup(t *testing.T) reb1Fixture {
 	t.Helper()
 	server := newTestServer(t)
 	server.db.Exec("INSERT INTO users (id, phone) VALUES ('user-1', '5551234567')")
+	server.db.Exec("UPDATE users SET penny_deals = 1") // Show sponsored deals on (raw test insert skips new-user init)
 	token, _ := server.sessions.CreateSession("user-1", "5551234567", "phone")
 	server.db.Exec("INSERT INTO list_items (id, user_id, name, brand, department) VALUES (1, 'user-1', 'Peanut Butter', 'Skippy', 'Pantry & Dry Goods')")
 	var dealID int

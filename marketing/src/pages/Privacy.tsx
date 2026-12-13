@@ -7,7 +7,7 @@ export default function Privacy() {
       <div className="section-inner" style={{ maxWidth: 720, padding: '8rem 2rem 4rem' }}>
         <img src="/logo.svg" alt="Groflo" style={{ height: 24, marginBottom: '1.5rem' }} />
         <h1>Privacy Policy</h1>
-        <p className="legal-updated">Effective: December 2, 2026</p>
+        <p className="legal-updated">Effective: December 13, 2026</p>
 
         <p>
           Groflo, Inc. ("Groflo," "we," "us," or "our") makes a shared shopping list app, with Penny, our AI assistant. This policy tells you what we collect, how we use it, and what you control. We wrote it in plain English and we mean it.
@@ -45,8 +45,13 @@ export default function Privacy() {
           <li><strong>Stripe</strong> — processes payments from brand partners. Stripe is also the payments backbone for the Rally ecosystem.</li>
           <li><strong>Railway</strong> — hosts the Groflo backend.</li>
           <li><strong>Clerk</strong> — runs Rally sign-in.</li>
-          <li><strong>SendGrid</strong> — sends transactional emails (for example, invitations and receipts).</li>
+          <li><strong>SendGrid</strong> — sends transactional emails (for example, invitations and receipts), and receives the emails you forward to Penny so she can add their items to your list.</li>
+          <li><strong>Google and OpenAI</strong> — backup services that read your messages and receipt photos only when Anthropic is unavailable, to turn them into list items. Google also suggests addresses as you type one.</li>
+          <li><strong>Photos</strong> — a photo you add (of a list, a recipe or a receipt) goes to Anthropic, or to Google or OpenAI as backup, to read the items in it. Receipt photos are also checked for signs of editing before a rebate is paid; a receipt that fails the check earns no rebate.</li>
+          <li><strong>PostHog</strong> — product analytics: the names of events such as adding items, sharing a list, or accepting or declining a swap, with counts and how something was shared, tied to your Groflo account ID. PostHog also records the page address and browser type with each event. It never receives money amounts, brand names or deals, and it does not record page views or clicks on its own. Used to improve the app.</li>
+          <li><strong>Sentry</strong> — error reports from the app, so we can fix crashes.</li>
         </ul>
+        <p>We do not use Google Analytics or advertising trackers.</p>
 
         <h2>5. How we use your data</h2>
         <ul>

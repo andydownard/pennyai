@@ -191,8 +191,8 @@ describe('brand swap accept', () => {
     expect(opts.showToast).not.toHaveBeenCalled()
   })
 
-  it('keeps the card and shows the server error on failure', async () => {
-    fetchMock.mockResolvedValue(jsonRes(400, { error: 'Deal expired' }))
+  it('keeps the card and shows the server error on a server failure', async () => {
+    fetchMock.mockResolvedValue(jsonRes(500, { error: 'Deal expired' }))
     const { result, opts } = setup()
     act(() => result.current.setSwapsByItemId({ 2: swap }))
     await act(async () => { await result.current.handleSwapAccept(7, 2) })
@@ -258,6 +258,16 @@ describe('brand swap accept in flight', () => {
     await act(async () => { await result.current.handleSwapAccept(7, 2) })
     await act(async () => { await result.current.handleSwapAccept(7, 2) })
     expect(fetchMock).toHaveBeenCalledTimes(2)
+  })
+
+  it('on a 400 drops the card at once: the server no longer offers it', async () => {
+    fetchMock.mockResolvedValue(jsonRes(400, { error: 'Deal no longer available' }))
+    const { result, opts } = setup()
+    act(() => result.current.setSwapsByItemId({ 2: swap, 3: { ...swap, item_id: 3 } }))
+    await act(async () => { await result.current.handleSwapAccept(7, 2) })
+    expect(result.current.swapsByItemId[2]).toBeUndefined()
+    expect(result.current.swapsByItemId[3]).toBeDefined()
+    expect(opts.showToast).toHaveBeenCalledWith('Deal no longer available', 'error')
   })
 
   it('on a 409 shows the generic toast, never the server text, and keeps the card tappable', async () => {
