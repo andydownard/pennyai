@@ -856,16 +856,11 @@ func (s *Server) dealResults(brandID, dealID, spentCents int) (accepted, proven,
 		FROM brand_transactions WHERE brand_user_id = ? AND deal_id = ?`, brandID, dealID).Scan(&a, &p); err != nil {
 		return nil, nil, nil, err
 	}
-	shown := func(n int) *int {
-		if n > 0 && n < minAggregateShoppers {
-			return nil
-		}
-		return &n
-	}
-	if accepted = shown(a); accepted == nil {
+	// Each acceptance and each payment is one shopper's.
+	if accepted = shownCount(a, a); accepted == nil {
 		return nil, nil, nil, nil
 	}
-	if proven = shown(p); proven != nil && p > 0 {
+	if proven = shownCount(p, p); proven != nil && p > 0 {
 		cost := (spentCents + p/2) / p
 		costPerProven = &cost
 	}

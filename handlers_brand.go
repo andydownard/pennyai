@@ -204,12 +204,13 @@ func (s *Server) getBrandDeals(w http.ResponseWriter, r *http.Request, bs BrandS
 	}
 	defer rows.Close()
 
+	// Counts are nil (null) under the five-shopper floor (shownCount).
 	type dealWithMetrics struct {
 		BrandDeal
-		Offered    int `json:"offered"`
-		Accepted   int `json:"accepted"`
-		Declined   int `json:"declined"`
-		AcceptRate int `json:"accept_rate"`
+		Offered    *int `json:"offered"`
+		Accepted   *int `json:"accepted"`
+		Declined   *int `json:"declined"`
+		AcceptRate *int `json:"accept_rate"`
 	}
 	deals := []dealWithMetrics{}
 	for rows.Next() {
@@ -227,7 +228,7 @@ func (s *Server) getBrandDeals(w http.ResponseWriter, r *http.Request, bs BrandS
 			dbError(w, err, "Failed to scan deal")
 			return
 		}
-		deals = append(deals, dealWithMetrics{BrandDeal: d})
+		deals = append(deals, dealWithMetrics{BrandDeal: d, Offered: shownCount(0, 0), Accepted: shownCount(0, 0), Declined: shownCount(0, 0)})
 	}
 	rows.Close()
 
@@ -242,32 +243,30 @@ func (s *Server) getBrandDeals(w http.ResponseWriter, r *http.Request, bs BrandS
 			dealIdx[dm.ID] = i
 		}
 		swapRows, err := s.db.Query(
-			"SELECT deal_id, action, COUNT(*) FROM swap_events WHERE deal_id IN ("+strings.Join(placeholders, ",")+") GROUP BY deal_id, action",
+			"SELECT deal_id, action, COUNT(*), COUNT(DISTINCT user_id) FROM swap_events WHERE deal_id IN ("+strings.Join(placeholders, ",")+") GROUP BY deal_id, action",
 			dealIDs...,
 		)
 		if err == nil {
 			defer swapRows.Close()
 			for swapRows.Next() {
-				var dID, cnt int
+				var dID, cnt, shoppers int
 				var action string
-				if swapRows.Scan(&dID, &action, &cnt) == nil {
+				if swapRows.Scan(&dID, &action, &cnt, &shoppers) == nil {
 					if idx, ok := dealIdx[dID]; ok {
 						switch action {
 						case "offered":
-							deals[idx].Offered = cnt
+							deals[idx].Offered = shownCount(cnt, shoppers)
 						case "accepted":
-							deals[idx].Accepted = cnt
+							deals[idx].Accepted = shownCount(cnt, shoppers)
 						case "declined":
-							deals[idx].Declined = cnt
+							deals[idx].Declined = shownCount(cnt, shoppers)
 						}
 					}
 				}
 			}
 		}
 		for i := range deals {
-			if deals[i].Offered > 0 {
-				deals[i].AcceptRate = (deals[i].Accepted * 100) / deals[i].Offered
-			}
+			deals[i].AcceptRate = shownPercent(deals[i].Accepted, deals[i].Offered)
 		}
 	}
 
@@ -737,21 +736,20 @@ func (s *Server) handleBrandDashboard(w http.ResponseWriter, r *http.Request) {
 	var totalReservedCents int
 	s.db.QueryRow("SELECT COALESCE(SUM(budget_reserved_cents), 0) FROM brand_deals WHERE brand_user_id = ?", bs.BrandUserID).Scan(&totalReservedCents)
 
-	var totalSwaps, totalAccepted, totalDeclined int
-	s.db.QueryRow(`SELECT COUNT(*) FROM swap_events se
+	// Every count shows only with five different shoppers behind it
+	// (shownCount), and a rate only when both its counts show.
+	var offered, accepted, declined, offeredBy, acceptedBy, declinedBy int
+	s.db.QueryRow(`SELECT COUNT(CASE WHEN se.action = 'offered' THEN 1 END),
+			COUNT(CASE WHEN se.action = 'accepted' THEN 1 END),
+			COUNT(CASE WHEN se.action = 'declined' THEN 1 END),
+			COUNT(DISTINCT CASE WHEN se.action = 'offered' THEN se.user_id END),
+			COUNT(DISTINCT CASE WHEN se.action = 'accepted' THEN se.user_id END),
+			COUNT(DISTINCT CASE WHEN se.action = 'declined' THEN se.user_id END)
+		FROM swap_events se
 		JOIN brand_deals bd ON se.deal_id = bd.id
-		WHERE bd.brand_user_id = ? AND se.action = 'offered'`+dateFilter, bs.BrandUserID).Scan(&totalSwaps)
-	s.db.QueryRow(`SELECT COUNT(*) FROM swap_events se
-		JOIN brand_deals bd ON se.deal_id = bd.id
-		WHERE bd.brand_user_id = ? AND se.action = 'accepted'`+dateFilter, bs.BrandUserID).Scan(&totalAccepted)
-	s.db.QueryRow(`SELECT COUNT(*) FROM swap_events se
-		JOIN brand_deals bd ON se.deal_id = bd.id
-		WHERE bd.brand_user_id = ? AND se.action = 'declined'`+dateFilter, bs.BrandUserID).Scan(&totalDeclined)
-
-	acceptRate := 0
-	if totalSwaps > 0 {
-		acceptRate = (totalAccepted * 100) / totalSwaps
-	}
+		WHERE bd.brand_user_id = ?`+dateFilter, bs.BrandUserID).Scan(&offered, &accepted, &declined, &offeredBy, &acceptedBy, &declinedBy)
+	totalSwaps, totalAccepted, totalDeclined := shownCount(offered, offeredBy), shownCount(accepted, acceptedBy), shownCount(declined, declinedBy)
+	acceptRate := shownPercent(totalAccepted, totalSwaps)
 
 	var balanceCents int
 	s.db.QueryRow("SELECT balance_cents FROM brand_balance WHERE brand_user_id = ?", bs.BrandUserID).Scan(&balanceCents)
@@ -763,11 +761,11 @@ func (s *Server) handleBrandDashboard(w http.ResponseWriter, r *http.Request) {
 	}
 	type dayData struct {
 		Date     string `json:"date"`
-		Offered  int    `json:"offered"`
-		Accepted int    `json:"accepted"`
+		Offered  *int   `json:"offered"`
+		Accepted *int   `json:"accepted"`
 	}
 	dailyRows, _ := s.db.Query(fmt.Sprintf(`
-		SELECT DATE(se.created_at) as day, se.action, COUNT(*) as cnt
+		SELECT DATE(se.created_at) as day, se.action, COUNT(*) as cnt, COUNT(DISTINCT se.user_id)
 		FROM swap_events se
 		JOIN brand_deals bd ON se.deal_id = bd.id
 		WHERE bd.brand_user_id = ? AND se.created_at > datetime('now', '-%d days')
@@ -779,15 +777,15 @@ func (s *Server) handleBrandDashboard(w http.ResponseWriter, r *http.Request) {
 		defer dailyRows.Close()
 		for dailyRows.Next() {
 			var day, action string
-			var cnt int
-			dailyRows.Scan(&day, &action, &cnt)
+			var cnt, shoppers int
+			dailyRows.Scan(&day, &action, &cnt, &shoppers)
 			if _, ok := dailyMap[day]; !ok {
-				dailyMap[day] = &dayData{Date: day}
+				dailyMap[day] = &dayData{Date: day, Offered: shownCount(0, 0), Accepted: shownCount(0, 0)}
 			}
 			if action == "offered" {
-				dailyMap[day].Offered = cnt
+				dailyMap[day].Offered = shownCount(cnt, shoppers)
 			} else {
-				dailyMap[day].Accepted = cnt
+				dailyMap[day].Accepted = shownCount(cnt, shoppers)
 			}
 		}
 	}
@@ -801,22 +799,17 @@ func (s *Server) handleBrandDashboard(w http.ResponseWriter, r *http.Request) {
 	if days > 0 {
 		claimDateFilter = fmt.Sprintf(" AND sc.created_at >= datetime('now', '-%d days')", days)
 	}
-	var verifiedPurchases int
-	s.db.QueryRow(`SELECT COUNT(*) FROM swap_claims sc
+	var verified, verifiedBy, pending, pendingBy int
+	s.db.QueryRow(`SELECT COUNT(*), COUNT(DISTINCT sc.user_id) FROM swap_claims sc
 		JOIN swap_events se ON sc.swap_event_id = se.id
 		JOIN brand_deals bd ON se.deal_id = bd.id
-		WHERE bd.brand_user_id = ? AND sc.status = 'verified'`+claimDateFilter, bs.BrandUserID).Scan(&verifiedPurchases)
-
-	var pendingClaims int
-	s.db.QueryRow(`SELECT COUNT(*) FROM swap_claims sc
+		WHERE bd.brand_user_id = ? AND sc.status = 'verified'`+claimDateFilter, bs.BrandUserID).Scan(&verified, &verifiedBy)
+	s.db.QueryRow(`SELECT COUNT(*), COUNT(DISTINCT sc.user_id) FROM swap_claims sc
 		JOIN swap_events se ON sc.swap_event_id = se.id
 		JOIN brand_deals bd ON se.deal_id = bd.id
-		WHERE bd.brand_user_id = ? AND sc.status = 'pending'`+claimDateFilter, bs.BrandUserID).Scan(&pendingClaims)
-
-	purchaseRate := 0
-	if totalAccepted > 0 {
-		purchaseRate = (verifiedPurchases * 100) / totalAccepted
-	}
+		WHERE bd.brand_user_id = ? AND sc.status = 'pending'`+claimDateFilter, bs.BrandUserID).Scan(&pending, &pendingBy)
+	verifiedPurchases, pendingClaims := shownCount(verified, verifiedBy), shownCount(pending, pendingBy)
+	purchaseRate := shownPercent(verifiedPurchases, totalAccepted)
 
 	writeJSON(w, http.StatusOK, map[string]interface{}{
 		"total_deals":         totalDeals,
@@ -1022,50 +1015,77 @@ func (s *Server) handleOptimizeDeal(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Collect performance metrics — single query
-	var offered, accepted, declined int
+	// Collect performance metrics — single query. What the brand sees has the
+	// five-shopper floor (shownCount); the rules below read the true counts
+	// but never print one that is withheld.
+	var offered, accepted, declined, offeredBy, acceptedBy, declinedBy int
 	s.db.QueryRow(`
-		SELECT COALESCE(SUM(CASE WHEN action='offered' THEN 1 END), 0),
-		       COALESCE(SUM(CASE WHEN action='accepted' THEN 1 END), 0),
-		       COALESCE(SUM(CASE WHEN action='declined' THEN 1 END), 0)
-		FROM swap_events WHERE deal_id = ?`, dealID).Scan(&offered, &accepted, &declined)
+		SELECT COUNT(CASE WHEN action='offered' THEN 1 END),
+		       COUNT(CASE WHEN action='accepted' THEN 1 END),
+		       COUNT(CASE WHEN action='declined' THEN 1 END),
+		       COUNT(DISTINCT CASE WHEN action='offered' THEN user_id END),
+		       COUNT(DISTINCT CASE WHEN action='accepted' THEN user_id END),
+		       COUNT(DISTINCT CASE WHEN action='declined' THEN user_id END)
+		FROM swap_events WHERE deal_id = ?`, dealID).Scan(&offered, &accepted, &declined, &offeredBy, &acceptedBy, &declinedBy)
+	shownOffered, shownAccepted := shownCount(offered, offeredBy), shownCount(accepted, acceptedBy)
 
 	// Top decline reasons
 	type reasonCount struct {
 		Reason string `json:"reason"`
-		Count  int    `json:"count"`
+		Count  *int   `json:"count"`
 	}
 	var declineReasons []reasonCount
+	topDeclines := 0 // the true count of the top reason, for the rules
 	dRows, dErr := s.db.Query(`
-		SELECT COALESCE(NULLIF(decline_reason, ''), 'unspecified') as reason, COUNT(*) as cnt
+		SELECT COALESCE(NULLIF(decline_reason, ''), 'unspecified') as reason, COUNT(*) as cnt, COUNT(DISTINCT user_id)
 		FROM swap_events
 		WHERE deal_id = ? AND action = 'declined'
 		GROUP BY reason ORDER BY cnt DESC LIMIT 5`, dealID)
 	if dErr == nil {
 		for dRows.Next() {
 			var rc reasonCount
-			dRows.Scan(&rc.Reason, &rc.Count)
+			var cnt, shoppers int
+			dRows.Scan(&rc.Reason, &cnt, &shoppers)
+			if len(declineReasons) == 0 {
+				topDeclines = cnt
+			}
+			rc.Count = shownCount(cnt, shoppers)
 			declineReasons = append(declineReasons, rc)
 		}
 		dRows.Close()
 	}
 
-	// Category benchmark — how does this deal compare to others in same category?
-	var categoryAvgAcceptRate float64
+	// Category benchmark: other brands' deals for the same competitor product,
+	// shown only with the intel floors (at least minIntelBrands other brands
+	// and minAggregateShoppers shoppers offered), so it never describes one
+	// rival or a few shoppers.
+	var catOffered, catAccepted, catShoppers, catBrands int
 	s.db.QueryRow(`
-		SELECT CASE WHEN COALESCE(SUM(CASE WHEN se.action = 'offered' THEN 1 ELSE 0 END), 0) > 0
-			THEN CAST(COALESCE(SUM(CASE WHEN se.action = 'accepted' THEN 1 ELSE 0 END), 0) AS REAL) /
-				 COALESCE(SUM(CASE WHEN se.action = 'offered' THEN 1 ELSE 0 END), 0) * 100
-			ELSE 0 END
+		SELECT COUNT(CASE WHEN se.action = 'offered' THEN 1 END),
+		       COUNT(CASE WHEN se.action = 'accepted' THEN 1 END),
+		       COUNT(DISTINCT CASE WHEN se.action = 'offered' THEN se.user_id END),
+		       COUNT(DISTINCT bd.brand_user_id)
 		FROM swap_events se
 		JOIN brand_deals bd ON bd.id = se.deal_id
-		WHERE LOWER(bd.competitor_product) = LOWER(?) AND bd.status != 'deleted'`,
-		competitorProduct).Scan(&categoryAvgAcceptRate)
+		WHERE LOWER(bd.competitor_product) = LOWER(?) AND bd.status != 'deleted'
+		  AND bd.brand_user_id IS NOT NULL AND bd.brand_user_id <> ?`,
+		competitorProduct, bs.BrandUserID).Scan(&catOffered, &catAccepted, &catShoppers, &catBrands)
+	var categoryAvgAcceptRate *float64
+	if catBrands >= minIntelBrands && catShoppers >= minAggregateShoppers && catOffered > 0 {
+		avg := float64(catAccepted) * 100 / float64(catOffered)
+		categoryAvgAcceptRate = &avg
+	}
 
 	// Generate recommendations
 	acceptRate := 0.0
 	if offered > 0 {
 		acceptRate = float64(accepted) / float64(offered) * 100
+	}
+	// The rate may be printed only when both its counts are shown.
+	rateShown := shownOffered != nil && shownAccepted != nil
+	var shownAcceptRate *float64
+	if rateShown {
+		shownAcceptRate = &acceptRate
 	}
 	budgetUtilization := 0.0
 	if budgetCents > 0 {
@@ -1080,20 +1100,27 @@ func (s *Server) handleOptimizeDeal(w http.ResponseWriter, r *http.Request) {
 	}
 	var recs []recommendation
 
+	// yourRate is "Your acceptance rate is N%", or without the number when it
+	// would reveal a count under the floor.
+	yourRate := "Your acceptance rate is low"
+	if rateShown {
+		yourRate = fmt.Sprintf("Your acceptance rate is %.0f%%", acceptRate)
+	}
+
 	// Rule 1: Low acceptance rate
 	if offered >= 10 && acceptRate < 20 {
 		recs = append(recs, recommendation{
 			Priority:    "high",
 			Category:    "discount",
 			Title:       "Increase discount to boost acceptance",
-			Description: fmt.Sprintf("Your acceptance rate is %.0f%%, well below the 30%% target. Consider increasing the discount from $%.2f to $%.2f to make the swap more compelling.", acceptRate, float64(discountCents)/100, float64(discountCents)*1.5/100),
+			Description: fmt.Sprintf("%s, well below the 30%% target. Consider increasing the discount from $%.2f to $%.2f to make the swap more compelling.", yourRate, float64(discountCents)/100, float64(discountCents)*1.5/100),
 		})
 	} else if offered >= 10 && acceptRate < 35 {
 		recs = append(recs, recommendation{
 			Priority:    "medium",
 			Category:    "discount",
 			Title:       "Fine-tune your discount",
-			Description: fmt.Sprintf("Your acceptance rate is %.0f%%. A small discount increase could push it above 35%% and improve ROI.", acceptRate),
+			Description: yourRate + ". A small discount increase could push it above 35% and improve ROI.",
 		})
 	}
 
@@ -1111,7 +1138,7 @@ func (s *Server) handleOptimizeDeal(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Rule 3: Top decline reason analysis
-	if len(declineReasons) > 0 && declineReasons[0].Count >= 3 {
+	if len(declineReasons) > 0 && topDeclines >= 3 {
 		topReason := declineReasons[0].Reason
 		switch topReason {
 		case "price":
@@ -1175,23 +1202,27 @@ func (s *Server) handleOptimizeDeal(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 
-	// Rule 7: Below category average
-	if offered >= 10 && categoryAvgAcceptRate > 0 && acceptRate < categoryAvgAcceptRate-10 {
+	// Rule 7: Below category average (only with both rates shown)
+	if offered >= 10 && rateShown && categoryAvgAcceptRate != nil && *categoryAvgAcceptRate > 0 && acceptRate < *categoryAvgAcceptRate-10 {
 		recs = append(recs, recommendation{
 			Priority:    "medium",
 			Category:    "targeting",
 			Title:       "Below category average",
-			Description: fmt.Sprintf("Your deal's acceptance rate (%.0f%%) is below the category average (%.0f%%). Review competitor deals in this category for positioning insights.", acceptRate, categoryAvgAcceptRate),
+			Description: fmt.Sprintf("Your deal's acceptance rate (%.0f%%) is below the category average (%.0f%%). Review competitor deals in this category for positioning insights.", acceptRate, *categoryAvgAcceptRate),
 		})
 	}
 
 	// Rule 8: Low impression volume
 	if offered < 10 {
+		seen := fmt.Sprintf("Only %d impressions so far.", offered)
+		if shownOffered == nil {
+			seen = "Fewer than 5 shoppers have seen this deal so far."
+		}
 		recs = append(recs, recommendation{
 			Priority:    "low",
 			Category:    "budget",
 			Title:       "Not enough data yet",
-			Description: fmt.Sprintf("Only %d impressions so far. Most recommendations need 10+ impressions to be meaningful. Consider increasing budget to gather more data.", offered),
+			Description: seen + " Most recommendations need 10+ impressions to be meaningful. Consider increasing budget to gather more data.",
 		})
 	}
 
@@ -1204,12 +1235,12 @@ func (s *Server) handleOptimizeDeal(w http.ResponseWriter, r *http.Request) {
 		"offer_product": offerProduct,
 		"offer_brand":   offerBrand,
 		"metrics": map[string]interface{}{
-			"offered":              offered,
-			"accepted":             accepted,
-			"declined":             declined,
-			"accept_rate":          acceptRate,
-			"budget_utilization":   budgetUtilization,
-			"category_avg_rate":    categoryAvgAcceptRate,
+			"offered":            shownOffered,
+			"accepted":           shownAccepted,
+			"declined":           shownCount(declined, declinedBy),
+			"accept_rate":        shownAcceptRate,
+			"budget_utilization": budgetUtilization,
+			"category_avg_rate":  categoryAvgAcceptRate,
 		},
 		"decline_reasons":    declineReasons,
 		"recommendations":    recs,

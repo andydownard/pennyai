@@ -194,6 +194,29 @@ func (s *Server) handleBrandExport(w http.ResponseWriter, r *http.Request) {
 // count for. Smaller groups are left out, so no row describes one person.
 const minAggregateShoppers = 5
 
+// shownCount is a count a brand may see: nil (JSON null, "Fewer than 5" in
+// the portal) when it is above zero with fewer than minAggregateShoppers
+// different shoppers behind it. Zero describes no one and is shown.
+func shownCount(count, shoppers int) *int {
+	if count > 0 && shoppers < minAggregateShoppers {
+		return nil
+	}
+	return &count
+}
+
+// shownPercent is part over whole as a whole percent (0 when whole is 0), and
+// nil when either count is withheld, since it would reveal it.
+func shownPercent(part, whole *int) *int {
+	if part == nil || whole == nil {
+		return nil
+	}
+	pct := 0
+	if *whole > 0 {
+		pct = *part * 100 / *whole
+	}
+	return &pct
+}
+
 // minIntelBrands is the fewest other brands whose deals category intel must
 // pool before it shows any total.
 const minIntelBrands = 2
