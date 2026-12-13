@@ -273,14 +273,17 @@ func claimState(sendingBy, adminID string, active bool) string {
 // listLegacyRebates handles GET /api/admin/payouts/legacy: the rows Andy
 // reconciles before setting SHOPPER_CASHOUT_ENABLED=1 (DEPLOYMENT.md):
 // 'issued' rows marked by the old Mark Paid (no payout; were they really
-// paid?) and grandfathered 'verified' rows (no ledger check; is there proof
-// of purchase?).
+// paid?), grandfathered 'verified' rows (no ledger check; is there proof of
+// purchase?), and grandfathered 'pending' / 'pending_purchase' rows of
+// brand-money deals (they skip the funding check once proven; did the brand
+// fund them?).
 func (s *Server) listLegacyRebates(w http.ResponseWriter) {
 	rows, err := s.db.Query(`SELECT sr.id, sr.user_id, COALESCE(u.name,''), COALESCE(u.venmo_username,''), sr.amount_cents,
 		       sr.status, sr.created_at, sr.issued_at, sr.issued_by, sr.verified_at, bd.offer_brand, bd.offer_product
 		FROM swap_rebates sr JOIN users u ON u.id = sr.user_id JOIN brand_deals bd ON bd.id = sr.deal_id
 		WHERE (sr.status = 'issued' AND sr.payout_id IS NULL)
 		   OR (sr.status = 'verified' AND NOT sr.ledger_required)
+		   OR (sr.status IN ('pending', 'pending_purchase') AND ` + grandfatheredRebateSQL + ` AND ` + brandMoneyDealSQL + `)
 		ORDER BY sr.status, sr.id`)
 	if err != nil {
 		dbError(w, err, "Failed to load legacy rebates")
@@ -300,7 +303,7 @@ func (s *Server) listLegacyRebates(w http.ResponseWriter) {
 		VerifiedAt    string `json:"verified_at"`
 		Deal          string `json:"deal"`
 	}
-	out := map[string][]legacyRow{"issued": {}, "verified": {}}
+	out := map[string][]legacyRow{"issued": {}, "verified": {}, "pending": {}, "pending_purchase": {}}
 	for rows.Next() {
 		var l legacyRow
 		var issuedAt, verifiedAt sql.NullString

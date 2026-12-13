@@ -608,22 +608,30 @@ func (s *Server) handleAdminDealReview(w http.ResponseWriter, r *http.Request) {
 // becomes payable.
 const rebateHoldDays = 30
 
-// payableRebateSQL selects swap_rebates (alias sr) that are owed now:
-// 'pending' with a verified receipt claim for the same swap event and user
-// whose payout hold has passed, or 'verified' (fully_free) with the hold
-// elapsed. A brand-owned rebate must also be funded: the brand ledger's
-// 'rebate_paid' for its acceptance covers the full rebate. Two kinds are
-// exempt: house deals (no brand owner, no brand money) and grandfathered
-// rows (accepted before the ledger: ledger_required is FALSE and no
-// 'rebate_hold' exists), which keep the old rules. Its one placeholder
-// takes rebateHoldCutoff().
-const payableRebateSQL = `(((sr.status = 'pending' AND EXISTS (SELECT 1 FROM swap_claims sc
+// brandMoneyDealSQL is true when the deal of rebate sr is paid with brand
+// money: a brand owns it, or it is a retired seeded demo deal (no brand ever
+// funded those). Only deals with neither are house deals.
+const brandMoneyDealSQL = `EXISTS (SELECT 1 FROM brand_deals fd WHERE fd.id = sr.deal_id
+	AND (fd.brand_user_id IS NOT NULL OR fd.demo_retired_at IS NOT NULL))`
+
+// grandfatheredRebateSQL is true for a rebate (alias sr) accepted before the
+// brand ledger: ledger_required is FALSE and the ledger holds nothing for it.
+const grandfatheredRebateSQL = `(NOT sr.ledger_required AND NOT EXISTS (SELECT 1 FROM brand_transactions bh
+	WHERE bh.swap_event_id = sr.swap_event_id AND bh.type = 'rebate_hold'))`
+
+// payableRebateSQL selects swap_rebates (alias sr) that are owed now and in
+// no payout: 'pending' with a verified receipt claim for the same swap event
+// and user whose payout hold has passed, or 'verified' (fully_free) with the
+// hold elapsed. A brand-money rebate must also be funded: the brand ledger's
+// 'rebate_paid' for its acceptance covers the full rebate. House deals and
+// grandfathered rows keep the old rules. Its one placeholder takes
+// rebateHoldCutoff().
+const payableRebateSQL = `(sr.payout_id IS NULL AND ((sr.status = 'pending' AND EXISTS (SELECT 1 FROM swap_claims sc
 	WHERE sc.swap_event_id = sr.swap_event_id AND sc.user_id = sr.user_id AND sc.status = 'verified'
 	AND sc.payout_held_until IS NOT NULL AND sc.payout_held_until <= NOW()))
 	OR (sr.status = 'verified' AND sr.verified_at IS NOT NULL AND sr.verified_at <= ?))
-	AND (NOT EXISTS (SELECT 1 FROM brand_deals fd WHERE fd.id = sr.deal_id AND fd.brand_user_id IS NOT NULL)
-	  OR (NOT sr.ledger_required AND NOT EXISTS (SELECT 1 FROM brand_transactions bh
-	    WHERE bh.swap_event_id = sr.swap_event_id AND bh.type = 'rebate_hold'))
+	AND (NOT ` + brandMoneyDealSQL + `
+	  OR ` + grandfatheredRebateSQL + `
 	  OR EXISTS (SELECT 1 FROM brand_transactions bt WHERE bt.swap_event_id = sr.swap_event_id AND bt.type = 'rebate_paid'
 	    AND bt.amount_cents >= sr.amount_cents)))`
 

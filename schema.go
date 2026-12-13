@@ -30,6 +30,23 @@ func createIndexIfNotExists(db dbExecer, stmt string) {
 	}
 }
 
+// addLedgerRequired adds swap_rebates.ledger_required (FALSE for the rows
+// that exist then) and sets its default to TRUE, in one transaction.
+func addLedgerRequired(db *sql.DB) error {
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec("ALTER TABLE swap_rebates ADD COLUMN IF NOT EXISTS ledger_required BOOLEAN NOT NULL DEFAULT FALSE"); err != nil {
+		return err
+	}
+	if _, err := tx.Exec("ALTER TABLE swap_rebates ALTER COLUMN ledger_required SET DEFAULT TRUE"); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 func initDB(db *sql.DB) error {
 	// =========================================================================
 	// USERS TABLE — owned by pennyai
@@ -1562,10 +1579,11 @@ func initDB(db *sql.DB) error {
 	// ledger_required: a brand rebate created from now on is payable only
 	// when the brand ledger paid it in full. Rows that exist when the column
 	// is added get FALSE (grandfathered: the old payable rules); the default
-	// then turns TRUE for every later row. Both statements are idempotent.
-	addColumnIfNotExists(db, "swap_rebates", "ledger_required", "BOOLEAN NOT NULL DEFAULT FALSE")
-	if _, err := db.Exec("ALTER TABLE swap_rebates ALTER COLUMN ledger_required SET DEFAULT TRUE"); err != nil {
-		log.Printf("[schema] WARNING ledger_required default: %v", err)
+	// then turns TRUE for every later row. Both run in one transaction, so no
+	// insert can land between them with FALSE, and a failure stops the boot
+	// rather than leaving new brand rebates ungated. Both are idempotent.
+	if err := addLedgerRequired(db); err != nil {
+		return fmt.Errorf("adding swap_rebates.ledger_required: %w", err)
 	}
 	// payableRebateSQL reads the brand ledger's rebate_paid row per acceptance.
 	// Same definition as initBrandLedgerSchema (lane/money-ledger), so either

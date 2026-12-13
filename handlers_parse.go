@@ -296,8 +296,8 @@ func (s *Server) handleSwapAction(w http.ResponseWriter, req ParseAndAddRequest,
 		// reserved_until is on the database clock, the clock the sweep compares
 		// against; NULL when the rebate holds nothing.
 		if _, err := tx.Exec(
-			`INSERT INTO swap_rebates (user_id, swap_event_id, deal_id, amount_cents, status, reserved_cents, reserved_until)
-			 VALUES (?, ?, ?, ?, ?, ?, CASE WHEN ? > 0 THEN NOW() + make_interval(secs => ?) END)`,
+			`INSERT INTO swap_rebates (user_id, swap_event_id, deal_id, amount_cents, status, reserved_cents, reserved_until, ledger_required)
+			 VALUES (?, ?, ?, ?, ?, ?, CASE WHEN ? > 0 THEN NOW() + make_interval(secs => ?) END, TRUE)`,
 			session.UserID, swapEventID, req.SwapDealID, rebateAmount, rebateStatus, reserveCents,
 			reserveCents, fullyFreeReservationTTL.Seconds(),
 		); err != nil {

@@ -358,6 +358,7 @@ type EarningsResponse struct {
 	VenmoUsername     string               `json:"venmo_username"`
 	CashoutEnabled    bool                 `json:"cashout_enabled"` // SHOPPER_CASHOUT_ENABLED=1
 	LastPayout        *payoutSummary       `json:"last_payout"`
+	FailedPayouts     []payoutSummary      `json:"failed_payouts"` // failed, to the username still saved
 	Celebrate         *payoutSummary       `json:"celebrate"`
 }
 

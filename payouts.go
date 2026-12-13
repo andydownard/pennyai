@@ -104,9 +104,15 @@ func keyDigest(key string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-// findAttempt returns the payout an earlier successful attempt (actor, key)
-// got, in its current state. found is false when there was none.
+// findAttempt locks attempt (actor, key) for the rest of tx, then returns
+// the payout an earlier successful attempt with it got, in its current
+// state. found is false when there was none. The lock (a transaction-scoped
+// advisory lock on the actor and key digest) makes a concurrent repeat wait,
+// then find this attempt's payout instead of starting another.
 func findAttempt(tx *PGTx, actor, key string) (a payoutAssignment, found bool, err error) {
+	if _, err = tx.Exec("SELECT pg_advisory_xact_lock(hashtextextended(?, 0))", "payout_attempt:"+actor+":"+keyDigest(key)); err != nil {
+		return a, false, err
+	}
 	err = tx.QueryRow(`SELECT p.id, p.amount_cents, p.venmo_username, p.status,
 		(SELECT COUNT(*) FROM swap_rebates sr WHERE sr.payout_id = p.id)
 		FROM payout_attempts pa JOIN payouts p ON p.id = pa.payout_id
@@ -118,12 +124,39 @@ func findAttempt(tx *PGTx, actor, key string) (a payoutAssignment, found bool, e
 	return a, err == nil, err
 }
 
+// errAttemptTaken: attempt (actor, key) already holds another payout. The
+// lock taken by findAttempt prevents it; seeing it means a bug, so the
+// caller rolls back.
+var errAttemptTaken = errors.New("payout attempt already recorded")
+
 // recordAttempt remembers that attempt (actor, key) got payoutID, through
 // every later state of the payout. A repeat of the same attempt finds it.
+// Call it only after findAttempt in the same transaction.
 func recordAttempt(tx *PGTx, actor, key string, payoutID int64) error {
-	_, err := tx.Exec(`INSERT INTO payout_attempts (actor, key_digest, payout_id) VALUES (?, ?, ?)
+	res, err := tx.Exec(`INSERT INTO payout_attempts (actor, key_digest, payout_id) VALUES (?, ?, ?)
 		ON CONFLICT (actor, key_digest) DO NOTHING`, actor, keyDigest(key), payoutID)
-	return err
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return err
+	} else if n != 1 {
+		return errAttemptTaken
+	}
+	return nil
+}
+
+// lockUserVenmo locks the user's row for the rest of tx and returns the
+// saved Venmo username. Cash out and assignPayout both take it before any
+// payout or rebate row, so a username change and a payout start never
+// interleave: the payout always goes to the username saved when it starts.
+func lockUserVenmo(tx *PGTx, userID string) (string, error) {
+	var u string
+	err := tx.QueryRow("SELECT COALESCE(venmo_username,'') FROM users WHERE id = ? FOR UPDATE", userID).Scan(&u)
+	if err == sql.ErrNoRows { // no such user: no username and, below, nothing to pay
+		return "", nil
+	}
+	return u, err
 }
 
 // assignPayout, inside tx, assigns the user's verified, due rebates to a new
@@ -135,7 +168,11 @@ func recordAttempt(tx *PGTx, actor, key string, payoutID int64) error {
 // payouts.
 func assignPayout(tx *PGTx, req payoutRequest) (payoutAssignment, error) {
 	out := payoutAssignment{Status: payoutSending}
-	sel := "SELECT sr.id, sr.amount_cents FROM swap_rebates sr WHERE sr.user_id = ? AND sr.payout_id IS NULL AND " + payableRebateSQL
+	saved, err := lockUserVenmo(tx, req.UserID)
+	if err != nil {
+		return out, err
+	}
+	sel := "SELECT sr.id, sr.amount_cents FROM swap_rebates sr WHERE sr.user_id = ? AND " + payableRebateSQL
 	args := []interface{}{req.UserID, rebateHoldCutoff()}
 	if len(req.RebateIDs) > 0 {
 		sel += " AND sr.id IN (" + placeholders(len(req.RebateIDs)) + ")"
@@ -169,11 +206,9 @@ func assignPayout(tx *PGTx, req payoutRequest) (payoutAssignment, error) {
 	if len(ids) == 0 {
 		return out, errNothingToPay
 	}
-	// The destination is checked after the rows are locked, so it is the
-	// username saved when the money leaves the balance.
-	if err := tx.QueryRow("SELECT COALESCE(venmo_username,'') FROM users WHERE id = ?", req.UserID).Scan(&out.VenmoUsername); err != nil {
-		return out, err
-	}
+	// The user row is locked, so this is the username saved when the money
+	// leaves the balance.
+	out.VenmoUsername = saved
 	if out.VenmoUsername == "" {
 		return out, errNoVenmo
 	}
@@ -192,7 +227,7 @@ func assignPayout(tx *PGTx, req payoutRequest) (payoutAssignment, error) {
 		issuedBy = req.RequestedBy
 	}
 	upd := "UPDATE swap_rebates sr SET status = 'issued', pre_payout_status = sr.status, payout_id = ?, issued_at = NOW(), issued_by = ? " +
-		"WHERE sr.user_id = ? AND sr.payout_id IS NULL AND " + payableRebateSQL + " AND sr.id IN (" + placeholders(len(ids)) + ")"
+		"WHERE sr.user_id = ? AND " + payableRebateSQL + " AND sr.id IN (" + placeholders(len(ids)) + ")"
 	updArgs := append([]interface{}{out.PayoutID, issuedBy, req.UserID, rebateHoldCutoff()}, ids...)
 	res, err := tx.Exec(upd, updArgs...)
 	if err != nil {
@@ -274,6 +309,12 @@ func (s *Server) handleCashOut(w http.ResponseWriter, r *http.Request) {
 	}
 	defer tx.Rollback()
 
+	// The user row first: a concurrent admin start waits here, so it can
+	// never freeze a username this request is about to change.
+	if _, err := lockUserVenmo(tx, session.UserID); err != nil {
+		dbError(w, err, "Cash out failed")
+		return
+	}
 	// The same attempt again: answer with its payout, whatever happened to it.
 	if prior, found, err := findAttempt(tx, session.UserID, req.IdempotencyKey); err != nil {
 		dbError(w, err, "Cash out failed")
@@ -290,13 +331,7 @@ func (s *Server) handleCashOut(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error(), "code": "venmo_invalid"})
 			return
 		}
-		if _, err := tx.Exec("UPDATE users SET venmo_username = ? WHERE id = ?", u, session.UserID); err != nil {
-			dbError(w, err, "Cash out failed")
-			return
-		}
-		// A fixed username also redirects a payout no admin has claimed yet.
-		// A claimed payout keeps the recipient its admin was shown.
-		if _, err := tx.Exec("UPDATE payouts SET venmo_username = ? WHERE user_id = ? AND status = 'sending' AND sending_by = ''", u, session.UserID); err != nil {
+		if err := saveVenmoUsername(tx, session.UserID, u); err != nil {
 			dbError(w, err, "Cash out failed")
 			return
 		}
@@ -358,6 +393,67 @@ func (s *Server) handleCashOut(w http.ResponseWriter, r *http.Request) {
 	writeCashOut(w, a)
 }
 
+// saveVenmoUsername saves the user's Venmo username u (already normalized)
+// inside tx, which holds the user row lock. It also redirects a sending
+// payout no admin has claimed yet; a claimed payout keeps the recipient its
+// admin was shown.
+func saveVenmoUsername(tx *PGTx, userID, u string) error {
+	if _, err := tx.Exec("UPDATE users SET venmo_username = ? WHERE id = ?", u, userID); err != nil {
+		return err
+	}
+	_, err := tx.Exec("UPDATE payouts SET venmo_username = ? WHERE user_id = ? AND status = 'sending' AND sending_by = ''", u, userID)
+	return err
+}
+
+// venmoSaveLimiter caps a shopper's username changes.
+var venmoSaveLimiter sync.Map
+
+// handleSaveVenmo handles PUT /api/earnings/venmo {venmo_username}: the
+// Balance page's "Change". It works while Cash out is closed too.
+func (s *Server) handleSaveVenmo(w http.ResponseWriter, r *http.Request) {
+	if !requireMethod(w, r, http.MethodPut) {
+		return
+	}
+	session, ok := s.requireSession(w, r)
+	if !ok {
+		return
+	}
+	if checkRateLimitBucket(&venmoSaveLimiter, cashOutKey{s, session.UserID}, cashOutWindow, cashOutMax) {
+		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "Too many tries. Try again later."})
+		return
+	}
+	var req struct {
+		VenmoUsername string `json:"venmo_username"`
+	}
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	u, err := normalizeVenmoUsername(req.VenmoUsername)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error(), "code": "venmo_invalid"})
+		return
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		dbError(w, err, "Failed to save")
+		return
+	}
+	defer tx.Rollback()
+	if _, err := lockUserVenmo(tx, session.UserID); err != nil {
+		dbError(w, err, "Failed to save")
+		return
+	}
+	if err := saveVenmoUsername(tx, session.UserID, u); err != nil {
+		dbError(w, err, "Failed to save")
+		return
+	}
+	if err := tx.Commit(); err != nil {
+		dbError(w, err, "Failed to save")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]interface{}{"success": true, "venmo_username": u})
+}
+
 func writeCashOut(w http.ResponseWriter, a payoutAssignment) {
 	writeJSON(w, http.StatusOK, map[string]interface{}{
 		"payout_id":      a.PayoutID,
@@ -407,6 +503,32 @@ type payoutSummary struct {
 	VenmoUsername string `json:"venmo_username"`
 	CreatedAt     string `json:"created_at"`
 	SettledAt     string `json:"settled_at"`
+}
+
+// loadFailedPayouts returns the user's failed payouts not yet addressed: the
+// ones sent to the username still saved. Changing the username addresses
+// them. The Balance page shows each one.
+func loadFailedPayouts(db *PGDB, userID string) []payoutSummary {
+	out := []payoutSummary{}
+	rows, err := db.Query(`SELECT p.id, p.status, p.amount_cents, p.venmo_username, p.created_at, p.settled_at
+		FROM payouts p JOIN users u ON u.id = p.user_id
+		WHERE p.user_id = ? AND p.status = 'failed' AND p.venmo_username = u.venmo_username ORDER BY p.id`, userID)
+	if err != nil {
+		log.Printf("[payouts] failed list: %v", err)
+		return out
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var p payoutSummary
+		var settled sql.NullString
+		if err := rows.Scan(&p.PayoutID, &p.Status, &p.AmountCents, &p.VenmoUsername, &p.CreatedAt, &settled); err != nil {
+			log.Printf("[payouts] failed list scan: %v", err)
+			continue
+		}
+		p.SettledAt = settled.String
+		out = append(out, p)
+	}
+	return out
 }
 
 // loadPayoutSummaries returns the user's latest payout and, when one is paid

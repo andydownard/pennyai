@@ -14,10 +14,15 @@ import (
 )
 
 // handleEarnings routes GET /api/earnings, POST /api/earnings/cashout,
-// POST /api/earnings/payouts/{id}/seen and POST /api/earnings/{id}/upload.
+// PUT /api/earnings/venmo, POST /api/earnings/payouts/{id}/seen and
+// POST /api/earnings/{id}/upload.
 func (s *Server) handleEarnings(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Path == "/api/earnings/cashout" {
 		s.handleCashOut(w, r)
+		return
+	}
+	if r.URL.Path == "/api/earnings/venmo" {
+		s.handleSaveVenmo(w, r)
 		return
 	}
 	if strings.HasPrefix(r.URL.Path, "/api/earnings/payouts/") && strings.HasSuffix(r.URL.Path, "/seen") {
@@ -67,9 +72,10 @@ func (s *Server) handleEarnings(w http.ResponseWriter, r *http.Request) {
 		       COALESCE(li.name, ''), sr.amount_cents, sr.status, sr.created_at,
 		       sr.attachment_path, sr.verified_amount_cents, COALESCE(sr.verified_at, ''),
 		       bd.deal_type,
-		       (sr.payout_id IS NULL AND ` + payableRebateSQL + `),
+		       ` + payableRebateSQL + `,
 		       ` + inWindow + `,
 		       ` + rebateAvailableOnSQL + `,
+		       COALESCE((` + rebateAvailableOnSQL + `) <= NOW(), FALSE),
 		       sr.reserved_until, sr.payout_id, COALESCE(p.venmo_username, ''), p.settled_at
 		FROM swap_rebates sr
 		JOIN brand_deals bd ON bd.id = sr.deal_id
@@ -98,18 +104,18 @@ func (s *Server) handleEarnings(w http.ResponseWriter, r *http.Request) {
 
 	for rows.Next() {
 		var t EarningTransaction
-		var payable, listed bool
+		var payable, listed, holdOver bool
 		var availableOn, receiptDue, settledAt sql.NullString
 		var payoutID sql.NullInt64
 		if err := rows.Scan(&t.ID, &t.OfferBrand, &t.OfferProduct, &t.CompetitorProduct,
 			&t.OriginalItemName, &t.AmountCents, &t.Status, &t.CreatedAt, &t.AttachmentPath,
 			&t.VerifiedAmountCents, &t.VerifiedAt, &t.DealType,
-			&payable, &listed, &availableOn, &receiptDue, &payoutID, &t.SentTo, &settledAt); err != nil {
+			&payable, &listed, &availableOn, &holdOver, &receiptDue, &payoutID, &t.SentTo, &settledAt); err != nil {
 			log.Printf("[earnings] scan error: %v", err)
 			continue
 		}
 		t.PayoutID = payoutID.Int64
-		t.State = rebateState(t.Status, payable, availableOn.Valid)
+		t.State = rebateState(t.Status, payable, availableOn.Valid, holdOver)
 		switch t.State {
 		case "checked":
 			t.AvailableOn = availableOn.String
@@ -133,7 +139,7 @@ func (s *Server) handleEarnings(w http.ResponseWriter, r *http.Request) {
 		case "needs_receipt":
 			resp.NeedsReceiptCents += t.AmountCents
 			resp.ComingCents += t.AmountCents
-		case "checked":
+		case "checked", "waiting_funding":
 			resp.ComingCents += t.AmountCents
 		case "available":
 			resp.AvailableCents += t.AmountCents
@@ -143,7 +149,7 @@ func (s *Server) handleEarnings(w http.ResponseWriter, r *http.Request) {
 		if listed {
 			resp.TotalCents += t.AmountCents
 			switch t.State {
-			case "needs_receipt", "checked":
+			case "needs_receipt", "checked", "waiting_funding":
 				resp.PendingCents += t.AmountCents
 			case "paid":
 				// Only a confirmed transfer is Paid (row 46: issued is not paid).
@@ -159,6 +165,7 @@ func (s *Server) handleEarnings(w http.ResponseWriter, r *http.Request) {
 		log.Printf("[earnings] venmo username: %v", err)
 	}
 	resp.LastPayout, resp.Celebrate = loadPayoutSummaries(s.db, session.UserID)
+	resp.FailedPayouts = loadFailedPayouts(s.db, session.UserID)
 	resp.CashoutEnabled = s.config.ShopperCashoutEnabled
 	resp.Transactions = transactions
 	resp.DisplayAmount = fmt.Sprintf("$%d.%02d", resp.TotalCents/100, resp.TotalCents%100)
@@ -172,8 +179,10 @@ const earningsListMax = 200
 // needs_receipt (coming, the shopper must add a receipt), checked (coming,
 // the receipt proved it; no action needed until available_on), available
 // (due and in no payout), sending (in a payout not yet confirmed), paid
-// (the transfer was confirmed) or ended (no rebate).
-func rebateState(status string, payable, proven bool) string {
+// (the transfer was confirmed), ended (no rebate), or waiting_funding
+// (coming: proven and past its hold, but the brand has not funded it yet, so
+// no date is promised).
+func rebateState(status string, payable, proven, holdOver bool) string {
 	switch {
 	case status == "ended":
 		return "ended"
@@ -183,6 +192,8 @@ func rebateState(status string, payable, proven bool) string {
 		return "sending"
 	case payable:
 		return "available"
+	case (status == "verified" || (status == "pending" && proven)) && holdOver:
+		return "waiting_funding"
 	case status == "verified" || (status == "pending" && proven):
 		return "checked"
 	default:
