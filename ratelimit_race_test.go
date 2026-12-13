@@ -7,9 +7,9 @@ import (
 	"time"
 )
 
-// checkRateLimit backs every sliding-window limiter. Concurrent callers must
-// never be allowed past the limit.
-func TestCheckRateLimit_ConcurrentCallersNeverExceedLimit(t *testing.T) {
+// checkRateLimitBucket backs every sliding-window limiter. Concurrent callers
+// must never be allowed past the limit.
+func TestCheckRateLimitBucket_ConcurrentCallersNeverExceedLimit(t *testing.T) {
 	for round := 0; round < 50; round++ {
 		var store sync.Map
 		var allowed int64
@@ -20,7 +20,7 @@ func TestCheckRateLimit_ConcurrentCallersNeverExceedLimit(t *testing.T) {
 			go func() {
 				defer wg.Done()
 				<-start
-				if !checkRateLimit(&store, "k", time.Hour, 10) {
+				if !checkRateLimitBucket(&store, "k", time.Hour, 10) {
 					atomic.AddInt64(&allowed, 1)
 				}
 			}()

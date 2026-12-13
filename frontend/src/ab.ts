@@ -48,20 +48,3 @@ export function trackEvent(testName: string, event: string, value: number = 1): 
     body: JSON.stringify({ test: testName, event, value }),
   }).catch(() => {}); // Silently fail — analytics should never break the app
 }
-
-/**
- * React hook for A/B testing.
- * Returns the variant string ('' while loading, then 'control' or 'variant' etc).
- *
- * Usage:
- *   function SwapCard() {
- *     const variant = useABTest('swap_card_layout');
- *     if (variant === 'variant') return <NewSwapCard />;
- *     return <OldSwapCard />;
- *   }
- */
-// Synchronous variant getter — returns cached value or '' if not yet loaded.
-// Call getVariant() first to populate the cache, then use this for render-time checks.
-export function getCachedVariant(testName: string): string {
-  return variantCache[testName] ?? '';
-}

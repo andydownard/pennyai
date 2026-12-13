@@ -56,7 +56,6 @@ import { NavMenu, AvatarMenuButton, type NavScreen } from './components/NavMenu'
 import { ScreenTransition, useScreenTransition } from './components/ScreenTransition'
 import { LoginScreen } from './components/LoginScreen'
 import { claimPendingReferral, consumeLanding, pendingPromptSource, rememberDestination, resolveShareInvite, stashInviteLink, stashShareCode, stashShareInvite, type PromptSource } from './auth/pendingLinks'
-import { FeedbackWidget } from './components/FeedbackWidget'
 import { DoneSummaryModal } from './components/DoneSummaryModal'
 import { JoinPrompt } from './components/JoinPrompt'
 import { ToggleSwitch } from './components/ToggleSwitch'
@@ -389,7 +388,6 @@ function AppInner() {
 
   // --- Admin state ---
   const [isAdmin, setIsAdmin] = useState(false)
-  const [canSubmitFeedback, setCanSubmitFeedback] = useState(false)
   const [currentUserId, setCurrentUserId] = useState<string | null>(null)
   // The check-off queue is kept per account and household (Build requirement 7).
   const [householdId, setHouseholdId] = useState<number | null>(null)
@@ -941,7 +939,6 @@ function AppInner() {
   // landing, the loading screen stays up, so the login screen never flashes.
   const enterApp = async (me: MeResponse) => {
     if (me.is_admin) setIsAdmin(true)
-    if (me.can_submit_feedback) setCanSubmitFeedback(true)
     if (me.user_id) { setCurrentUserId(me.user_id); identify(me.user_id) }
     if (typeof me.household_id === 'number') setHouseholdId(me.household_id)
     if (me.login_count != null) setLoginCount(me.login_count)
@@ -1778,38 +1775,6 @@ function AppInner() {
 
   // handleSendChat — extracted to useChatState hook
 
-  const handleFeedbackSubmit = async (body: string, type: string, urgency: string): Promise<boolean> => {
-    try {
-      // Append device context for debugging
-      const ctx = [
-        `Screen: ${screen}`,
-        `Viewport: ${window.innerWidth}x${window.innerHeight}`,
-        `UA: ${navigator.userAgent}`,
-        `Items: ${items.length}`,
-      ].join(' | ')
-      const enrichedBody = `${body}\n\n---\n_Device: ${ctx}_`
-
-      const res = await fetch('/api/feedback', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ body: enrichedBody, type, urgency }),
-      })
-      if (res.ok) {
-        showToast('Got it — your feedback shapes what we build next')
-        return true
-      } else if (res.status === 429) {
-        showToast('Easy — max 10 per hour. Take a breather.', 'error')
-      } else {
-        showToast('Couldn\'t send feedback — try again', 'error')
-      }
-      return false
-    } catch {
-      showToast('No connection — try again later', 'error')
-      return false
-    }
-  }
-
-
   // Push a modal history entry so browser back closes the modal
   const pushModalState = () => {
     const path = SCREEN_PATHS[screen] || '/'
@@ -2029,19 +1994,13 @@ function AppInner() {
     </div>
   ) : null
 
-  // CRUFT FOR REMOVAL (2026-04-16) — local FeedbackWidget disabled pending
-  // adoption of the unified autovibe widget served from
-  // https://www.rallytasks.com/shared/feedback-fab@1.js (data-auth-mode="external").
-  // See the rallytasks board Need-column P0 task for install instructions.
-  // This product has NO functional feedback widget until the unified one ships.
-  //
+  // withFeedbackFAB renders a screen's content (the feedback button it was named for is gone).
   // This wrapper also draws the toast for the screens that do not draw their own (Profile, Settings,
   // Help, Balance). Before, an error raised on one of them was never seen.
   const withFeedbackFAB = (content: React.ReactNode) => (
     <>
       {content}
       {!TOAST_OWN_SCREENS.includes(screen) && renderPennyToast()}
-      {false && canSubmitFeedback && <FeedbackWidget onSubmit={handleFeedbackSubmit} />}
     </>
   )
 
@@ -3199,12 +3158,6 @@ function AppInner() {
           aisle" with example chips) so they can type immediately. The household
           "shop together" story is delivered as a Penny chime-in after the 3rd
           item (useChatState: onboardingShareMentioned), not a modal. */}
-
-      {/* CRUFT FOR REMOVAL (2026-04-16) — local FeedbackWidget disabled pending
-          unified autovibe widget. Mirror of withFeedbackFAB() block above (line ~2237). */}
-      {false && canSubmitFeedback && screen !== 'shared-list' && (
-        <FeedbackWidget onSubmit={handleFeedbackSubmit} />
-      )}
     </div>
     </ScreenTransition>
   )

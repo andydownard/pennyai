@@ -65,6 +65,9 @@ func TestServeSPA_ScannerProbesAre404(t *testing.T) {
 		"/assets/missing-xyz.js", "/static/../secret.env", "/site.tar.gz", "/dump.BAK",
 		"/docker-compose.yml", "/settings.ini", "/error.log", "/server.key", "/repo.git",
 		"/cert.pem", "/config.toml", "/app.yaml",
+		// Escaped dot segments reach the handler decoded (ServeMux cleans the escaped
+		// path): a path that tries to climb out is a probe, not an app route.
+		"/%2e%2e/server.go", "/assets/%2e%2e/%2e%2e/etc/passwd", "/%2e/settings",
 	} {
 		code, body, _ := staticGet(t, dist, p)
 		if code != http.StatusNotFound {

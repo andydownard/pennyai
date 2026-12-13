@@ -2678,7 +2678,10 @@ func TestGetHouseholdAllergens_Union(t *testing.T) {
 	server.db.Exec(`INSERT INTO user_dietary_profiles (user_id, allergens, diets) VALUES ('user-101', '["dairy"]', '[]')`)
 
 	// Alice's household allergens should include both peanuts and dairy
-	allergens := server.getHouseholdAllergens("user-100")
+	allergens, err := householdAllergens(server.db, "user-100")
+	if err != nil {
+		t.Fatalf("householdAllergens: %v", err)
+	}
 	if len(allergens) != 2 {
 		t.Fatalf("Expected 2 household allergens, got %d: %v", len(allergens), allergens)
 	}
@@ -2696,7 +2699,10 @@ func TestGetHouseholdAllergens_NoHousehold(t *testing.T) {
 	server.db.Exec("INSERT INTO users (id, phone) VALUES ('user-100', '+15551234567')")
 	server.db.Exec(`INSERT INTO user_dietary_profiles (user_id, allergens, diets) VALUES ('user-100', '["gluten"]', '[]')`)
 
-	allergens := server.getHouseholdAllergens("user-100")
+	allergens, err := householdAllergens(server.db, "user-100")
+	if err != nil {
+		t.Fatalf("householdAllergens: %v", err)
+	}
 	if len(allergens) != 1 || allergens[0] != "gluten" {
 		t.Errorf("Expected [gluten] for solo user, got %v", allergens)
 	}

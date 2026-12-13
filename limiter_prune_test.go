@@ -25,6 +25,8 @@ func TestPruneLimiters_DropsStaleBucketKeyedLimiters(t *testing.T) {
 		{"abResolveLimiter", &abResolveLimiter, abResolveKey{server, "prune-stale"}, abResolveKey{server, "prune-fresh"}, abResolveWindow},
 		{"brandDepositLimiter", &brandDepositLimiter, brandDepositKey{server, "prune-stale"}, brandDepositKey{server, "prune-fresh"}, brandDepositWindow},
 		{"adminPayoutLimiter", &adminPayoutLimiter, adminPayoutKey{server, "prune-stale"}, adminPayoutKey{server, "prune-fresh"}, adminPayoutWindow},
+		{"cashOutLimiter", &cashOutLimiter, cashOutKey{server, "prune-stale"}, cashOutKey{server, "prune-fresh"}, cashOutWindow},
+		{"venmoSaveLimiter", &venmoSaveLimiter, cashOutKey{server, "prune-stale"}, cashOutKey{server, "prune-fresh"}, cashOutWindow},
 	}
 	for _, c := range cases {
 		c := c
@@ -44,6 +46,53 @@ func TestPruneLimiters_DropsStaleBucketKeyedLimiters(t *testing.T) {
 		}
 		if _, ok := c.store.Load(c.fresh); !ok {
 			t.Errorf("%s: fresh key was pruned", c.name)
+		}
+	}
+}
+
+// Every limiter store holds *rateBucket values (FIX_LIST S9: one limiter
+// type), so pruneLimiters prunes each one with pruneBucketLimiter at the
+// store's own age: a bucket idle past it goes, one with a younger hit stays.
+func TestPruneLimiters_PrunesEveryStoreAtItsAge(t *testing.T) {
+	server := newTestServer(t)
+	cases := []struct {
+		name  string
+		store *sync.Map
+		age   time.Duration
+	}{
+		{"clerkExchangeIPLimiter", &server.clerkExchangeIPLimiter, clerkExchangeWindow},
+		{"parseLimiter", &server.parseLimiter, time.Hour},
+		{"earningsUploadLimiter", &server.earningsUploadLimiter, 24 * time.Hour},
+		{"npsSubmitLimiter", &server.npsSubmitLimiter, time.Hour},
+		{"placesLimiter", &server.placesLimiter, 24 * time.Hour},
+		{"inviteLimiter", &server.inviteLimiter, inviteLinkWindow},
+		{"logoFetchLimiter", &server.logoFetchLimiter, time.Minute},
+		{"brandLoginIPLimiter", &brandLoginIPLimiter, 10 * time.Minute},
+		{"receiptAttemptLimiter", &receiptAttemptLimiter, 7 * 24 * time.Hour},
+		{"receiptSlotLimiter", &receiptSlotLimiter, 7 * 24 * time.Hour},
+	}
+	for _, c := range cases {
+		c := c
+		stale, live := "prune-stale-"+c.name, "prune-live-"+c.name
+		t.Cleanup(func() {
+			c.store.Delete(stale)
+			c.store.Delete(live)
+		})
+		c.store.Store(stale, bucketAt(time.Now().Add(-c.age-time.Minute)))
+		c.store.Store(live, &rateBucket{times: []time.Time{
+			time.Now().Add(-c.age - time.Minute), // one stale hit does not doom the bucket
+			time.Now().Add(-c.age / 2),
+		}})
+	}
+
+	pruneLimiters(server)
+
+	for _, c := range cases {
+		if _, ok := c.store.Load("prune-stale-" + c.name); ok {
+			t.Errorf("%s: a bucket idle past %v survived the prune", c.name, c.age)
+		}
+		if _, ok := c.store.Load("prune-live-" + c.name); !ok {
+			t.Errorf("%s: a bucket with a hit younger than %v was pruned", c.name, c.age)
 		}
 	}
 }
