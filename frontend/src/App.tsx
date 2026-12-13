@@ -2358,6 +2358,7 @@ function AppInner() {
           <ReceiptScreen
             key={receiptsVersion}
             openReceiptId={openReceiptId}
+            onOpenReceiptUsed={() => setOpenReceiptId(undefined)}
             hasAcceptedSwaps={Object.keys(swapsByItemId).length > 0 || earningsTotalCents > 0 || earnedTotalCents > 0}
             onSnapReceipt={() => receiptInputRef.current?.click()}
           />
@@ -2527,7 +2528,7 @@ function AppInner() {
           borderBottom: '1px solid var(--border)',
         }}>
           <button
-            onClick={() => { setOpenReceiptId(needsOkReceiptId || undefined); setReceiptsVersion(v => v + 1); setScreen('receipts') }}
+            onClick={() => { setOpenReceiptId(needsOkReceiptId || undefined); setScreen('receipts') }}
             style={{ ...buttons.reset, flex: 1, textAlign: 'left' as const, cursor: 'pointer', minHeight: '44px' }}
           >
             <span style={{ fontFamily: FONT, fontSize: FONT_2XS, color: 'var(--text)', lineHeight: 1.45 }}>

@@ -79,9 +79,10 @@ func (s *Server) handleEarnings(w http.ResponseWriter, r *http.Request) {
 		       EXISTS (SELECT 1 FROM swap_claims sc WHERE sc.swap_event_id = sr.swap_event_id
 		               AND sc.user_id = sr.user_id AND sc.status IN ('pending', 'verified')),
 		       sr.reserved_until, sr.payout_id, COALESCE(p.venmo_username, ''), p.settled_at,
-		       (SELECT rl.receipt_id FROM receipt_line_items rl JOIN receipts rr ON rr.id = rl.receipt_id
+		       (SELECT CASE WHEN rr.user_id = sr.user_id THEN rl.receipt_id ELSE 0 END
+		        FROM receipt_line_items rl JOIN receipts rr ON rr.id = rl.receipt_id
 		        WHERE rl.review_swap_event_id = sr.swap_event_id AND rl.confidence <> 'rejected' AND rl.shopper_confirmed = 0
-		        ORDER BY rl.id LIMIT 1)
+		        ORDER BY rr.user_id = sr.user_id DESC, rl.id LIMIT 1)
 		FROM swap_rebates sr
 		JOIN brand_deals bd ON bd.id = sr.deal_id
 		LEFT JOIN swap_events se ON se.id = sr.swap_event_id
@@ -122,11 +123,16 @@ func (s *Server) handleEarnings(w http.ResponseWriter, r *http.Request) {
 		}
 		t.PayoutID = payoutID.Int64
 		t.State = rebateState(t.Status, payable, availableOn.Valid, holdOver, receiptIn)
-		// A receipt is in and a line of it waits for the shopper's OK: the
-		// shopper does not need another receipt, they need to answer.
+		// A receipt is in and a line of it waits for an OK in the check-item
+		// review, so no other receipt is needed. The shopper who sent it
+		// answers it: their own receipt is needs_ok, with the receipt to
+		// open (its id); a housemate's (0) waits for the housemate.
 		if reviewReceipt.Valid && (t.State == "needs_receipt" || t.State == "checking") {
-			t.State = "needs_ok"
-			t.ReviewReceiptID = int(reviewReceipt.Int64)
+			t.State = "checking"
+			if reviewReceipt.Int64 > 0 {
+				t.State = "needs_ok"
+				t.ReviewReceiptID = int(reviewReceipt.Int64)
+			}
 		}
 		switch t.State {
 		case "checked":

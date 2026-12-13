@@ -8,10 +8,12 @@ interface ReceiptScreenProps {
   onSnapReceipt: () => void
   /** A receipt to open on arrival (Home's "needs your OK" link). */
   openReceiptId?: number
+  /** Called once that link has been used, so a later visit opens the list. */
+  onOpenReceiptUsed?: () => void
   hasAcceptedSwaps?: boolean
 }
 
-export function ReceiptScreen({ onSnapReceipt, hasAcceptedSwaps = true, openReceiptId }: ReceiptScreenProps) {
+export function ReceiptScreen({ onSnapReceipt, hasAcceptedSwaps = true, openReceiptId, onOpenReceiptUsed }: ReceiptScreenProps) {
   const [receipts, setReceipts] = useState<ReceiptSummary[]>([])
   const [loading, setLoading] = useState(true)
   const [selectedReceipt, setSelectedReceipt] = useState<ReceiptSummary | null>(null)
@@ -47,6 +49,7 @@ export function ReceiptScreen({ onSnapReceipt, hasAcceptedSwaps = true, openRece
       const wanted = openReceiptId ? (result as ReceiptSummary[]).find(r => r.id === openReceiptId) : undefined
       if (wanted) openReceipt(wanted)
     }
+    if (openReceiptId) onOpenReceiptUsed?.()
     setLoading(false)
   }
 

@@ -44,16 +44,29 @@ describe('needs your OK', () => {
         : url === '/api/receipts/9/items' ? [{ id: 1, raw_text: 'HELLMANNS LT MAYO', price_cents: 549, quantity: 1, matched_name: 'Hellmanns Light Mayo', confidence: 'low' }]
           : [],
     )) as never)
-    render(<ReceiptScreen onSnapReceipt={vi.fn()} openReceiptId={9} />)
+    const used = vi.fn()
+    render(<ReceiptScreen onSnapReceipt={vi.fn()} openReceiptId={9} onOpenReceiptUsed={used} />)
     expect(await screen.findByText('Is this what you bought?')).toBeInTheDocument()
     expect(screen.getByText("I couldn't read one line clearly. Tap Yes if it's the item shown, or No if it isn't.")).toBeInTheDocument()
     expect(fetchAPI).toHaveBeenCalledWith('/api/receipts/9/items')
+    // The link is used once, so a later visit to Receipts opens the list.
+    expect(used).toHaveBeenCalledTimes(1)
   })
 
-  it('an unknown receipt id opens nothing', async () => {
+  it('an unknown receipt id opens nothing, and the link is still used up', async () => {
     vi.mocked(fetchAPI).mockImplementation(((url: string) => Promise.resolve(url === '/api/receipts' ? [receipt(8)] : [])) as never)
-    render(<ReceiptScreen onSnapReceipt={vi.fn()} openReceiptId={42} />)
-    await waitFor(() => expect(fetchAPI).toHaveBeenCalledWith('/api/receipts'))
+    const used = vi.fn()
+    render(<ReceiptScreen onSnapReceipt={vi.fn()} openReceiptId={42} onOpenReceiptUsed={used} />)
+    await waitFor(() => expect(used).toHaveBeenCalledTimes(1))
     expect(fetchAPI).not.toHaveBeenCalledWith('/api/receipts/42/items')
+  })
+
+  it('without a link, Receipts opens the list and uses nothing', async () => {
+    vi.mocked(fetchAPI).mockImplementation(((url: string) => Promise.resolve(url === '/api/receipts' ? [receipt(8)] : [])) as never)
+    const used = vi.fn()
+    render(<ReceiptScreen onSnapReceipt={vi.fn()} onOpenReceiptUsed={used} />)
+    await waitFor(() => expect(fetchAPI).toHaveBeenCalledWith('/api/receipts'))
+    expect(fetchAPI).toHaveBeenCalledTimes(1)
+    expect(used).not.toHaveBeenCalled()
   })
 })

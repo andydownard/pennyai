@@ -346,6 +346,37 @@ func TestFable_EarningsCountsItemsWaitingForOK(t *testing.T) {
 	}
 }
 
+// Only the shopper who sent a receipt can answer its question: when a
+// housemate's receipt waits for their OK, the swap's owner reads "checking"
+// and gets no link to a receipt they cannot open.
+func TestFable_EarningsHousematesReceiptWaitingForOKReadsAsChecking(t *testing.T) {
+	server := newTestServer(t)
+	enhanced := fbStubScan(server)
+	dealID, sh := fbTwoShoppers(t, server, "housemateok@fb.com")
+	fbHousehold(t, server, sh[0].id, sh[1].id)
+	fbAcceptAll(t, server, dealID, sh[1:])
+	if out := fbScan(server, sh[0].cookies, "housemate-needs-ok", 0); out["_code"] != float64(201) {
+		t.Fatalf("scan = %v", out)
+	}
+	r := <-enhanced
+	line := fbLine(t, server, r, "ACME ORG MLK", 399) // abbreviated: review
+	server.verifySwapPurchases(sh[0].id, r)
+	if ev := mlEventID(t, server, dealID, sh[1].id); mlCount(t, server, "SELECT COALESCE(review_swap_event_id, 0) FROM receipt_line_items WHERE id = ?", line) != ev {
+		t.Fatal("the housemate's line was not flagged for the owner's swap")
+	}
+	out := parseJSON(doRequest(server.handleEarnings, "GET", "/api/earnings", nil, sh[1].cookies))
+	if out["needs_ok_count"] != float64(0) || out["needs_ok_receipt_id"] != nil {
+		t.Fatalf("owner told to OK a receipt they cannot open: count %v receipt %v", out["needs_ok_count"], out["needs_ok_receipt_id"])
+	}
+	if out["needs_receipt_cents"] != float64(0) {
+		t.Fatalf("a receipt is in, yet the owner is asked for one: %v", out["needs_receipt_cents"])
+	}
+	txs, _ := out["transactions"].([]interface{})
+	if len(txs) != 1 || txs[0].(map[string]interface{})["state"] != "checking" {
+		t.Fatalf("transactions = %v, want one in state checking", txs)
+	}
+}
+
 // 5. Both delete paths keep the swapped item's rebate provable.
 func TestFable_SwipeDeletedSwapItemStaysProvable(t *testing.T) {
 	server := newTestServer(t)
