@@ -681,7 +681,7 @@ func TestAuthMe_ReturnsAuthMethods_SingleMethod(t *testing.T) {
 // =============================================================================
 
 // =============================================================================
-// Session CleanExpired TESTS (50% → target ~80%)
+// Session CleanExpired and DeleteUserSessions TESTS (50%/57% → target ~80%)
 // =============================================================================
 
 func TestCleanExpired_RemovesExpiredSessions(t *testing.T) {
@@ -724,6 +724,43 @@ func TestCleanExpired_KeepsValidSessions(t *testing.T) {
 	server.db.QueryRow("SELECT COUNT(*) FROM sessions WHERE user_id = ?", userID).Scan(&after)
 	if after != before {
 		t.Errorf("Valid sessions should be preserved: before=%d, after=%d", before, after)
+	}
+}
+
+func TestDeleteUserSessions_RemovesAll(t *testing.T) {
+	server := newTestServer(t)
+	_, userID := loginUser(t, server, "5554470003")
+
+	// Create additional sessions
+	server.sessions.CreateSession(userID, "5554470003", "phone")
+	server.sessions.CreateSession(userID, "5554470003", "phone")
+
+	var before int
+	server.db.QueryRow("SELECT COUNT(*) FROM sessions WHERE user_id = ?", userID).Scan(&before)
+	if before < 2 {
+		t.Fatalf("Should have at least 2 sessions, got %d", before)
+	}
+
+	server.sessions.DeleteUserSessions(userID)
+
+	var after int
+	server.db.QueryRow("SELECT COUNT(*) FROM sessions WHERE user_id = ?", userID).Scan(&after)
+	if after != 0 {
+		t.Errorf("All sessions should be deleted, got %d remaining", after)
+	}
+}
+
+func TestDeleteUserSessions_DoesNotAffectOtherUsers(t *testing.T) {
+	server := newTestServer(t)
+	_, userID1 := loginUser(t, server, "5554470004")
+	_, userID2 := loginUser(t, server, "5554470005")
+
+	server.sessions.DeleteUserSessions(userID1)
+
+	var count int
+	server.db.QueryRow("SELECT COUNT(*) FROM sessions WHERE user_id = ?", userID2).Scan(&count)
+	if count == 0 {
+		t.Error("Other user's sessions should not be affected")
 	}
 }
 

@@ -128,6 +128,21 @@ func (s *SessionStore) GetSession(token string) (Session, bool) {
 	return session, true
 }
 
+// DeleteUserSessions removes all sessions for a user (e.g. after password reset).
+func (s *SessionStore) DeleteUserSessions(userID string) {
+	// Clear cache entries for this user
+	s.mu.Lock()
+	for k, v := range s.cache {
+		if v.session.UserID == userID {
+			delete(s.cache, k)
+		}
+	}
+	s.mu.Unlock()
+	if _, err := s.db.Exec("DELETE FROM sessions WHERE user_id = ?", userID); err != nil {
+		log.Printf("[warn] failed to delete sessions for user %s: %v", userID, err)
+	}
+}
+
 func (s *SessionStore) DeleteSession(token string) {
 	s.mu.Lock()
 	delete(s.cache, token)
