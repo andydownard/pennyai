@@ -583,7 +583,6 @@ export function App({ signedOutScreen, onSignedOut }: { signedOutScreen: Screen;
                 {[
                   { tier: 'Economy', price: '$1.00', desc: 'Staples & basics (bread, milk, eggs)', color: BRAND_LIGHT },
                   { tier: 'Standard', price: '$1.50', desc: 'Condiments, snacks, beverages', color: BRAND_LIGHT },
-                  { tier: 'Premium', price: '$2.50', desc: 'Organic, specialty, health foods', color: BRAND_LIGHT },
                 ].map(t => (
                   <div key={t.tier} style={{ padding: '24px', backgroundColor: WHITE, borderRadius: '12px', border: `1px solid ${BORDER}` }}>
                     <div style={{ fontFamily: FONT, fontSize: '13px', fontWeight: 600, color: BRAND, textTransform: 'uppercase', letterSpacing: '0.5px' }}>{t.tier}</div>
@@ -592,7 +591,6 @@ export function App({ signedOutScreen, onSignedOut }: { signedOutScreen: Screen;
                   </div>
                 ))}
               </div>
-              <div style={{ fontFamily: FONT, fontSize: '13px', color: TEXT_SEC, marginTop: '16px' }}>Receipt-verified purchases: +$1.00/swap premium for confirmed attribution</div>
             </div>
 
             {/* CTA */}
@@ -621,17 +619,17 @@ export function App({ signedOutScreen, onSignedOut }: { signedOutScreen: Screen;
             <form onSubmit={screen === 'login' ? handleLogin : handleRegister}>
               {screen === 'register' && (
                 <div style={{ marginBottom: '16px' }}>
-                  <label style={labelStyle}>Company Name</label>
-                  <input type="text" value={companyName} onChange={e => setCompanyName(e.target.value)} required style={inputStyle} placeholder="Your brand or company" />
+                  <label htmlFor="field-company-name" style={labelStyle}>Company Name</label>
+                  <input id="field-company-name" type="text" value={companyName} onChange={e => setCompanyName(e.target.value)} required style={inputStyle} placeholder="Your brand or company" />
                 </div>
               )}
               <div style={{ marginBottom: '16px' }}>
-                <label style={labelStyle}>Email</label>
-                <input type="email" value={email} onChange={e => setEmail(e.target.value)} required style={inputStyle} placeholder="you@company.com" />
+                <label htmlFor="field-email" style={labelStyle}>Email</label>
+                <input id="field-email" type="email" value={email} onChange={e => setEmail(e.target.value)} required style={inputStyle} placeholder="you@company.com" />
               </div>
               <div style={{ marginBottom: '24px' }}>
-                <label style={labelStyle}>Password</label>
-                <input type="password" value={password} onChange={e => setPassword(e.target.value)} required minLength={8} style={inputStyle} placeholder="8+ characters" />
+                <label htmlFor="field-password" style={labelStyle}>Password</label>
+                <input id="field-password" type="password" value={password} onChange={e => setPassword(e.target.value)} required minLength={8} style={inputStyle} placeholder="8+ characters" />
               </div>
               <button type="submit" style={{ ...primaryBtn, width: '100%', padding: '12px' }}>
                 {screen === 'login' ? 'Sign In' : 'Create Account'}
@@ -670,8 +668,8 @@ export function App({ signedOutScreen, onSignedOut }: { signedOutScreen: Screen;
           {user?.badge === 'founding' && <span style={{ fontFamily: FONT, fontSize: '10px', fontWeight: 700, color: WHITE, backgroundColor: '#FF9800', padding: '2px 6px', borderRadius: '4px' }}>FOUNDING BRAND</span>}
         </div>
         {/* Mobile hamburger */}
-        <button onClick={() => setNavOpen(!navOpen)} className="brand-nav-mobile-btn" style={{ background: 'none', border: 'none', cursor: 'pointer', padding: '8px', display: 'none' }}>
-          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke={TEXT} strokeWidth="2" strokeLinecap="round"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
+        <button onClick={() => setNavOpen(!navOpen)} aria-label="Menu" aria-expanded={navOpen} className="brand-nav-mobile-btn" style={{ background: 'none', border: 'none', cursor: 'pointer', padding: '8px', display: 'none' }}>
+          <svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke={TEXT} strokeWidth="2" strokeLinecap="round"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
         </button>
       </nav>
       {/* Mobile nav dropdown */}
@@ -1238,13 +1236,6 @@ export function App({ signedOutScreen, onSignedOut }: { signedOutScreen: Screen;
           </>
         )}
       </div>
-
-      {/* CRUFT FOR REMOVAL (2026-04-16) — local BrandFeedbackWidget disabled pending
-          adoption of unified autovibe widget (rallytasks.com/shared/feedback-fab@1.js).
-          See rallytasks board Need-column P0 task. */}
-      {false && user?.can_submit_feedback && (
-        <BrandFeedbackWidget />
-      )}
     </div>
   )
 }
@@ -1375,12 +1366,12 @@ function CreateDealForm({ onCreated, onCancel }: { onCreated: () => void; onCanc
           <div style={{ fontFamily: FONT, fontSize: '15px', fontWeight: 600, color: TEXT, marginBottom: '16px' }}>Product Details</div>
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '16px' }}>
           <div>
-            <label style={labelStyle}>Competitor Product</label>
-            <input value={form.competitor_product} onChange={e => set('competitor_product', e.target.value)} required style={inputStyle} placeholder="e.g. Heinz Ketchup" />
+            <label htmlFor="field-competitor-product" style={labelStyle}>Competitor Product</label>
+            <input id="field-competitor-product" value={form.competitor_product} onChange={e => set('competitor_product', e.target.value)} required style={inputStyle} placeholder="e.g. Heinz Ketchup" />
           </div>
           <div>
-            <label style={labelStyle}>Deal Type</label>
-            <select value={form.deal_type} onChange={e => set('deal_type', e.target.value)} style={inputStyle}>
+            <label htmlFor="field-deal-type" style={labelStyle}>Deal Type</label>
+            <select id="field-deal-type" value={form.deal_type} onChange={e => set('deal_type', e.target.value)} style={inputStyle}>
               <option value="sku_swap">SKU Swap</option>
               <option value="bogo">BOGO</option>
               <option value="fully_free">Free Trial</option>
@@ -1388,20 +1379,20 @@ function CreateDealForm({ onCreated, onCancel }: { onCreated: () => void; onCanc
             </select>
           </div>
           <div>
-            <label style={labelStyle}>Your Brand</label>
-            <input value={form.offer_brand} onChange={e => set('offer_brand', e.target.value)} required style={inputStyle} placeholder="e.g. Sir Kensington's" />
+            <label htmlFor="field-your-brand" style={labelStyle}>Your Brand</label>
+            <input id="field-your-brand" value={form.offer_brand} onChange={e => set('offer_brand', e.target.value)} required style={inputStyle} placeholder="e.g. Sir Kensington's" />
           </div>
           <div>
-            <label style={labelStyle}>Your Product</label>
-            <input value={form.offer_product} onChange={e => set('offer_product', e.target.value)} required style={inputStyle} placeholder="e.g. Classic Ketchup" />
+            <label htmlFor="field-your-product" style={labelStyle}>Your Product</label>
+            <input id="field-your-product" value={form.offer_product} onChange={e => set('offer_product', e.target.value)} required style={inputStyle} placeholder="e.g. Classic Ketchup" />
           </div>
           <div>
-            <label style={labelStyle}>Your Size</label>
-            <input value={form.offer_size} onChange={e => set('offer_size', e.target.value)} style={inputStyle} placeholder="e.g. 20 oz" />
+            <label htmlFor="field-your-size" style={labelStyle}>Your Size</label>
+            <input id="field-your-size" value={form.offer_size} onChange={e => set('offer_size', e.target.value)} style={inputStyle} placeholder="e.g. 20 oz" />
           </div>
           <div>
-            <label style={labelStyle}>Competitor Size</label>
-            <input value={form.competitor_size} onChange={e => set('competitor_size', e.target.value)} style={inputStyle} />
+            <label htmlFor="field-competitor-size" style={labelStyle}>Competitor Size</label>
+            <input id="field-competitor-size" value={form.competitor_size} onChange={e => set('competitor_size', e.target.value)} style={inputStyle} />
           </div>
           </div>
         </div>
@@ -1412,21 +1403,21 @@ function CreateDealForm({ onCreated, onCancel }: { onCreated: () => void; onCanc
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '16px' }}>
           {!isFullyFree && (
             <div>
-              <label style={labelStyle}>Discount per swap ($)</label>
-              <input type="text" inputMode="decimal" value={money.discount} onChange={e => setDollars('discount', e.target.value)} onBlur={() => tidyField('discount')} style={inputStyle} />
+              <label htmlFor="field-discount-per-swap" style={labelStyle}>Discount per swap ($)</label>
+              <input id="field-discount-per-swap" type="text" inputMode="decimal" value={money.discount} onChange={e => setDollars('discount', e.target.value)} onBlur={() => tidyField('discount')} style={inputStyle} />
             </div>
           )}
           <div>
-            <label style={labelStyle}>Total Budget ($)</label>
-            <input type="text" inputMode="decimal" value={money.budget} onChange={e => setDollars('budget', e.target.value)} onBlur={() => tidyField('budget')} style={inputStyle} />
+            <label htmlFor="field-total-budget" style={labelStyle}>Total Budget ($)</label>
+            <input id="field-total-budget" type="text" inputMode="decimal" value={money.budget} onChange={e => setDollars('budget', e.target.value)} onBlur={() => tidyField('budget')} style={inputStyle} />
           </div>
           <div>
-            <label style={labelStyle}>Your Price ($)</label>
-            <input type="text" inputMode="decimal" value={money.offer_price} onChange={e => setDollars('offer_price', e.target.value)} onBlur={() => tidyField('offer_price')} style={inputStyle} placeholder="0.00" />
+            <label htmlFor="field-your-price" style={labelStyle}>Your Price ($)</label>
+            <input id="field-your-price" type="text" inputMode="decimal" value={money.offer_price} onChange={e => setDollars('offer_price', e.target.value)} onBlur={() => tidyField('offer_price')} style={inputStyle} placeholder="0.00" />
           </div>
           <div>
-            <label style={labelStyle}>Competitor Price ($)</label>
-            <input type="text" inputMode="decimal" value={money.competitor_price} onChange={e => setDollars('competitor_price', e.target.value)} onBlur={() => tidyField('competitor_price')} style={inputStyle} placeholder="0.00" />
+            <label htmlFor="field-competitor-price" style={labelStyle}>Competitor Price ($)</label>
+            <input id="field-competitor-price" type="text" inputMode="decimal" value={money.competitor_price} onChange={e => setDollars('competitor_price', e.target.value)} onBlur={() => tidyField('competitor_price')} style={inputStyle} placeholder="0.00" />
           </div>
           </div>
           <div style={{ fontFamily: FONT, fontSize: '12px', color: TEXT_SEC, marginTop: '8px', lineHeight: 1.4 }}>
@@ -1438,51 +1429,51 @@ function CreateDealForm({ onCreated, onCancel }: { onCreated: () => void; onCanc
         <div style={{ ...cardStyle, marginTop: '16px' }}>
           <div style={{ fontFamily: FONT, fontSize: '15px', fontWeight: 600, color: TEXT, marginBottom: '16px' }}>Messaging</div>
           <div>
-            <label style={labelStyle}>Why should shoppers switch? (one reason per line)</label>
-            <textarea value={(() => { try { const arr = JSON.parse(form.why_bullets); return Array.isArray(arr) ? arr.join('\n') : '' } catch { return '' } })()}
+            <label htmlFor="field-why-switch" style={labelStyle}>Why should shoppers switch? (one reason per line)</label>
+            <textarea id="field-why-switch" value={(() => { try { const arr = JSON.parse(form.why_bullets); return Array.isArray(arr) ? arr.join('\n') : '' } catch { return '' } })()}
               onChange={e => set('why_bullets', JSON.stringify(e.target.value.split('\n').filter(Boolean)))}
               style={{ ...inputStyle, height: '80px', resize: 'vertical' as const }} placeholder={'Better ingredients\nHigher customer ratings\nNo artificial preservatives'} />
           </div>
           <div style={{ marginTop: '16px' }}>
-            <label style={labelStyle}>Allergen notes</label>
-            <input value={form.allergen_notes} onChange={e => set('allergen_notes', e.target.value)} style={inputStyle} placeholder="e.g. Contains milk and soy. Made in a facility that processes tree nuts." />
+            <label htmlFor="field-allergen-notes" style={labelStyle}>Allergen notes</label>
+            <input id="field-allergen-notes" value={form.allergen_notes} onChange={e => set('allergen_notes', e.target.value)} style={inputStyle} placeholder="e.g. Contains milk and soy. Made in a facility that processes tree nuts." />
           </div>
         </div>
 
         {/* Conditional fields */}
         {form.deal_type === 'bogo' && (
           <div style={{ marginTop: '16px' }}>
-            <label style={labelStyle}>Quantity Offered</label>
-            <input type="number" value={form.quantity_offered} onChange={e => set('quantity_offered', parseInt(e.target.value) || 2)} style={inputStyle} />
+            <label htmlFor="field-quantity-offered" style={labelStyle}>Quantity Offered</label>
+            <input id="field-quantity-offered" type="number" value={form.quantity_offered} onChange={e => set('quantity_offered', parseInt(e.target.value) || 2)} style={inputStyle} />
           </div>
         )}
         {isFullyFree && (
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '16px', marginTop: '16px' }}>
             <div>
-              <label style={labelStyle}>Most paid back per shopper ($)</label>
-              <input type="text" inputMode="decimal" value={money.max_rebate} onChange={e => setDollars('max_rebate', e.target.value)} onBlur={() => tidyField('max_rebate')} required style={inputStyle} placeholder="e.g. 3.49" />
+              <label htmlFor="field-most-paid-back-per-shopper" style={labelStyle}>Most paid back per shopper ($)</label>
+              <input id="field-most-paid-back-per-shopper" type="text" inputMode="decimal" value={money.max_rebate} onChange={e => setDollars('max_rebate', e.target.value)} onBlur={() => tidyField('max_rebate')} required style={inputStyle} placeholder="e.g. 3.49" />
             </div>
             <div>
-              <label style={labelStyle}>Product UPC</label>
-              <input value={form.upc} onChange={e => set('upc', e.target.value)} required style={inputStyle} placeholder="12-digit code on the package" />
+              <label htmlFor="field-product-upc" style={labelStyle}>Product UPC</label>
+              <input id="field-product-upc" value={form.upc} onChange={e => set('upc', e.target.value)} required style={inputStyle} placeholder="12-digit code on the package" />
             </div>
             <div style={{ gridColumn: '1 / -1', fontFamily: FONT, fontSize: '12px', color: TEXT_SEC, lineHeight: 1.4 }}>
               Shoppers pay at the store and get up to this amount back once their receipt shows the purchase.
             </div>
             <div>
-              <label style={labelStyle}>Trial Product Name</label>
-              <input value={form.trial_product_name} onChange={e => set('trial_product_name', e.target.value)} style={inputStyle} />
+              <label htmlFor="field-trial-product-name" style={labelStyle}>Trial Product Name</label>
+              <input id="field-trial-product-name" value={form.trial_product_name} onChange={e => set('trial_product_name', e.target.value)} style={inputStyle} />
             </div>
             <div>
-              <label style={labelStyle}>Trial Size</label>
-              <input value={form.trial_size} onChange={e => set('trial_size', e.target.value)} style={inputStyle} />
+              <label htmlFor="field-trial-size" style={labelStyle}>Trial Size</label>
+              <input id="field-trial-size" value={form.trial_size} onChange={e => set('trial_size', e.target.value)} style={inputStyle} />
             </div>
           </div>
         )}
         {form.deal_type === 'seasonal' && (
           <div style={{ marginTop: '16px' }}>
-            <label style={labelStyle}>Campaign Tag</label>
-            <input value={form.campaign_tag} onChange={e => set('campaign_tag', e.target.value)} style={inputStyle} placeholder="e.g. thanksgiving_2026" />
+            <label htmlFor="field-campaign-tag" style={labelStyle}>Campaign Tag</label>
+            <input id="field-campaign-tag" value={form.campaign_tag} onChange={e => set('campaign_tag', e.target.value)} style={inputStyle} placeholder="e.g. thanksgiving_2026" />
           </div>
         )}
 
@@ -1652,7 +1643,7 @@ function DepositForm({ user, onDeposited, onCancel }: { user: BrandUser | null; 
       </div>
       {error && <div style={{ fontFamily: FONT, fontSize: '14px', color: ERROR, padding: '12px', backgroundColor: '#FFEBEE', borderRadius: '8px', marginTop: '12px' }}>{error}</div>}
       <form onSubmit={handleDeposit} style={{ ...cardStyle, marginTop: '16px' }}>
-        <label style={labelStyle}>Deposit Amount ($)</label>
+        <label htmlFor="field-deposit-amount" style={labelStyle}>Deposit Amount ($)</label>
         <div style={{ display: 'flex', gap: '8px', marginTop: '8px' }}>
           {[50, 100, 250, 500].map(v => (
             <button key={v} type="button" onClick={() => setAmount(v)} style={{
@@ -1663,168 +1654,13 @@ function DepositForm({ user, onDeposited, onCancel }: { user: BrandUser | null; 
             }}>${v}</button>
           ))}
         </div>
-        <input type="number" value={amount} onChange={e => setAmount(parseInt(e.target.value) || 0)} min={50} style={{ ...inputStyle, marginTop: '12px' }} />
+        <input id="field-deposit-amount" type="number" value={amount} onChange={e => setAmount(parseInt(e.target.value) || 0)} min={50} style={{ ...inputStyle, marginTop: '12px' }} />
         <p style={{ fontFamily: FONT, fontSize: '13px', color: TEXT_SEC, marginTop: '8px' }}>Minimum deposit: $50. Funds are used to pay for accepted swaps at {formatCents(150)}/swap.</p>
         <button type="submit" disabled={submitting || amount < 50} style={{ ...primaryBtn, marginTop: '16px', width: '100%', padding: '12px', opacity: (submitting || amount < 50) ? 0.7 : 1 }}>
           {submitting ? 'Processing...' : `Deposit ${formatCents(amount * 100)}`}
         </button>
       </form>
     </div>
-  )
-}
-
-function BrandFeedbackWidget() {
-  const [open, setOpen] = useState(false)
-  const [body, setBody] = useState('')
-  const [type, setType] = useState('feature')
-  const [urgency, setUrgency] = useState('normal')
-  const [sending, setSending] = useState(false)
-  const [sent, setSent] = useState(false)
-
-  useEffect(() => {
-    if (sent) {
-      const t = setTimeout(() => { setSent(false); setOpen(false) }, 1800)
-      return () => clearTimeout(t)
-    }
-  }, [sent])
-
-  const handleSubmit = async () => {
-    if (!body.trim() || sending) return
-    setSending(true)
-    try {
-      await api('/brand/feedback', {
-        method: 'POST',
-        body: JSON.stringify({ body: body.trim(), type, urgency }),
-      })
-      setBody('')
-      setType('feature')
-      setUrgency('normal')
-      setSent(true)
-    } catch {
-      // silently fail
-    } finally {
-      setSending(false)
-    }
-  }
-
-  const TYPES = [
-    { key: 'bug', label: 'Bug' },
-    { key: 'feature', label: 'Idea' },
-    { key: 'other', label: 'Other' },
-  ]
-
-  const URGENCIES = [
-    { key: 'low', label: 'Low' },
-    { key: 'normal', label: 'Normal' },
-    { key: 'critical', label: 'Urgent' },
-  ]
-
-  const canSend = !!body.trim() && !sending
-
-  return (
-    <>
-      {/* FAB — bottom-right corner */}
-      {!open && (
-        <button
-          onClick={() => setOpen(true)}
-          aria-label="Send feedback"
-          style={{
-            position: 'fixed', bottom: '24px', right: '24px', zIndex: 50,
-            width: '44px', height: '44px', display: 'flex', alignItems: 'center', justifyContent: 'center',
-            backgroundColor: BRAND, color: WHITE, border: 'none', borderRadius: '50%',
-            cursor: 'pointer', boxShadow: '0 2px 12px rgba(0,0,0,0.15)',
-          }}
-        >
-          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
-            <path d="M9 18h6"/><path d="M10 22h4"/><path d="M12 2a7 7 0 0 0-4 12.7V17h8v-2.3A7 7 0 0 0 12 2z"/>
-          </svg>
-        </button>
-      )}
-
-      {/* Modal backdrop */}
-      {open && (
-        <div onClick={() => { if (!sending) setOpen(false) }} style={{ position: 'fixed', inset: 0, zIndex: 9998, backgroundColor: 'rgba(0,0,0,0.3)' }} />
-      )}
-
-      {/* Feedback panel */}
-      {open && (
-        <div style={{
-          position: 'fixed', bottom: '24px', right: '24px', zIndex: 9999,
-          width: '380px', maxWidth: 'calc(100vw - 48px)',
-          backgroundColor: WHITE, borderRadius: '16px', border: `1px solid ${BORDER}`,
-          boxShadow: '0 8px 32px rgba(0,0,0,0.12)', padding: '24px',
-        }}>
-          {sent ? (
-            <div style={{ textAlign: 'center', padding: '16px 0' }}>
-              <div style={{ fontSize: '28px', color: BRAND, marginBottom: '8px' }}>&#10003;</div>
-              <div style={{ fontFamily: FONT, fontSize: '16px', fontWeight: 600, color: TEXT }}>Got it!</div>
-              <div style={{ fontFamily: FONT, fontSize: '13px', color: TEXT_SEC, marginTop: '4px' }}>Your feedback shapes what we build next.</div>
-            </div>
-          ) : (
-            <>
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '16px' }}>
-                <div>
-                  <div style={{ fontFamily: FONT, fontSize: '16px', fontWeight: 700, color: TEXT }}>Product Feedback</div>
-                  <div style={{ fontFamily: FONT, fontSize: '12px', color: TEXT_SEC, marginTop: '2px' }}>Goes directly to the product team.</div>
-                </div>
-                <button onClick={() => setOpen(false)} style={{ background: 'none', border: 'none', cursor: 'pointer', color: TEXT_SEC, fontSize: '18px', padding: '4px' }}>&times;</button>
-              </div>
-
-              {/* Type chips */}
-              <div style={{ display: 'flex', gap: '8px', marginBottom: '12px' }}>
-                {TYPES.map(t => (
-                  <button key={t.key} onClick={() => setType(t.key)} style={{
-                    padding: '6px 14px', borderRadius: '16px', fontFamily: FONT, fontSize: '12px', fontWeight: 600,
-                    cursor: 'pointer',
-                    border: type === t.key ? `1.5px solid ${BRAND}` : `1.5px solid ${BORDER}`,
-                    backgroundColor: type === t.key ? BRAND_LIGHT : 'transparent',
-                    color: type === t.key ? BRAND : TEXT_SEC,
-                  }}>{t.label}</button>
-                ))}
-              </div>
-
-              <textarea
-                value={body}
-                onChange={e => setBody(e.target.value)}
-                placeholder={type === 'bug' ? 'What went wrong?' : type === 'feature' ? 'What would make the brand portal better?' : "What's on your mind?"}
-                maxLength={10000}
-                rows={3}
-                style={{
-                  width: '100%', padding: '10px 12px', fontFamily: FONT, fontSize: '14px', color: TEXT,
-                  backgroundColor: BG, border: `1px solid ${BORDER}`, borderRadius: '10px',
-                  outline: 'none', resize: 'none', minHeight: '80px', boxSizing: 'border-box',
-                }}
-              />
-
-              {/* Urgency chips */}
-              <div style={{ display: 'flex', gap: '8px', marginTop: '10px', marginBottom: '14px' }}>
-                {URGENCIES.map(u => (
-                  <button key={u.key} onClick={() => setUrgency(u.key)} style={{
-                    padding: '6px 14px', borderRadius: '16px', fontFamily: FONT, fontSize: '12px', fontWeight: 600,
-                    cursor: 'pointer',
-                    border: urgency === u.key ? `1.5px solid ${BRAND}` : `1.5px solid ${BORDER}`,
-                    backgroundColor: urgency === u.key ? BRAND_LIGHT : 'transparent',
-                    color: urgency === u.key ? BRAND : TEXT_SEC,
-                  }}>{u.label}</button>
-                ))}
-              </div>
-
-              <button
-                onClick={handleSubmit}
-                disabled={!canSend}
-                style={{
-                  ...primaryBtn, width: '100%', padding: '10px',
-                  opacity: canSend ? 1 : 0.5,
-                  cursor: canSend ? 'pointer' : 'default',
-                }}
-              >
-                {sending ? 'Sending...' : 'Send Feedback'}
-              </button>
-            </>
-          )}
-        </div>
-      )}
-    </>
   )
 }
 

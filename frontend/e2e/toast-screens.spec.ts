@@ -17,7 +17,7 @@ import { login, signOutViaMenu } from './helpers'
 // stubs applying every time. The app works the same without it.
 test.use({ serviceWorkers: 'block' })
 
-const SIGN_OUT_FAILED = "Couldn't sign out — check your connection and try again"
+const SIGN_OUT_FAILED = "Couldn't sign out. Try again."
 
 /** A toast, by its words: the floating message is role alert (errors) or role status. */
 const toastsSaying = (page: Page, text: string) =>

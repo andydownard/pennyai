@@ -103,6 +103,35 @@ test.describe('Session', () => {
     expect((await page.request.get('/auth/me')).status()).toBe(401)
   })
 
+  // FIX_LIST row 25: the next person on a shared phone inherits nothing.
+  test('sign out forgets the last person and loads the login page afresh', async ({ page }) => {
+    await login(page)
+    await page.evaluate(() => {
+      localStorage.setItem('ob_name', '1')
+      localStorage.setItem('nps_dismissed_at', String(Date.now()))
+      localStorage.setItem('groflo_install_dismissed', '1')
+      ;(window as unknown as { signedInPage?: boolean }).signedInPage = true
+    })
+
+    await signOutViaMenu(page)
+
+    // A fresh load: the marker set on the signed-in page is gone with everything else in memory.
+    const marker = async () => {
+      try {
+        return await page.evaluate(() => (window as unknown as { signedInPage?: boolean }).signedInPage ?? false)
+      } catch {
+        return 'navigating'
+      }
+    }
+    await expect.poll(marker, { timeout: 10_000 }).toBe(false)
+    await expect(loginScreen(page)).toBeVisible({ timeout: 10_000 })
+    expect(await page.evaluate(() => [
+      localStorage.getItem('ob_name'),
+      localStorage.getItem('nps_dismissed_at'),
+      localStorage.getItem('groflo_install_dismissed'),
+    ])).toEqual([null, null, '1'])
+  })
+
   test('test-login ignores a phone number', async ({ page }) => {
     const res = await page.request.post('/auth/test-login', { data: { phone_number: '123' } })
     expect(res.status()).toBe(200)

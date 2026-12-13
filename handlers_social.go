@@ -29,7 +29,7 @@ const (
 // socialRateLimited reports whether userID has used up its allowance for
 // action, and if so answers 429.
 func (s *Server) socialRateLimited(w http.ResponseWriter, action, userID string) bool {
-	if !checkRateLimit(&s.inviteLimiter, action+":"+userID, socialActionWindow, socialActionsPerUserPerHour) {
+	if !checkRateLimitBucket(&s.inviteLimiter, action+":"+userID, socialActionWindow, socialActionsPerUserPerHour) {
 		return false
 	}
 	writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "Too many tries. Wait a while and try again."})
@@ -63,7 +63,7 @@ func (s *Server) handleInvite(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// One user may mint a limited number of invite links per day.
-	if checkRateLimit(&s.inviteLimiter, "inviter:"+session.UserID, inviteLinkWindow, inviteLinksPerInviterPerDay) {
+	if checkRateLimitBucket(&s.inviteLimiter, "inviter:"+session.UserID, inviteLinkWindow, inviteLinksPerInviterPerDay) {
 		writeJSON(w, http.StatusTooManyRequests, map[string]string{
 			"error": "You've made a lot of invites today. Try again tomorrow.",
 		})

@@ -2,7 +2,7 @@ import { test, expect, type Page, type Request } from '@playwright/test'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { QRCodeSVG } from 'qrcode.react'
-import { login } from './helpers'
+import { homeInput, login } from './helpers'
 
 // The "Invite your household" sheet's QR code carries the household join link,
 // the same link its button shares. It used to carry a Share & Earn referral
@@ -86,6 +86,71 @@ test.describe('invite sheet QR', () => {
     await page.getByRole('button', { name: 'Invite your household' }).click()
     await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(link)
     expect(posts).toHaveLength(1)
+  })
+
+  // Regression: QA pass 2026-12-13. Penny's invite buttons on the list ("Yes, invite them" after
+  // the third item, and "Invite" after "share with my wife") opened a sheet that only the Share &
+  // Earn screen drew, so the tap minted an invite and showed nothing.
+  test("Penny's Invite button on the list opens the invite sheet over the list", async ({ page }) => {
+    await login(page)
+    // The command parser needs the AI provider, which this suite has none of: answer the way the
+    // server does for "share with my wife" (handlers_parse_commands.go, case "share").
+    await page.route('**/api/list/parse', route => route.fulfill({
+      status: 201,
+      contentType: 'application/json',
+      body: JSON.stringify({ action: 'share', items: [], skipped: [], added: 0, message: 'Tap below to send her an invite!' }),
+    }))
+    const minted = page.waitForResponse(res => isInvitePost(res.request()))
+    await homeInput(page).fill('share with my wife')
+    await homeInput(page).press('Enter')
+    await page.getByRole('region', { name: 'Penny' }).getByRole('button', { name: 'Invite', exact: true }).click()
+    expect((await minted).status()).toBe(200)
+    await expect(page.getByRole('dialog', { name: 'Invite your household' })).toBeVisible()
+    await expect(page.getByTestId('invite-qr')).toBeVisible()
+    await expect(page).toHaveURL(/\/$/)
+  })
+
+  // PR 167 review #3: the invite sheet is a modal like the others. Escape closes it, Back closes
+  // it (and only it), and it never follows the shopper to another screen.
+  test('Escape and Back close the invite sheet, and it never follows you to the list', async ({ page }) => {
+    await login(page)
+    await page.goto('/share')
+    const open = page.getByRole('button', { name: 'Invite someone to this list' })
+    const qr = page.getByTestId('invite-qr')
+    await expect(open).toBeVisible({ timeout: 10_000 })
+
+    await open.click()
+    await expect(page.getByRole('dialog', { name: 'Invite your household' })).toBeVisible()
+    await expect(qr).toBeVisible()
+    await page.keyboard.press('Escape')
+    await expect(qr).toBeHidden()
+
+    await open.click()
+    await expect(qr).toBeVisible()
+    await page.goBack()
+    await expect(qr).toBeHidden()
+    await expect(page).toHaveURL(/\/share$/)
+    await page.goBack()
+    await expect(page).toHaveURL(/\/$/)
+    await expect(qr).toHaveCount(0)
+  })
+
+  // PR 167 review #4: a failed invite says so inside the sheet (it covers Penny's own message),
+  // and Try again mints the link.
+  test('a failed invite shows the error and Try again inside the sheet', async ({ page }) => {
+    await login(page)
+    let fail = true
+    await page.route('**/api/settings/invite', route => fail
+      ? route.fulfill({ status: 500, contentType: 'application/json', body: '{"error":"unavailable"}' })
+      : route.continue())
+    await page.goto('/share')
+    await page.getByRole('button', { name: 'Invite someone to this list' }).click({ timeout: 10_000 })
+    const sheet = page.getByRole('dialog', { name: 'Invite your household' })
+    await expect(sheet.getByRole('alert')).toContainText("Couldn't create invite link")
+    fail = false
+    await sheet.getByRole('button', { name: 'Try again' }).click()
+    await expect(page.getByTestId('invite-qr')).toBeVisible()
+    await expect(sheet.getByRole('alert')).toHaveCount(0)
   })
 
   test('closing and reopening the sheet without sharing mints nothing new', async ({ page }) => {

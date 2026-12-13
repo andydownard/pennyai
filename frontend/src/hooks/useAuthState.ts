@@ -12,6 +12,7 @@
 import { forgetTrip } from '../tripStore'
 import { useState, useRef, useEffect, useCallback } from 'react'
 import { clerkSignOut, setClerkExchangeHandler, setClerkResolving } from '../auth/clerkToken'
+import { forgetSignedInUser } from '../auth/userLocalState'
 import { clearPendingInvites } from '../auth/pendingLinks'
 import { clearOfflineQueue } from '../offlineQueue'
 import { forgetThisDevice, thisDeviceEndpoint } from '../householdPush'
@@ -39,7 +40,15 @@ export interface UseAuthStateOptions {
    * screen stays up until it settles.
    */
   onSignedIn: (me: MeResponse) => void | Promise<void>
+  /**
+   * Asked before sign-out begins. Sign-out reloads the page, so changes that
+   * have not synced yet would be lost: the app sends them here and, if some
+   * still cannot go, asks the shopper. False keeps the person signed in.
+   */
+  beforeSignOut?: () => Promise<boolean>
 }
+
+const SIGN_OUT_FAILED = "Couldn't sign out. Try again."
 
 // Login page typewriter messages
 export const LOGIN_MESSAGES = [
@@ -54,7 +63,7 @@ export const LOGIN_MESSAGES = [
 const SIGN_IN_FAILED = 'Sign-in could not be completed. Try again.'
 
 export function useAuthState(options: UseAuthStateOptions) {
-  const { setScreen, showToast, onSignedIn } = options
+  const { setScreen, showToast, onSignedIn, beforeSignOut } = options
 
   const [error, setError] = useState('')
   const [checking, setChecking] = useState(true)
@@ -75,6 +84,8 @@ export function useAuthState(options: UseAuthStateOptions) {
   showToastRef.current = showToast
   const setScreenRef = useRef(setScreen)
   setScreenRef.current = setScreen
+  const beforeSignOutRef = useRef(beforeSignOut)
+  beforeSignOutRef.current = beforeSignOut
 
   // =========================================================================
   // CONFIG FETCH
@@ -181,20 +192,26 @@ export function useAuthState(options: UseAuthStateOptions) {
   // =========================================================================
   // SIGN OUT
   //
-  // Order matters. The Groflo session goes first: if that request cannot reach
-  // the server the cookie is still good, so stay put and say so. Then the Rally
+  // Order matters. Changes not yet synced go first (beforeSignOut): the reload
+  // below would lose them, so the shopper chooses before any are dropped. Then
+  // the Groflo session: unless the server answers that it ended (a 2xx), the
+  // cookie may still be good, so stay put, change nothing and say so. Then the Rally
   // session — without that, the next "Continue with Rally" on a shared device
   // would sign the same person straight back in. Only then the login screen.
   //
-  // Once the Groflo session has ended, the household invites a visitor left waiting
-  // are forgotten, so the next person to sign in on a shared device is not offered
-  // them, and this browser drops its push subscription, so it takes no household
-  // nudges (the sign-out request names it, so the server removes this device and
-  // no other). That is done before the Rally sign-out, which may leave the page.
-  // A server that answers with an error has not ended the session: stay put.
+  // Once the Groflo session has ended, what this browser kept for the person
+  // (userLocalState.ts) and the household invites a visitor left waiting are
+  // forgotten, so the next person to sign in on a shared device inherits
+  // neither, and this browser drops its push subscription, so it takes no
+  // household nudges (the sign-out request names it, so the server removes this
+  // device and no other). That is done before the Rally sign-out, which may
+  // leave the page. Last, /login is loaded afresh, so nothing held in memory
+  // survives either: not the admin menu or the list (FIX_LIST row 25).
   //
   // Nothing here can loop: ClerkSessionExchange exchanges automatically once
-  // per Clerk session, and that session is either gone or already spent.
+  // per Clerk session, and that session is either gone or already spent. The
+  // device is also marked signed out (userLocalState.ts), so even a tab that
+  // never exchanged this Rally session waits for "Continue with Rally".
   // =========================================================================
 
   const loggingOutRef = useRef(false)
@@ -203,17 +220,23 @@ export function useAuthState(options: UseAuthStateOptions) {
     if (loggingOutRef.current) return
     loggingOutRef.current = true
     try {
+      if (beforeSignOutRef.current && !(await beforeSignOutRef.current())) return
+      let ended = false
       try {
         const res = await fetch('/auth/logout', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ endpoint: await thisDeviceEndpoint() }),
         })
-        if (!res.ok) throw new Error(`sign-out answered ${res.status}`)
+        ended = res.ok
       } catch {
-        showToastRef.current("Couldn't sign out — check your connection and try again", 'error')
+        // Unreachable server: the session may still be good.
+      }
+      if (!ended) {
+        showToastRef.current(SIGN_OUT_FAILED, 'error')
         return
       }
+      forgetSignedInUser()
       await forgetThisDevice()
       clearPendingInvites()
       // The remembered trip belongs to this account.
@@ -223,6 +246,7 @@ export function useAuthState(options: UseAuthStateOptions) {
       await clerkSignOut()
       setError('')
       setScreenRef.current('login', true)
+      window.location.replace('/login')
     } finally {
       loggingOutRef.current = false
     }

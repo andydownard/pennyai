@@ -8,25 +8,26 @@ import (
 	"strings"
 )
 
-// serveSPA serves one request for a built single-page app in dir (static/ or
-// static-brand/):
+// serveSPA serves one request for a built single-page app in dir (static/ for the
+// consumer app, static-brand/ for the brand portal under /brand):
 //
 //   - a real regular file inside dir is served, with the cache headers below;
-//   - a path with a segment starting with "." (/.env, /.git/config), a missing file under
-//     /assets/, or a path ending in a scanner extension (/config.json, /backup.zip) that is
-//     not a real built file gets 404, so probes no longer receive index.html with a 200;
+//   - a path with a segment starting with "." (/.env, /.git/config, or an escaped
+//     /%2e%2e/ that ServeMux passes through decoded), a missing file under /assets/, or a
+//     path ending in a scanner extension (/config.json, /backup.zip) that is not a real
+//     built file gets 404, so probes no longer receive index.html with a 200;
 //   - anything else is an app route and goes to index.
 //
 // Nothing outside dir is served: the cleaned path cannot climb out, and a symlink that
 // resolves outside dir is refused. Directories are never listed.
 func serveSPA(w http.ResponseWriter, r *http.Request, dir string, index func(http.ResponseWriter, *http.Request)) {
-	clean := path.Clean("/" + r.URL.Path)
-	for _, seg := range strings.Split(clean, "/") {
+	for _, seg := range strings.Split(r.URL.Path, "/") {
 		if strings.HasPrefix(seg, ".") {
 			http.NotFound(w, r)
 			return
 		}
 	}
+	clean := path.Clean("/" + r.URL.Path)
 	if clean == "/index.html" {
 		index(w, r)
 		return

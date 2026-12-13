@@ -28,6 +28,7 @@ import {
   subscribeClerkExchangePending,
 } from './clerkToken'
 import { SignInUnavailable } from '../components/SignInUnavailable'
+import { allowSignIn } from './userLocalState'
 
 /** How long Rally may take to load before we say sign-in is unavailable. */
 export const RALLY_LOAD_TIMEOUT_MS = 10_000
@@ -57,9 +58,16 @@ export function ClerkSignInButton() {
     return () => clearTimeout(timer)
   }, [isLoaded])
 
+  // Both taps below are a deliberate sign-in: they start clean and lift the
+  // device's sign-out mark, which otherwise keeps the exchange from running.
   const goToSignIn = () => {
+    allowSignIn()
     const url = clerk.buildSignInUrl({ redirectUrl: signInRedirectTarget() })
     window.location.assign(url)
+  }
+  const exchangeNow = () => {
+    allowSignIn()
+    void runClerkExchange()
   }
 
   if (!isLoaded) {
@@ -88,7 +96,7 @@ export function ClerkSignInButton() {
     }
     return (
       <>
-        <button type="button" onClick={() => void runClerkExchange()} style={buttonStyle}>
+        <button type="button" onClick={exchangeNow} style={buttonStyle}>
           Continue with Rally
         </button>
         <button

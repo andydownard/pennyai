@@ -282,6 +282,20 @@ export function useListState(options: UseListStateOptions) {
     if (!items.some(i => i.id === selectedItem.id)) closeEditSheet(selectedItem.id)
   }, [items, selectedItem, listLoading]) // eslint-disable-line react-hooks/exhaustive-deps
 
+  // A department opens on its own when it was not on the list a moment ago (the shopper never
+  // closed it), and when it was done (it closes itself then) and has an unchecked item again.
+  // Items arrive by reload (a join, a housemate's add) and by edits and unchecks, not only by
+  // adds. A department the shopper closed by hand while unfinished stays closed.
+  const shownDeptsRef = useRef<{ all: Set<string>; done: Set<string> }>({ all: new Set(), done: new Set() })
+  useEffect(() => {
+    const all = new Set(items.map(i => i.department))
+    const done = new Set([...all].filter(d => items.every(i => i.department !== d || i.checked)))
+    const before = shownDeptsRef.current
+    const open = [...all].filter(d => !before.all.has(d) || (before.done.has(d) && !done.has(d)))
+    shownDeptsRef.current = { all, done }
+    if (open.length > 0) setExpandedDepts(prev => new Set([...prev, ...open]))
+  }, [items])
+
   // --- Save edited item ---
   const handleEditSave = async () => {
     if (!selectedItem || !editForm.name.trim() || editLoading) return
@@ -723,6 +737,14 @@ export function useListState(options: UseListStateOptions) {
     })
   }
 
+  // Before sign-out, which reloads the page and then drops the queue: send the
+  // queued check-offs now (flush) and report how many still wait, so the shopper
+  // can choose before any are lost (FIX_LIST row 25 review).
+  const syncPendingToggles = async (): Promise<number> => {
+    await flushRef.current()
+    return opsRef.current.length
+  }
+
   return {
     // State
     items, setItems,
@@ -759,5 +781,6 @@ export function useListState(options: UseListStateOptions) {
     pendingUndoMessage,
     handleClearList,
     handleDeptClick,
+    syncPendingToggles,
   }
 }

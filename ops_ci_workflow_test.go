@@ -17,10 +17,10 @@ func opsCIWorkflow(t *testing.T) string {
 	return opsRepoFile(t, ".github/workflows/ci.yml")
 }
 
-// Tests failed locally on Node 26 (FIX_LIST row 56). Both frontends pin Node 20 with an
-// .nvmrc, the same version CI uses.
+// Tests failed locally on Node 26 (FIX_LIST row 56). Every Node package (both frontends and
+// the marketing site) pins Node 20 with an .nvmrc, the same version CI uses.
 func TestNodeVersionIsPinnedTo20(t *testing.T) {
-	for _, dir := range []string{"frontend", "frontend-brand"} {
+	for _, dir := range []string{"frontend", "frontend-brand", "marketing"} {
 		if got := strings.TrimSpace(opsRepoFile(t, dir+"/.nvmrc")); got != "20" {
 			t.Errorf("%s/.nvmrc = %q, want 20", dir, got)
 		}
@@ -131,6 +131,37 @@ func TestCIWorkflow_BuildsBrandPortal(t *testing.T) {
 	}
 }
 
+// The marketing site has its own type check and vitest suite (legal pages, copy rules), and
+// lanes change its pages, yet no CI job ran them (FIX_LIST row 56, the package the portal
+// fix left out). It builds and tests on Node 20 like the other packages.
+func TestCIWorkflow_TestsMarketingSite(t *testing.T) {
+	job := opsJob(t, opsCIWorkflow(t), "marketing")
+	for _, want := range []string{
+		"working-directory: marketing",
+		"node-version: '20'",
+		"cache: 'npm'",
+		"cache-dependency-path: marketing/package-lock.json",
+	} {
+		if !strings.Contains(job, want) {
+			t.Errorf("marketing job lacks %q", want)
+		}
+	}
+	var install, build, test bool
+	for _, s := range opsSteps(job) {
+		switch opsStepField(s, "run") {
+		case "npm ci":
+			install = true
+		case "npm run build":
+			build = true
+		case "npx vitest run":
+			test = true
+		}
+	}
+	if !install || !build || !test {
+		t.Errorf("marketing job needs npm ci, npm run build and npx vitest run (npm ci=%v, build=%v, vitest=%v)", install, build, test)
+	}
+}
+
 // The jobs run npm install scripts and test binaries with the workflow token, so the token
 // can only read, and checkout does not leave it in the work tree.
 func TestCIWorkflow_TokenIsReadOnly(t *testing.T) {
@@ -177,5 +208,27 @@ func TestCIWorkflow_KeepsExistingGates(t *testing.T) {
 		if !strings.Contains(wf, want) {
 			t.Errorf("ci.yml lost %q", want)
 		}
+	}
+}
+
+// brand-portal.spec.ts drives the portal at /brand/, which the server reads from
+// static-brand/. The e2e job builds the portal before Playwright runs, so that spec runs in
+// CI instead of skipping (decision 2026-12-13).
+func TestCIWorkflow_E2EBuildsBrandPortal(t *testing.T) {
+	built, ranPlaywright := false, false
+	for _, s := range opsSteps(opsJob(t, opsCIWorkflow(t), "e2e")) {
+		cmd := opsStepField(s, "run")
+		if cmd == "npx playwright test" {
+			ranPlaywright = true
+			if !built {
+				t.Error("the e2e job runs Playwright before it builds the brand portal")
+			}
+		}
+		if opsStepField(s, "working-directory") == "frontend-brand" && strings.Contains(cmd, "npm ci") && strings.Contains(cmd, "npm run build") {
+			built = true
+		}
+	}
+	if !built || !ranPlaywright {
+		t.Errorf("the e2e job needs a frontend-brand step that runs npm ci and npm run build before npx playwright test (built=%v, playwright=%v)", built, ranPlaywright)
 	}
 }

@@ -330,10 +330,6 @@ export function getItemEmoji(itemName: string, department?: string): string {
   return '🛒'
 }
 
-export const CONFETTI_COLORS = [
-  '#35644F', '#377256', '#FF6B6B', '#FFD93D', '#6BCB77', '#4D96FF', '#FF6F91',
-]
-
 // Page-level layout styles shared across screens
 // Uses CSS custom properties (var(--x)).
 export const pageStyles = {

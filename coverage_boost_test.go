@@ -2309,41 +2309,16 @@ func TestParseFloat_ValidCases(t *testing.T) {
 	}
 }
 
-func TestPruneTimeLimiter(t *testing.T) {
-	var store sync.Map
-
-	// Add some entries: one fresh, one stale
-	store.Store("fresh", []time.Time{time.Now()})
-	store.Store("stale", []time.Time{time.Now().Add(-2 * time.Hour)})
-	store.Store("mixed", []time.Time{
-		time.Now().Add(-2 * time.Hour), // stale
-		time.Now(),                      // fresh
-	})
-
-	pruneTimeLimiter(&store, 1*time.Hour)
-
-	// Fresh should remain
-	if _, ok := store.Load("fresh"); !ok {
-		t.Error("Expected 'fresh' to remain after pruning")
-	}
-	// Stale should be removed
-	if _, ok := store.Load("stale"); ok {
-		t.Error("Expected 'stale' to be removed after pruning")
-	}
-	// Mixed should remain (has at least one fresh entry)
-	if _, ok := store.Load("mixed"); !ok {
-		t.Error("Expected 'mixed' to remain after pruning (has fresh entries)")
-	}
-}
-
 func TestPruneBucketLimiter(t *testing.T) {
 	var store sync.Map
 
 	fresh := &rateBucket{times: []time.Time{time.Now()}}
 	stale := &rateBucket{times: []time.Time{time.Now().Add(-2 * time.Hour)}}
+	mixed := &rateBucket{times: []time.Time{time.Now().Add(-2 * time.Hour), time.Now()}}
 
 	store.Store("fresh", fresh)
 	store.Store("stale", stale)
+	store.Store("mixed", mixed)
 
 	pruneBucketLimiter(&store, 1*time.Hour)
 
@@ -2352,6 +2327,10 @@ func TestPruneBucketLimiter(t *testing.T) {
 	}
 	if _, ok := store.Load("stale"); ok {
 		t.Error("Expected 'stale' bucket to be removed")
+	}
+	// One recent hit keeps the bucket.
+	if _, ok := store.Load("mixed"); !ok {
+		t.Error("Expected 'mixed' bucket to remain (it has a fresh hit)")
 	}
 }
 

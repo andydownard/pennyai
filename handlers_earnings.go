@@ -235,24 +235,10 @@ func (s *Server) handleEarningsUpload(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Rate limit: 5 uploads per hour per user
-	val, _ := s.earningsUploadLimiter.LoadOrStore(session.UserID, &rateBucket{})
-	rb := val.(*rateBucket)
-	rb.mu.Lock()
-	now := time.Now()
-	cutoff := now.Add(-time.Hour)
-	recent := []time.Time{}
-	for _, t := range rb.times {
-		if t.After(cutoff) {
-			recent = append(recent, t)
-		}
-	}
-	if len(recent) >= 5 {
-		rb.mu.Unlock()
+	if checkRateLimitBucket(&s.earningsUploadLimiter, session.UserID, time.Hour, 5) {
 		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "Upload rate limit exceeded"})
 		return
 	}
-	rb.times = append(recent, now)
-	rb.mu.Unlock()
 
 	// Parse rebate ID from path: /api/earnings/{id}/upload
 	path := strings.TrimPrefix(r.URL.Path, "/api/earnings/")

@@ -28,9 +28,7 @@ const (
 	npsMinLogins             = 10
 	logoCacheMaxAge          = 604800
 	pennyQuoteRateLimit      = 10 * time.Second
-	maxMediaBytes            = 5 * 1024 * 1024
 	maxImageBytes            = 5 * 1024 * 1024
-	maxParseBodyBytes        = 10 * 1024 * 1024
 
 	// Household invite guard: how many invite links one user may mint per day.
 	inviteLinksPerInviterPerDay = 10
@@ -91,6 +89,13 @@ func loadConfig() Config {
 			npsInterval = parsed
 		}
 	}
+	testMode := os.Getenv("TEST_MODE") == "true"
+	// TEST_MODE never sends email: a test server (the Playwright suite registers brands, which
+	// mails a verify link) must not reach SendGrid, even with a real key in a developer's .env.
+	sendGridKey := os.Getenv("SENDGRID_API_KEY")
+	if testMode {
+		sendGridKey = ""
+	}
 
 	return Config{
 					AnthropicAPIKey:     os.Getenv("ANTHROPIC_API_KEY"),
@@ -105,9 +110,9 @@ func loadConfig() Config {
 		VAPID:               vapidFromEnv(os.Getenv),
 		AppBaseURL:          appBaseURL(os.Getenv),
 		SecureCookies:       os.Getenv("RAILWAY_ENVIRONMENT_NAME") != "",
-		TestMode:            os.Getenv("TEST_MODE") == "true",
+		TestMode:            testMode,
 		BrandFundsRequired:  os.Getenv("BRAND_FUNDS_REQUIRED") == "1",
-		SendGridAPIKey:      os.Getenv("SENDGRID_API_KEY"),
+		SendGridAPIKey:      sendGridKey,
 		BlueCartAPIKey:      os.Getenv("BLUECART_API_KEY"),
 			GitHubPAT:           os.Getenv("GH_PAT"),
 		GitHubRepo:          os.Getenv("GH_REPO"),
@@ -704,24 +709,25 @@ func main() {
 // pruneLimiters drops stale entries from every rate-limiter map and from the
 // logo miss cache. main runs it every five minutes.
 func pruneLimiters(server *Server) {
-	pruneTimeLimiter(&server.clerkExchangeIPLimiter, clerkExchangeWindow)
+	pruneBucketLimiter(&server.clerkExchangeIPLimiter, clerkExchangeWindow)
 	pruneBucketLimiter(&server.parseLimiter, time.Hour)
-	pruneBucketLimiter(&server.earningsUploadLimiter, time.Hour)
+	// Holds the 24-hour fully free verification limit ("ff_" keys) too.
+	pruneBucketLimiter(&server.earningsUploadLimiter, 24*time.Hour)
 	pruneBucketLimiter(&server.npsSubmitLimiter, time.Hour)
 	pruneBucketLimiter(&server.placesLimiter, 24*time.Hour)
-	pruneTimeLimiter(&server.inviteLimiter, inviteLinkWindow)
-	pruneTimeLimiter(&brandLoginIPLimiter, 10*time.Minute)
-	pruneTimeLimiter(&receiptDayLimiter, 24*time.Hour)
-	pruneTimeLimiter(&receiptWeekLimiter, 7*24*time.Hour)
-	pruneTimeLimiter(&receiptAttemptLimiter, 24*time.Hour)
-	pruneTimeLimiter(&receiptAttemptWeekLimiter, 7*24*time.Hour)
-	pruneTimeLimiter(&server.logoFetchLimiter, time.Minute)
+	pruneBucketLimiter(&server.inviteLimiter, inviteLinkWindow)
+	pruneBucketLimiter(&brandLoginIPLimiter, 10*time.Minute)
+	pruneBucketLimiter(&receiptSlotLimiter, 7*24*time.Hour)
+	pruneBucketLimiter(&receiptAttemptLimiter, 7*24*time.Hour)
+	pruneBucketLimiter(&server.logoFetchLimiter, time.Minute)
 	pruneBucketLimiter(&brandDealWriteLimiter, brandDealWriteWindow)
 	pruneBucketLimiter(&bugReportLimiter, time.Hour)
 	pruneBucketLimiter(&abResolveLimiter, abResolveWindow)
 	pruneBucketLimiter(&abEventLimiter, abEventWindow)
 	pruneBucketLimiter(&brandDepositLimiter, brandDepositWindow)
 	pruneBucketLimiter(&adminPayoutLimiter, adminPayoutWindow)
+	pruneBucketLimiter(&cashOutLimiter, cashOutWindow)
+	pruneBucketLimiter(&venmoSaveLimiter, cashOutWindow)
 	server.pruneLogoMisses()
 }
 

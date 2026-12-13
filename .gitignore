@@ -3,6 +3,7 @@ thriftly.db
 thriftly.db-shm
 thriftly.db-wal
 static/
+static-brand/
 frontend/node_modules/
 frontend/dist/
 frontend-brand/node_modules/
