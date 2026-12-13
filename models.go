@@ -184,7 +184,10 @@ type Server struct {
 	// While non-empty, accepts, settlements and deposits answer 503.
 	moneyIndexesMissing []string
 	logoCache    sync.Map // domain -> *cachedLogo
-	parseCache   sync.Map // normalized text -> *parseCacheEntry
+	parseCache   sync.Map // normalized text -> *parseCacheEntry, at most parseCacheMaxEntries
+
+	// parseCacheMu serializes parse cache inserts (storeParsed).
+	parseCacheMu sync.Mutex
 
 	// SSE clients for real-time list updates: key = *sseClient, value = struct{}
 	sseClients sync.Map
