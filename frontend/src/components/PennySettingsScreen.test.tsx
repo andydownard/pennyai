@@ -85,8 +85,9 @@ describe('PennySettings: Household nudges row', () => {
     Object.assign(window, { PushManager: function PushManager() {}, Notification: { permission: 'default' } })
     try {
       renderSettings()
-      await waitFor(() => expect(fetchAPI).toHaveBeenCalledWith('/api/household/nudges'))
-      expect(screen.getByRole('switch', { name: 'Household nudges' }).getAttribute('aria-checked')).toBe('false')
+      const nudges = await screen.findByRole('switch', { name: 'Household nudges' })
+      expect(nudges.getAttribute('aria-checked')).toBe('false')
+      expect(fetchAPI).toHaveBeenCalledWith('/api/household/nudges')
     } finally {
       Reflect.deleteProperty(navigator, 'serviceWorker')
       Reflect.deleteProperty(window, 'PushManager')

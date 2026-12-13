@@ -58,6 +58,8 @@ function stubBrowser(opts: { permission?: NotificationPermission; answer?: Notif
 }
 
 const switchEl = () => screen.getByRole('switch', { name: 'Household nudges' })
+/** The row appears once the server has answered. */
+const shown = () => screen.findByRole('switch', { name: 'Household nudges' })
 
 beforeEach(() => {
   vi.clearAllMocks()
@@ -87,18 +89,20 @@ describe('HouseholdNudges', () => {
     expect(fetchAPI).not.toHaveBeenCalled()
   })
 
-  it('is not shown when the server has nudges off', async () => {
+  it('is never shown while the server has nudges off', async () => {
     stubBrowser()
     vi.mocked(fetchAPI).mockResolvedValue(null)
     render(<HouseholdNudges />)
-    await waitFor(() => expect(screen.queryByText('Household nudges')).toBeNull())
+    expect(screen.queryByText('Household nudges')).toBeNull()
+    await waitFor(() => expect(fetchAPI).toHaveBeenCalledWith('/api/household/nudges'))
+    expect(screen.queryByText('Household nudges')).toBeNull()
   })
 
   it('starts off and asks the browser nothing until it is turned on', async () => {
     const { N } = stubBrowser()
     render(<HouseholdNudges />)
-    await waitFor(() => expect(fetchAPI).toHaveBeenCalledWith('/api/household/nudges'))
-    expect(switchEl().getAttribute('aria-checked')).toBe('false')
+    expect((await shown()).getAttribute('aria-checked')).toBe('false')
+    expect(fetchAPI).toHaveBeenCalledWith('/api/household/nudges')
     expect(screen.getByText(ABOUT)).toBeTruthy()
     expect(N.requestPermission).not.toHaveBeenCalled()
   })
@@ -114,7 +118,7 @@ describe('HouseholdNudges', () => {
   it("turning it on asks permission, subscribes with the server's key and registers this device", async () => {
     const { N, pushManager, fresh } = stubBrowser()
     render(<HouseholdNudges />)
-    await waitFor(() => expect(fetchAPI).toHaveBeenCalled())
+    await shown()
     fireEvent.click(switchEl())
     await waitFor(() => expect(switchEl().getAttribute('aria-checked')).toBe('true'))
     expect(N.requestPermission).toHaveBeenCalledTimes(1)
@@ -133,7 +137,7 @@ describe('HouseholdNudges', () => {
     const old = stubSub(OLD_KEY)
     const { pushManager } = stubBrowser({ permission: 'granted', existing: old })
     render(<HouseholdNudges />)
-    await waitFor(() => expect(fetchAPI).toHaveBeenCalled())
+    await shown()
     fireEvent.click(switchEl())
     await waitFor(() => expect(switchEl().getAttribute('aria-checked')).toBe('true'))
     expect(old.unsubscribe).toHaveBeenCalledTimes(1)
@@ -143,7 +147,7 @@ describe('HouseholdNudges', () => {
   it('shows how to turn notifications on when they are blocked', async () => {
     stubBrowser({ permission: 'denied' })
     render(<HouseholdNudges />)
-    await waitFor(() => expect(fetchAPI).toHaveBeenCalled())
+    await shown()
     expect(screen.getByText(BLOCKED)).toBeTruthy()
     expect(switchEl().getAttribute('aria-checked')).toBe('false')
   })
@@ -151,7 +155,7 @@ describe('HouseholdNudges', () => {
   it('a "no" from the browser shows how to turn them on and registers nothing', async () => {
     const { pushManager } = stubBrowser({ answer: 'denied' })
     render(<HouseholdNudges />)
-    await waitFor(() => expect(fetchAPI).toHaveBeenCalled())
+    await shown()
     fireEvent.click(switchEl())
     await waitFor(() => expect(screen.getByText(BLOCKED)).toBeTruthy())
     expect(pushManager.subscribe).not.toHaveBeenCalled()
@@ -161,7 +165,7 @@ describe('HouseholdNudges', () => {
   it('a dismissed prompt leaves it off and registers nothing', async () => {
     stubBrowser({ answer: 'default' })
     render(<HouseholdNudges />)
-    await waitFor(() => expect(fetchAPI).toHaveBeenCalled())
+    await shown()
     fireEvent.click(switchEl())
     await waitFor(() => expect(screen.getByText(ABOUT)).toBeTruthy())
     expect(switchEl().getAttribute('aria-checked')).toBe('false')
@@ -188,7 +192,7 @@ describe('HouseholdNudges', () => {
     vi.mocked(fetchAction).mockResolvedValue({ ok: false, status: 500 })
     const showToast = vi.fn()
     render(<HouseholdNudges showToast={showToast} />)
-    await waitFor(() => expect(fetchAPI).toHaveBeenCalled())
+    await shown()
     fireEvent.click(switchEl())
     await waitFor(() => expect(showToast).toHaveBeenCalledWith('Something went wrong. Try again.', 'error'))
     expect(switchEl().getAttribute('aria-checked')).toBe('false')
@@ -197,7 +201,7 @@ describe('HouseholdNudges', () => {
   it('a double tap sends one request', async () => {
     stubBrowser()
     render(<HouseholdNudges />)
-    await waitFor(() => expect(fetchAPI).toHaveBeenCalled())
+    await shown()
     fireEvent.click(switchEl())
     fireEvent.click(switchEl())
     await waitFor(() => expect(switchEl().getAttribute('aria-checked')).toBe('true'))
@@ -207,7 +211,7 @@ describe('HouseholdNudges', () => {
   it('the whole row is a tap target', async () => {
     stubBrowser()
     render(<HouseholdNudges />)
-    await waitFor(() => expect(fetchAPI).toHaveBeenCalled())
+    await shown()
     fireEvent.click(screen.getByText(ABOUT))
     await waitFor(() => expect(switchEl().getAttribute('aria-checked')).toBe('true'))
     expect(fetchAction).toHaveBeenCalledTimes(1)

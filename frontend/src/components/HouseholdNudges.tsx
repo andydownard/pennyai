@@ -6,8 +6,10 @@
 // switch is turned on. The server holds the state: this device is on when the
 // server has its subscription (GET /api/household/nudges?endpoint=).
 //
-// The row is not shown where the browser has no web push (Safari on iPhone
-// outside a Home Screen app, for one) or when the server has nudges off.
+// The row shows once the server answers that nudges are on. It is not shown
+// where the browser has no web push (Safari on iPhone outside a Home Screen
+// app, for one) or while the server has nudges off, so it never appears and
+// then vanishes.
 // =============================================================================
 import { useEffect, useRef, useState } from 'react'
 import { ToggleSwitch } from './ToggleSwitch'
@@ -41,8 +43,7 @@ async function thisDevice() {
 }
 
 export function HouseholdNudges({ showToast }: { showToast?: (msg: string, type?: 'success' | 'error') => void }) {
-  const [state, setState] = useState<NudgeState>(() =>
-    !pushSupported() ? 'hidden' : Notification.permission === 'denied' ? 'blocked' : 'off')
+  const [state, setState] = useState<NudgeState>('hidden')
   const publicKey = useRef('')
   const busy = useRef(false)
 
@@ -53,8 +54,7 @@ export function HouseholdNudges({ showToast }: { showToast?: (msg: string, type?
       const endpoint = device?.sub?.endpoint
       const status = device && await fetchAPI<{ public_key: string; on: boolean }>(
         endpoint ? `${API}?endpoint=${encodeURIComponent(endpoint)}` : API)
-      if (!live) return
-      if (!status) { setState('hidden'); return }
+      if (!live || !status) return
       publicKey.current = status.public_key
       setState(Notification.permission === 'denied' ? 'blocked' : status.on ? 'on' : 'off')
     })

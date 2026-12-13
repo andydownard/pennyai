@@ -49,10 +49,8 @@ const (
 	nudgeWho = "Someone in your household"
 
 	// A burst of adds becomes one nudge once the member has added nothing
-	// for addedNudgeQuiet. A burst that ended more than addedNudgeFresh ago
-	// is never nudged, so a late run does not report old adds.
+	// for addedNudgeQuiet.
 	addedNudgeQuiet = time.Minute
-	addedNudgeFresh = 10 * time.Minute
 
 	// A push service drops a nudge the device has not collected in an hour.
 	nudgeTTLSeconds = 3600
@@ -345,10 +343,12 @@ func (s *Server) handleAtStore(w http.ResponseWriter, r *http.Request) {
 // Sending
 // =============================================================================
 
-// sendAddedNudges sends "added N items" for every member whose burst of list
-// adds has settled: nothing added for addedNudgeQuiet, and the last add
-// within addedNudgeFresh. N counts the items they added in the last 30
-// minutes. Every list add records "added" or "re-added" in
+// sendAddedNudges sends "added N items" for every member who added items in
+// the last 30 minutes and has added nothing for addedNudgeQuiet, when someone
+// in their household opts in. N counts the items added in those 30 minutes.
+// claimNudge allows one such nudge per member per recipient per 30 minutes,
+// so adds made inside the 30 minutes go out together once they are up, and
+// none is counted twice. Every list add records "added" or "re-added" in
 // item_modifications (upsertListItemTx), so no add handler needs a hook.
 // main runs it every minute while push is on.
 func (s *Server) sendAddedNudges(now time.Time) {
@@ -356,11 +356,15 @@ func (s *Server) sendAddedNudges(now time.Time) {
 		return
 	}
 	rows, err := s.db.Query(
-		`SELECT user_id, COUNT(DISTINCT item_id) FROM item_modifications
-		 WHERE action IN ('added', 're-added') AND user_id IS NOT NULL AND created_at > ?
-		 GROUP BY user_id
-		 HAVING MAX(created_at) <= ? AND MAX(created_at) > ?`,
-		now.Add(-nudgeWindow[nudgeAdded]), now.Add(-addedNudgeQuiet), now.Add(-addedNudgeFresh),
+		`SELECT im.user_id, COUNT(DISTINCT im.item_id) FROM item_modifications im
+		 WHERE im.action IN ('added', 're-added') AND im.created_at > ?
+		   AND EXISTS (SELECT 1 FROM household_members me
+		               JOIN household_members them ON them.household_id = me.household_id AND them.user_id <> me.user_id
+		               JOIN push_subscriptions d ON d.user_id = them.user_id
+		               WHERE me.user_id = im.user_id)
+		 GROUP BY im.user_id
+		 HAVING MAX(im.created_at) <= ?`,
+		now.Add(-nudgeWindow[nudgeAdded]), now.Add(-addedNudgeQuiet),
 	)
 	if err != nil {
 		log.Printf("[nudge] reading list adds failed: %v", err)

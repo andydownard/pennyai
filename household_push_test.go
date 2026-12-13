@@ -746,16 +746,39 @@ func TestNudges_Added_OneNudgePerMemberPer30Minutes(t *testing.T) {
 	}
 }
 
-func TestNudges_Added_OldBurstIsNotReportedLate(t *testing.T) {
+// Adds held back by the 30 minutes go out, counted together, as soon as the
+// 30 minutes are up; adds already reported are not reported again.
+func TestNudges_Added_HeldBackAddsGoOutWhenTheWindowOpens(t *testing.T) {
 	server := newTestServer(t)
 	rec := hnEnable(t, server)
 	_, alexID, bea, _ := hnPair(t, server)
 	hnOptIn(t, server, bea, hnDevice(t, "bea-phone"))
-	now := time.Now()
-	hnAdd(t, server, alexID, "Milk", now.Add(-addedNudgeFresh-time.Minute))
-	server.sendAddedNudges(now)
-	if got := rec.all(); len(got) != 0 {
-		t.Errorf("a burst that ended %v ago was nudged: %v", addedNudgeFresh+time.Minute, got)
+	start := time.Now()
+	hnAdd(t, server, alexID, "Milk", start.Add(-2*time.Minute))
+	server.sendAddedNudges(start)
+	for i, name := range []string{"Rice", "Beans", "Salsa", "Tortillas", "Cheese"} {
+		hnAdd(t, server, alexID, name, start.Add(5*time.Minute+time.Duration(i)*time.Second))
+	}
+	for m := 7; m < 30; m++ { // every tick inside the 30 minutes
+		server.sendAddedNudges(start.Add(time.Duration(m) * time.Minute))
+	}
+	server.sendAddedNudges(start.Add(30 * time.Minute))
+	server.sendAddedNudges(start.Add(31 * time.Minute))
+	server.sendAddedNudges(start.Add(62 * time.Minute)) // nothing new since
+	hnWantTitles(t, rec.all(), "Someone in your household added 1 item", "Someone in your household added 5 items")
+}
+
+// The job looks only at members with someone in their household to nudge.
+func TestNudges_Added_NoOneOptedIn_NoClaims(t *testing.T) {
+	server := newTestServer(t)
+	rec := hnEnable(t, server)
+	_, alexID, _, _ := hnPair(t, server)
+	hnAdd(t, server, alexID, "Milk", time.Now().Add(-2*time.Minute))
+	server.sendAddedNudges(time.Now())
+	var claims int
+	server.db.QueryRow("SELECT COUNT(*) FROM household_nudges").Scan(&claims)
+	if len(rec.all()) != 0 || claims != 0 {
+		t.Errorf("sends %v, claims %d: want none when no one opts in", rec.all(), claims)
 	}
 }
 

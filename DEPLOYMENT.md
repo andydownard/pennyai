@@ -104,7 +104,7 @@ Money, swap and payout endpoints: [TECH_DESIGN_PENNY_SWAPS.md](./TECH_DESIGN_PEN
 FIX_LIST build requirement 8; owner decision: household only, opt-in, off by default, two nudges and nothing else (`household_push.go`).
 
 - **"Someone in your household is at the store"**: sent when a member opens Store Mode. At most one per member per recipient per 2 hours, so reopening Store Mode on one trip does not nudge twice.
-- **"Someone in your household added N items"**: list adds, grouped. A one-minute job reads `item_modifications` (`added` and `re-added`, which every add path records), waits until the member has added nothing for a minute, and sends one nudge counting the items added in the last 30 minutes. At most one per member per recipient per 30 minutes; a burst that ended more than 10 minutes ago is never sent late. Check-offs, edits and quantity changes do not count.
+- **"Someone in your household added N items"**: list adds, grouped. A one-minute job reads `item_modifications` (`added` and `re-added`, which every add path records), waits until the member has added nothing for a minute, and sends one nudge counting the items they added in the last 30 minutes. At most one per member per recipient per 30 minutes: adds made inside those 30 minutes go out together when they are up, and none is counted twice. Check-offs, edits and quantity changes do not count. The job looks only at members with someone in their household who opts in.
 - A nudge names no one (it shows on a lock screen) and never guesses "partner": Groflo stores no relationships.
 
 | Table | Columns | Purpose |
