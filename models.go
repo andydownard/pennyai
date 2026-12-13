@@ -279,6 +279,8 @@ type PendingSwap struct {
 	OfferUnitPrice     string `json:"offer_unit_price"`
 	OriginalUnitPrice  string `json:"original_unit_price"`
 	SavingsPercent     int    `json:"savings_percent"`
+	// ReceiptBy is when the receipt must be in (RFC 3339), for "Add it by ...".
+	ReceiptBy          string `json:"receipt_by,omitempty"`
 	// Why panel
 	WhyBullets      []string `json:"why_bullets"`
 	AllergenWarning string   `json:"allergen_warning,omitempty"`
@@ -330,6 +332,9 @@ type EarningsResponse struct {
 	TotalCents    int                  `json:"total_cents"`
 	PendingCents  int                  `json:"pending_cents"`
 	PaidCents     int                  `json:"paid_cents"`
+	// AvailableCents is proven money past its hold and not yet paid
+	// (payableRebateSQL). The Home header shows only this number.
+	AvailableCents int                 `json:"available_cents"`
 	DisplayAmount string               `json:"display_amount"`
 }
 

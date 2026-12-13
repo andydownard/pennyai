@@ -103,7 +103,14 @@ func (s *Server) handleEarnings(w http.ResponseWriter, r *http.Request) {
 		log.Printf("[earnings] row iteration error: %v", err)
 	}
 
+	var availableCents int
+	if err := s.db.QueryRow(`SELECT COALESCE(SUM(sr.amount_cents), 0) FROM swap_rebates sr WHERE sr.user_id = ? AND `+payableRebateSQL,
+		session.UserID, rebateHoldCutoff()).Scan(&availableCents); err != nil {
+		log.Printf("[earnings] available sum: %v", err)
+	}
+
 	writeJSON(w, http.StatusOK, EarningsResponse{
+		AvailableCents: availableCents,
 		Transactions:  transactions,
 		TotalCents:    totalCents,
 		PendingCents:  pendingCents,

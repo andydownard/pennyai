@@ -309,18 +309,8 @@ func (s *Server) checkDealsForItems(userID string, addedItems []ListItem) *Pendi
 				s.db.QueryRow("SELECT name FROM stores WHERE id = ?", userStoreID).Scan(&storeName)
 			}
 
-			// Calculate savings percent — prefer per-oz when sizes differ (honest metric)
-			savingsPercent := 0
-			if offerUnitPrice != "" && competitorUnitPrice != "" && offerSize != competitorSize {
-				// Parse unit prices (e.g., "$0.10/oz") for per-oz comparison
-				offerUP := parseUnitPriceCents(offerUnitPrice)
-				compUP := parseUnitPriceCents(competitorUnitPrice)
-				if compUP > 0 && offerUP > 0 {
-					savingsPercent = int(float64(compUP-offerUP) / float64(compUP) * 100)
-				}
-			} else if competitorPriceCents > 0 && offerPriceCents > 0 {
-				savingsPercent = int(float64(competitorPriceCents-offerPriceCents) / float64(competitorPriceCents) * 100)
-			}
+			// A saving only when the unit price is lower (FIX_LIST 47).
+			savingsPercent := unitSavingsPercent(offerPriceCents, competitorPriceCents, offerSize, competitorSize, offerUnitPrice, competitorUnitPrice)
 
 			return &PendingSwap{
 				DealID:            deal.ID,
@@ -336,6 +326,7 @@ func (s *Server) checkDealsForItems(userID string, addedItems []ListItem) *Pendi
 				OfferUnitPrice:     offerUnitPrice,
 				OriginalUnitPrice:  competitorUnitPrice,
 				SavingsPercent:     savingsPercent,
+				ReceiptBy:          swapReceiptBy(time.Now().UTC(), deal.DealType, deal.ReceiptGraceDays, deal.EndsAt).Format(time.RFC3339),
 				WhyBullets:         whyBullets,
 				AllergenWarning:    deal.AllergenNotes,
 				DealType:           deal.DealType,
@@ -355,6 +346,42 @@ func (s *Server) checkDealsForItems(userID string, addedItems []ListItem) *Pendi
 	}
 
 	return nil
+}
+
+// unitSavingsPercent is how much less the offer costs per unit, in whole
+// percent, or 0 when it costs the same or more. Unit prices decide when both
+// are known; shelf prices decide only when the sizes match.
+func unitSavingsPercent(offerCents, compCents int, offerSize, compSize, offerUnit, compUnit string) int {
+	o, c := parseUnitPriceCents(offerUnit), parseUnitPriceCents(compUnit)
+	if o <= 0 || c <= 0 {
+		if offerSize != compSize {
+			return 0
+		}
+		o, c = offerCents, compCents
+	}
+	if o <= 0 || c <= 0 || o >= c {
+		return 0
+	}
+	return (c - o) * 100 / c
+}
+
+// swapReceiptBy is the deadline a swap offer shows for adding the receipt:
+// the fully_free reservation window, else the deal's receipt grace days (7
+// when unset), and never after the deal ends.
+func swapReceiptBy(now time.Time, dealType string, graceDays int, endsAt string) time.Time {
+	by := now.Add(fullyFreeReservationTTL)
+	if dealType != "fully_free" {
+		if graceDays <= 0 {
+			graceDays = 7
+		}
+		by = now.AddDate(0, 0, graceDays)
+	}
+	if endsAt != "" {
+		if end, err := parseDBTime(endsAt); err == nil && end.Before(by) {
+			by = end
+		}
+	}
+	return by
 }
 
 // parseUnitPriceCents extracts cents from a unit price string like "$0.10/oz" → 10.
