@@ -61,6 +61,17 @@ func (s *Server) handleSwapAction(w http.ResponseWriter, req ParseAndAddRequest,
 		}
 		defer tx.Rollback()
 
+		// Lock first, before any item: the users rows of the caller and every
+		// housemate, FOR UPDATE in id order. Every accept in a household takes
+		// them in the same order, so housemates accepting at once queue rather
+		// than deadlock, and nobody can join or leave until the swap is
+		// written. The caller's row is the one the counters below update.
+		if err := lockHouseholdUsers(tx, session.UserID); err != nil {
+			log.Printf("[swaps] failed to lock household for accept: %v", err)
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to process swap"})
+			return
+		}
+
 		// Verify deal is active and read deal data — inside tx for atomicity
 		var offerBrand, offerProduct, status, dealType, trialProductName, trialSize, allergenNotes, competitorProduct string
 		var discountCents, budgetTotal, budgetSpent, quantityOffered, maxRebateCents, requireVerifiedIdentity, platformFeeCents int
@@ -100,7 +111,7 @@ func (s *Server) handleSwapAction(w http.ResponseWriter, req ParseAndAddRequest,
 			JOIN users me ON me.id = ?
 			WHERE li.id = ? AND li.checked = 0
 			  AND (li.user_id = me.id OR (me.household_id IS NOT NULL AND owner.household_id = me.household_id))
-			FOR UPDATE OF li FOR SHARE OF owner, me`,
+			FOR UPDATE OF li, me FOR SHARE OF owner`,
 			session.UserID, req.SwapItemID).Scan(&itemName, &itemBrand); err != nil {
 			writeBadRequest(w, "Deal no longer available")
 			return

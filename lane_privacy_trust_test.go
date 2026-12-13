@@ -809,3 +809,95 @@ func TestLearningOff_GlobalBrandDefaultSkipsUser(t *testing.T) {
 		t.Errorf("learning on: default = %q %v, want Fage", brand, ok)
 	}
 }
+
+// =============================================================================
+// PR 163 Claude re-review fixes
+// =============================================================================
+
+// Re-review (1): restore lists a fully_free offer only while the deal has
+// room for one more reservation (max rebate + platform fee), as at offer time.
+func TestSwapRestore_FullyFreeNeedsRoomForReservation(t *testing.T) {
+	server := newTestServer(t)
+	cookies := ptUser(t, server, "pt-ff", 1, 1)
+	server.db.Exec("UPDATE users SET clerk_user_id = 'clerk-pt-ff', created_at = NOW() - INTERVAL '4 days' WHERE id = 'pt-ff'")
+	dealID := createFullyFreeDeal(t, server, "Acme", "Acme Organic Milk", "milk", 500, 1000) // needs 600
+	server.db.Exec("INSERT INTO list_items (id, user_id, name, department) VALUES (811, 'pt-ff', 'Milk', 'Dairy')")
+	seedSwapOffer(t, server, "pt-ff", dealID, 811)
+	if got := ptRestored(t, server, cookies); len(got) != 1 {
+		t.Fatalf("setup: room for a reservation, restored %d, want 1", len(got))
+	}
+	// 500 left: short of max rebate + fee, though above zero.
+	server.db.Exec("UPDATE brand_deals SET budget_reserved_cents = 500 WHERE id = ?", dealID)
+	if got := ptRestored(t, server, cookies); len(got) != 0 {
+		t.Errorf("restore listed a fully_free offer the budget cannot reserve: %v", got)
+	}
+}
+
+// Re-review (2)(3): accepts by one shopper and by housemates on each other's
+// items, all at once, never deadlock (40P01 would surface as a 500).
+func TestSwapAccept_ConcurrentHousematesNoDeadlock(t *testing.T) {
+	server := newTestServer(t)
+	for round := 0; round < 8; round++ {
+		hh := 9100 + round
+		a, b := fmt.Sprintf("pt-dl-a%d", round), fmt.Sprintf("pt-dl-b%d", round)
+		server.db.Exec("INSERT INTO households (id) VALUES (?)", hh)
+		ca := ptUser(t, server, a, 1, 1)
+		cb := ptUser(t, server, b, 1, 1)
+		server.db.Exec("UPDATE users SET household_id = ? WHERE id IN (?, ?)", hh, a, b)
+		server.db.Exec("INSERT INTO household_members (household_id, user_id, role) VALUES (?, ?, 'owner'), (?, ?, 'member')", hh, a, hh, b)
+		deal1, deal2 := 9200+round*2, 9201+round*2
+		for _, d := range []int{deal1, deal2} {
+			server.db.Exec(`INSERT INTO brand_deals (id, competitor_product, offer_brand, offer_product, discount_cents, total_budget_cents, status, allergen_notes)
+				VALUES (?, 'jif', 'Acme', 'Acme Sunflower Butter', 150, 100000, 'active', 'none')`, d)
+		}
+		itemA, itemB, itemA2 := 9300+round*3, 9301+round*3, 9302+round*3
+		server.db.Exec("INSERT INTO list_items (id, user_id, name, brand, department) VALUES (?, ?, 'Peanut Butter', 'Jif', 'Pantry'), (?, ?, 'Peanut Butter', 'Jif', 'Pantry'), (?, ?, 'Peanut Butter', 'Jif', 'Pantry')",
+			itemA, a, itemB, b, itemA2, a)
+		// A accepts on B's item, B on A's item, and A twice more at once.
+		seedSwapOffer(t, server, a, deal1, itemB)
+		seedSwapOffer(t, server, b, deal1, itemA)
+		seedSwapOffer(t, server, a, deal2, itemA2)
+		calls := []struct {
+			cookies []*http.Cookie
+			deal    int
+			item    int
+		}{{ca, deal1, itemB}, {cb, deal1, itemA}, {ca, deal2, itemA2}, {ca, deal2, itemA2}}
+		codes := make([]int, len(calls))
+		hammer(t, len(calls), func(i int) {
+			rr := doRequest(server.handleParseAndAdd, "POST", "/api/list/parse",
+				map[string]interface{}{"text": "accept_swap", "swap_deal_id": calls[i].deal, "swap_item_id": calls[i].item}, calls[i].cookies)
+			codes[i] = rr.Code
+		})
+		for i, c := range codes {
+			if c >= 500 {
+				t.Fatalf("round %d accept %d: status %d (deadlock or failure); all %v", round, i, c, codes)
+			}
+		}
+		if codes[0] != http.StatusCreated || codes[1] != http.StatusCreated {
+			t.Errorf("round %d: housemate accepts = %v, want both 201", round, codes[:2])
+		}
+	}
+}
+
+// Re-review (4): deals with no brand account (admin-made) do not count as a
+// second brand for category intel.
+func TestCategoryIntel_AdminDealsDoNotCountAsBrand(t *testing.T) {
+	server := newTestServer(t)
+	_, rivalID := brandRegister(t, server, "pt-ad-rival@brand.com", "password1234", "RivalCo")
+	cookie, _ := brandRegister(t, server, "pt-ad-spy@brand.com", "password1234", "SpyCo")
+	ptDealWithShoppers(t, server, rivalID, 971, "zippy cola", "Rival Cola", 3)
+	if _, err := server.db.Exec(`INSERT INTO brand_deals (id, competitor_product, offer_brand, offer_product, discount_cents, total_budget_cents, status, allergen_notes)
+		VALUES (972, 'zippy lime', 'House', 'House Lime', 150, 100000, 'active', 'none')`); err != nil {
+		t.Fatalf("insert admin deal: %v", err)
+	}
+	for i := 0; i < 3; i++ {
+		uid := fmt.Sprintf("pt-ad-%d", i)
+		server.db.Exec("INSERT INTO users (id) VALUES (?)", uid)
+		server.db.Exec("INSERT INTO swap_events (user_id, deal_id, action) VALUES (?, 972, 'offered')", uid)
+	}
+	rr := doRequest(server.handleCategoryIntel, "GET", "/brand/category-intel/zippy", nil, []*http.Cookie{cookie})
+	body := parseJSON(rr)
+	if body["suppressed"] != true || body["total_offered"].(float64) != 0 {
+		t.Errorf("one rival brand plus an admin deal: want suppressed, got %v", body)
+	}
+}

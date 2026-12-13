@@ -211,7 +211,9 @@ func (s *Server) handleListGet(w http.ResponseWriter, r *http.Request) {
 // (an offer the accept path would refuse is not shown). It applies swapEligible,
 // the rule the offer and accept paths use, so an allergen declared or "Show
 // sponsored deals" turned off after the offer withholds it, and it drops an
-// offer whose item has since changed or left the household list.
+// offer whose item has since changed or left the household list. Budget uses
+// the offer-time rule: a fully_free deal needs room for one more reservation
+// (max rebate + platform fee), any other deal for one cent.
 func (s *Server) handleListSwaps(w http.ResponseWriter, r *http.Request) {
 	if !requireMethod(w, r, http.MethodGet) {
 		return
@@ -246,7 +248,8 @@ func (s *Server) handleListSwaps(w http.ResponseWriter, r *http.Request) {
 		  AND bd.status = 'active'
 		  AND (bd.starts_at <= datetime('now') OR bd.starts_at IS NULL)
 		  AND (bd.ends_at IS NULL OR bd.ends_at >= datetime('now'))
-		  AND (bd.total_budget_cents = 0 OR bd.budget_spent_cents + bd.budget_reserved_cents < bd.total_budget_cents)
+		  AND (bd.total_budget_cents = 0 OR bd.total_budget_cents - bd.budget_spent_cents - bd.budget_reserved_cents >=
+		       CASE WHEN bd.deal_type = 'fully_free' THEN GREATEST(bd.max_rebate_cents + bd.platform_fee_cents, 1) ELSE 1 END)
 		  AND NOT EXISTS (
 		    SELECT 1 FROM swap_events se2
 		    WHERE se2.user_id = se.user_id AND se2.deal_id = se.deal_id AND se2.item_id = se.item_id

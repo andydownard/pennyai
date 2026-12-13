@@ -850,11 +850,11 @@ func (s *Server) handleCategoryIntel(w http.ResponseWriter, r *http.Request) {
 			   COUNT(CASE WHEN se.action = 'offered' THEN 1 END),
 			   COUNT(DISTINCT CASE WHEN se.action = 'accepted' THEN se.user_id END),
 			   COUNT(DISTINCT CASE WHEN se.action = 'offered' THEN se.user_id END),
-			   COUNT(DISTINCT COALESCE(bd.brand_user_id, 0))
+			   COUNT(DISTINCT bd.brand_user_id)
 		FROM brand_deals bd
 		JOIN swap_events se ON se.deal_id = bd.id AND se.action IN ('offered', 'accepted')
 		WHERE bd.competitor_product ILIKE ? ESCAPE '\' AND bd.status = 'active'
-		  AND COALESCE(bd.brand_user_id, 0) <> ?`, "%"+likeTerm+"%", bs.BrandUserID,
+		  AND (bd.brand_user_id IS NULL OR bd.brand_user_id <> ?)`, "%"+likeTerm+"%", bs.BrandUserID,
 	).Scan(&accepted, &offered, &acceptShoppers, &offerShoppers, &brands); err != nil {
 		dbError(w, err, "Failed to query category intel")
 		return

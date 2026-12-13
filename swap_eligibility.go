@@ -83,6 +83,34 @@ func liveHouseholdItemsSQL(col, userID string) (string, []interface{}) {
 		[]interface{}{userID, userID}
 }
 
+// lockHouseholdUsers locks, FOR UPDATE and in id order, the users rows of
+// userID and of everyone in userID's household. Accept calls it before it
+// reads any item, so all locks in a household are taken in one order.
+func lockHouseholdUsers(tx dbExecer, userID string) error {
+	rows, err := tx.Query(`SELECT id FROM users
+		WHERE id = ? OR (household_id IS NOT NULL AND household_id = (SELECT household_id FROM users WHERE id = ?))
+		ORDER BY id FOR UPDATE`, userID, userID)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	found := false
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return err
+		}
+		found = found || id == userID
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if !found {
+		return sql.ErrNoRows
+	}
+	return nil
+}
+
 // offerItemKey is the revision of a list item an offer is bound to: its name
 // and brand as they were when Penny offered the swap. Restore and accept
 // refuse an offer whose item no longer has the same key, so an edit such as
