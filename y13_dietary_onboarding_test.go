@@ -327,7 +327,7 @@ func TestLearnedContext_HousemateAllergenOutsideFenceRule(t *testing.T) {
 	}
 
 	// Scoped to the household: user-3 (another household) does not get it.
-	if ctx3 := server.rebuildLearningContext("user-3"); strings.Contains(ctx3, "peanut") {
+	if ctx3 := server.rebuildLearningContext(server.db, "user-3"); strings.Contains(ctx3, "peanut") {
 		t.Errorf("user in another household sees the peanut allergy: %q", ctx3)
 	}
 }
@@ -340,7 +340,7 @@ func TestLearnedContext_NoHouseholdUsesOwnAllergens(t *testing.T) {
 	reb2User(t, server, "user-2", "clerk-user-2", 0, "-4 days")
 	server.db.Exec("UPDATE users SET penny_autotune = 1")
 	server.db.Exec(`INSERT INTO user_dietary_profiles (user_id, allergens, diets) VALUES ('user-1', '["sesame"]', '[]'), ('user-2', '["peanut"]', '[]')`)
-	ctx := server.rebuildLearningContext("user-1")
+	ctx := server.rebuildLearningContext(server.db, "user-1")
 	line := lineContaining(t, ctx, "- Allergens:")
 	if !strings.Contains(line, "sesame") || strings.Contains(line, "peanut") {
 		t.Errorf("allergens line: %q, want sesame only", line)
@@ -377,7 +377,7 @@ func TestOnboardingAllergenChipsAreSynonymKeys(t *testing.T) {
 // y13Warm caches the user's learned context, as the nightly job does.
 func y13Warm(t *testing.T, server *Server, uid string) {
 	t.Helper()
-	enc := encodeContextCache(server.rebuildLearningContext(uid))
+	enc := encodeContextCache(server.rebuildLearningContext(server.db, uid))
 	if _, err := server.db.Exec(`INSERT INTO penny_context_cache (user_id, context_json, computed_at)
 		VALUES (?, ?, datetime('now')) ON CONFLICT(user_id) DO UPDATE SET context_json = ?`, uid, enc, enc); err != nil {
 		t.Fatalf("warm cache for %s: %v", uid, err)

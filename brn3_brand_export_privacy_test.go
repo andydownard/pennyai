@@ -7,10 +7,11 @@ import (
 	"testing"
 )
 
-// BRN-3: the brand swaps CSV export carries no shopper identifier and honours
-// the deal_id the portal sends.
+// BRN-3: the brand swaps CSV export carries no shopper identifier, honours
+// the deal_id the portal sends, and (FIX_LIST row 14) counts groups of at
+// least five shoppers only.
 
-const brn3SwapsHeader = "date,deal_id,competitor_product,offer_product,action"
+const brn3SwapsHeader = "date,deal_id,competitor_product,offer_product,action,events,shoppers"
 
 // insertSwapEvent records one swap_event for userID on dealID.
 func insertSwapEvent(t *testing.T, server *Server, userID string, dealID int, action string) {
@@ -19,6 +20,16 @@ func insertSwapEvent(t *testing.T, server *Server, userID string, dealID int, ac
 		VALUES (?, ?, NULL, ?, datetime('now'))`, userID, dealID, action); err != nil {
 		t.Fatalf("inserting swap_event: %v", err)
 	}
+}
+
+// brn3Shoppers signs up n shoppers and returns their ids.
+func brn3Shoppers(t *testing.T, server *Server, prefix string, n int) []string {
+	t.Helper()
+	ids := make([]string, n)
+	for i := range ids {
+		_, ids[i] = loginUser(t, server, fmt.Sprintf("%s%02d", prefix, i))
+	}
+	return ids
 }
 
 // csvLines splits a CSV body into its non-empty lines.
@@ -36,17 +47,21 @@ func TestBrandExportSwaps_NoShopperIDs(t *testing.T) {
 	server := newTestServer(t)
 	cookie, _ := brandRegister(t, server, "privacy@brand.com", "password1234", "PrivacyCo")
 	dealID := createTestDeal(t, server, cookie)
-	_, shopperID := loginUser(t, server, "5550001111")
-	insertSwapEvent(t, server, shopperID, dealID, "offered")
-	insertSwapEvent(t, server, shopperID, dealID, "accepted")
+	shoppers := brn3Shoppers(t, server, "55500011", 5)
+	for _, id := range shoppers {
+		insertSwapEvent(t, server, id, dealID, "offered")
+		insertSwapEvent(t, server, id, dealID, "accepted")
+	}
 
 	rr := doRequest(server.handleBrandExport, "GET", "/brand/export?type=swaps", nil, []*http.Cookie{cookie})
 	if rr.Code != http.StatusOK {
 		t.Fatalf("got %d: %s", rr.Code, rr.Body.String())
 	}
 	body := rr.Body.String()
-	if strings.Contains(body, shopperID) {
-		t.Errorf("export carries the shopper's user id %q:\n%s", shopperID, body)
+	for _, id := range shoppers {
+		if strings.Contains(body, id) {
+			t.Errorf("export carries the shopper's user id %q:\n%s", id, body)
+		}
 	}
 	if strings.Contains(body, "user_id") {
 		t.Errorf("export header still names user_id:\n%s", body)
@@ -57,14 +72,28 @@ func TestBrandExportSwaps_NoShopperIDs(t *testing.T) {
 	}
 }
 
+func TestBrandExportSwaps_SmallGroupLeftOut(t *testing.T) {
+	server := newTestServer(t)
+	cookie, _ := brandRegister(t, server, "smallgroup@brand.com", "password1234", "SmallCo")
+	dealID := createTestDeal(t, server, cookie)
+	for _, id := range brn3Shoppers(t, server, "55500044", 4) {
+		insertSwapEvent(t, server, id, dealID, "offered")
+	}
+	rr := doRequest(server.handleBrandExport, "GET", "/brand/export?type=swaps", nil, []*http.Cookie{cookie})
+	if lines := csvLines(rr.Body.String()); len(lines) != 1 {
+		t.Errorf("a group of 4 shoppers was exported:\n%s", rr.Body.String())
+	}
+}
+
 func TestBrandExportSwaps_DealIDFilter(t *testing.T) {
 	server := newTestServer(t)
 	cookie, _ := brandRegister(t, server, "dealfilter@brand.com", "password1234", "DealFilterCo")
 	deal1 := createTestDeal(t, server, cookie)
 	deal2 := createTestDeal(t, server, cookie)
-	_, shopperID := loginUser(t, server, "5550002222")
-	insertSwapEvent(t, server, shopperID, deal1, "offered")
-	insertSwapEvent(t, server, shopperID, deal2, "offered")
+	for _, id := range brn3Shoppers(t, server, "55500022", 5) {
+		insertSwapEvent(t, server, id, deal1, "offered")
+		insertSwapEvent(t, server, id, deal2, "offered")
+	}
 
 	rr := doRequest(server.handleBrandExport, "GET", fmt.Sprintf("/brand/export?type=swaps&deal_id=%d", deal1), nil, []*http.Cookie{cookie})
 	if rr.Code != http.StatusOK {
@@ -90,8 +119,9 @@ func TestBrandExportSwaps_DealIDOfOtherBrand_Empty(t *testing.T) {
 	cookieA, _ := brandRegister(t, server, "brand-a@brand.com", "password1234", "A Co")
 	cookieB, _ := brandRegister(t, server, "brand-b@brand.com", "password1234", "B Co")
 	dealB := createTestDeal(t, server, cookieB)
-	_, shopperID := loginUser(t, server, "5550003333")
-	insertSwapEvent(t, server, shopperID, dealB, "offered")
+	for _, id := range brn3Shoppers(t, server, "55500033", 5) {
+		insertSwapEvent(t, server, id, dealB, "offered")
+	}
 
 	rr := doRequest(server.handleBrandExport, "GET", fmt.Sprintf("/brand/export?type=swaps&deal_id=%d", dealB), nil, []*http.Cookie{cookieA})
 	if rr.Code != http.StatusOK {

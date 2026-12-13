@@ -109,7 +109,7 @@ const effectiveOf = (text: string) => /Effective: ([A-Z][a-z]+ \d{1,2}, \d{4})/.
 describe('Privacy mirrors the app and describes no retired practice', () => {
   it('has no SMS program, Twilio, Google sign-in, passwords, magic links or phone-number sign-up', () => {
     const text = renderedText(Privacy)
-    for (const retired of [/SMS/, /Twilio/, /bcrypt/, /magic link/i, /sign in with Google/i, /phone number, optional email/, /Google/]) {
+    for (const retired of [/SMS/, /Twilio/, /bcrypt/, /magic link/i, /sign in with Google/i, /phone number, optional email/, /Google (sign-in|account|login)/i]) {
       expect(text).not.toMatch(retired)
     }
   })

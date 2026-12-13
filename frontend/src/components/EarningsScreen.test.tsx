@@ -39,9 +39,11 @@ describe('EarningsScreen', () => {
     expect(label.compareDocumentPosition(total) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
   })
 
-  it('states the payout terms once and promises no share of brand revenue', async () => {
+  it('states the payout terms once, names no payout method or schedule, and promises no share of brand revenue', async () => {
     load({ transactions: [tx(1, 'paid', 50)], total_cents: 50, pending_cents: 0, paid_cents: 50 })
-    expect(await screen.findByText(/Paid monthly by Venmo/)).toBeInTheDocument()
+    expect(await screen.findByText(/Paid is money we have sent you\./)).toBeInTheDocument()
+    // No cash-out flow exists yet (FIX_LIST row 38): no Venmo, no schedule.
+    expect(screen.queryByText(/Venmo|monthly|weekly/i)).not.toBeInTheDocument()
     expect(screen.queryByText(/30%/)).not.toBeInTheDocument()
   })
 })

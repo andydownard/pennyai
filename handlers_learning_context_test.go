@@ -65,7 +65,7 @@ func TestContextCache_RefreshReplacesStaleValue(t *testing.T) {
 	}
 	server.updateLearning("user", "user-cc9", "shopping_frequency", "weekly", 0.9)
 
-	if got := server.rebuildLearningContext("user-cc9"); !strings.Contains(got, "weekly") || strings.Contains(got, "STALE") {
+	if got := server.rebuildLearningContext(server.db, "user-cc9"); !strings.Contains(got, "weekly") || strings.Contains(got, "STALE") {
 		t.Fatalf("rebuild returned %q, want fresh content without the stale cache", got)
 	}
 	if got := server.buildLearningContext("user-cc9"); got != "STALE" {

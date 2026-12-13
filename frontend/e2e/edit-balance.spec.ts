@@ -44,7 +44,7 @@ test.describe('Balance (Earnings) screen', () => {
     await expect(page.getByText('Try a deal and get paid.')).toBeVisible({ timeout: 10_000 })
     await expect(page.getByText('Total earned')).toBeVisible()
     await expect(page.getByText('Coming', { exact: true })).toBeVisible()
-    await expect(page.getByText('Paid monthly by Venmo.', { exact: false })).toBeVisible()
+    await expect(page.getByText('Paid is money we have sent you.', { exact: false })).toBeVisible()
     await expect(page.getByText('30%')).toHaveCount(0)
     await expect(page.getByText('Pending', { exact: true })).toHaveCount(0)
   })

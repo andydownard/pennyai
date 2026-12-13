@@ -3,6 +3,7 @@ package main
 import (
 	"crypto/hmac"
 	"crypto/sha256"
+	"encoding/csv"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -95,16 +96,28 @@ func (s *Server) handleBrandExport(w http.ResponseWriter, r *http.Request) {
 		dealFilter, hasDealFilter = n, true
 	}
 
+	if exportType != "swaps" && exportType != "transactions" && exportType != "deals" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid export type. Use: swaps, transactions, deals"})
+		return
+	}
+
 	w.Header().Set("Content-Type", "text/csv")
 	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%s_export_%s.csv", exportType, time.Now().Format("2006-01-02")))
 
+	// encoding/csv quotes every field that needs it. csvSafe also defuses
+	// brand-typed text a spreadsheet would run as a formula.
+	cw := csv.NewWriter(w)
+	defer cw.Flush()
+
 	switch exportType {
 	case "swaps":
-		// No per-shopper identifier: brands get swap activity, never who.
-		w.Write([]byte("date,deal_id,competitor_product,offer_product,action\n"))
+		// No per-shopper identifier and no small groups: one row per day,
+		// deal and action, only when at least minAggregateShoppers different
+		// shoppers are in it.
+		cw.Write([]string{"date", "deal_id", "competitor_product", "offer_product", "action", "events", "shoppers"})
 		query := `
-			SELECT COALESCE(se.created_at,''), se.deal_id, COALESCE(bd.competitor_product,''),
-				   COALESCE(bd.offer_product,''), se.action
+			SELECT TO_CHAR(se.created_at, 'YYYY-MM-DD') AS day, se.deal_id, COALESCE(bd.competitor_product,''),
+				   COALESCE(bd.offer_product,''), se.action, COUNT(*), COUNT(DISTINCT se.user_id)
 			FROM swap_events se
 			JOIN brand_deals bd ON se.deal_id = bd.id
 			WHERE bd.brand_user_id = ?`
@@ -113,38 +126,47 @@ func (s *Server) handleBrandExport(w http.ResponseWriter, r *http.Request) {
 			query += ` AND se.deal_id = ?`
 			args = append(args, dealFilter)
 		}
-		query += ` ORDER BY se.created_at DESC`
+		query += ` GROUP BY day, se.deal_id, bd.competitor_product, bd.offer_product, se.action
+			HAVING COUNT(DISTINCT se.user_id) >= ?
+			ORDER BY day DESC, se.deal_id, se.action`
+		args = append(args, minAggregateShoppers)
 		rows, err := s.db.Query(query, args...)
 		if err != nil {
+			log.Printf("[export] swaps query failed: %v", err)
 			return
 		}
 		defer rows.Close()
 		for rows.Next() {
 			var date, comp, offer, action string
-			var dealID int
-			rows.Scan(&date, &dealID, &comp, &offer, &action)
-			fmt.Fprintf(w, "%s,%d,%q,%q,%s\n", date, dealID, comp, offer, action)
+			var dealID, events, shoppers int
+			if rows.Scan(&date, &dealID, &comp, &offer, &action, &events, &shoppers) != nil {
+				continue
+			}
+			cw.Write([]string{date, strconv.Itoa(dealID), csvSafe(comp), csvSafe(offer), action, strconv.Itoa(events), strconv.Itoa(shoppers)})
 		}
 
 	case "transactions":
-		w.Write([]byte("date,type,amount_cents,description,stripe_id\n"))
+		cw.Write([]string{"date", "type", "amount_cents", "description", "stripe_id"})
 		rows, err := s.db.Query(`
 			SELECT COALESCE(created_at,''), type, amount_cents, COALESCE(description,''), COALESCE(stripe_id,'')
 			FROM brand_transactions WHERE brand_user_id = ?
 			ORDER BY created_at DESC`, bs.BrandUserID)
 		if err != nil {
+			log.Printf("[export] transactions query failed: %v", err)
 			return
 		}
 		defer rows.Close()
 		for rows.Next() {
 			var date, txType, desc, stripeID string
 			var amount int
-			rows.Scan(&date, &txType, &amount, &desc, &stripeID)
-			fmt.Fprintf(w, "%s,%s,%d,%q,%s\n", date, txType, amount, desc, stripeID)
+			if rows.Scan(&date, &txType, &amount, &desc, &stripeID) != nil {
+				continue
+			}
+			cw.Write([]string{date, txType, strconv.Itoa(amount), csvSafe(desc), stripeID})
 		}
 
 	case "deals":
-		w.Write([]byte("id,competitor_product,offer_brand,offer_product,discount_cents,budget_cents,spent_cents,status,deal_type,created_at\n"))
+		cw.Write([]string{"id", "competitor_product", "offer_brand", "offer_product", "discount_cents", "budget_cents", "spent_cents", "status", "deal_type", "created_at"})
 		rows, err := s.db.Query(`
 			SELECT id, COALESCE(competitor_product,''), COALESCE(offer_brand,''), COALESCE(offer_product,''),
 				   discount_cents, total_budget_cents, budget_spent_cents, status,
@@ -152,19 +174,37 @@ func (s *Server) handleBrandExport(w http.ResponseWriter, r *http.Request) {
 			FROM brand_deals WHERE brand_user_id = ? AND status != 'deleted'
 			ORDER BY created_at DESC`, bs.BrandUserID)
 		if err != nil {
+			log.Printf("[export] deals query failed: %v", err)
 			return
 		}
 		defer rows.Close()
 		for rows.Next() {
 			var comp, brand, offer, status, dealType, created string
 			var id, discount, budget, spent int
-			rows.Scan(&id, &comp, &brand, &offer, &discount, &budget, &spent, &status, &dealType, &created)
-			fmt.Fprintf(w, "%d,%q,%q,%q,%d,%d,%d,%s,%s,%s\n", id, comp, brand, offer, discount, budget, spent, status, dealType, created)
+			if rows.Scan(&id, &comp, &brand, &offer, &discount, &budget, &spent, &status, &dealType, &created) != nil {
+				continue
+			}
+			cw.Write([]string{strconv.Itoa(id), csvSafe(comp), csvSafe(brand), csvSafe(offer),
+				strconv.Itoa(discount), strconv.Itoa(budget), strconv.Itoa(spent), status, dealType, created})
 		}
-
-	default:
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid export type. Use: swaps, transactions, deals"})
 	}
+}
+
+// minAggregateShoppers is the smallest group of shoppers a brand may see a
+// count for. Smaller groups are left out, so no row describes one person.
+const minAggregateShoppers = 5
+
+// minIntelBrands is the fewest other brands whose deals category intel must
+// pool before it shows any total.
+const minIntelBrands = 2
+
+// csvSafe prefixes a field a spreadsheet would read as a formula with a
+// single quote.
+func csvSafe(v string) string {
+	if v != "" && strings.ContainsRune("=+-@\t\r", rune(v[0])) {
+		return "'" + v
+	}
+	return v
 }
 
 // =============================================================================
