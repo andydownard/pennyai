@@ -23,8 +23,20 @@ import (
 // extractEmail parses the single mailbox in a From header (RFC 5322, so a
 // quoted display name cannot stand in for the address) and lowercases it.
 // Anything that does not parse as exactly one address yields "".
+// If only the display name is unreadable (an RFC 2047 charset Go does not
+// know, an unquoted comma), the address in the closing <...> is used, as long
+// as the name holds no '@' or brackets that could hide a second mailbox.
 func extractEmail(from string) string {
-	addr, err := mail.ParseAddress(strings.TrimSpace(from))
+	from = strings.TrimSpace(from)
+	addr, err := mail.ParseAddress(from)
+	if err == nil {
+		return strings.ToLower(addr.Address)
+	}
+	lt := strings.LastIndex(from, "<")
+	if lt < 0 || !strings.HasSuffix(from, ">") || strings.ContainsAny(from[:lt], "@<>") {
+		return ""
+	}
+	addr, err = mail.ParseAddress(from[lt:])
 	if err != nil {
 		return ""
 	}
