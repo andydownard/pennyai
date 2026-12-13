@@ -12,6 +12,8 @@
 import { useState, useRef, useEffect, useCallback } from 'react'
 import { clerkSignOut, setClerkExchangeHandler, setClerkResolving } from '../auth/clerkToken'
 import { clearPendingInvites } from '../auth/pendingLinks'
+import { clearOfflineQueue } from '../offlineQueue'
+import { forgetThisDevice, thisDeviceEndpoint } from '../householdPush'
 
 /** GET /auth/me for a signed-in user. */
 export interface MeResponse {
@@ -22,6 +24,7 @@ export interface MeResponse {
   name?: string
   login_count?: number
   can_submit_feedback?: boolean
+  household_id?: number | null
 }
 
 export interface UseAuthStateOptions {
@@ -184,7 +187,10 @@ export function useAuthState(options: UseAuthStateOptions) {
   //
   // Once the Groflo session has ended, the household invites a visitor left waiting
   // are forgotten, so the next person to sign in on a shared device is not offered
-  // them. That is done before the Rally sign-out, which may leave the page.
+  // them, and this browser drops its push subscription, so it takes no household
+  // nudges (the sign-out request names it, so the server removes this device and
+  // no other). That is done before the Rally sign-out, which may leave the page.
+  // A server that answers with an error has not ended the session: stay put.
   //
   // Nothing here can loop: ClerkSessionExchange exchanges automatically once
   // per Clerk session, and that session is either gone or already spent.
@@ -197,12 +203,20 @@ export function useAuthState(options: UseAuthStateOptions) {
     loggingOutRef.current = true
     try {
       try {
-        await fetch('/auth/logout', { method: 'POST' })
+        const res = await fetch('/auth/logout', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ endpoint: await thisDeviceEndpoint() }),
+        })
+        if (!res.ok) throw new Error(`sign-out answered ${res.status}`)
       } catch {
         showToastRef.current("Couldn't sign out — check your connection and try again", 'error')
         return
       }
+      await forgetThisDevice()
       clearPendingInvites()
+      // Check-offs waiting to sync belong to this account; the next person must not send them.
+      await clearOfflineQueue()
       await clerkSignOut()
       setError('')
       setScreenRef.current('login', true)

@@ -44,6 +44,8 @@ import { ItemRow, type ListItem } from './components/ItemRow'
 import { PennyBar } from './components/PennyBar'
 import { track, identify } from './analytics'
 import { type ShoppingTrip } from './types'
+import { StoreMode, listLiveScreen } from './components/StoreMode'
+import { syncStatusText } from './offlineQueue'
 import { DietarySheet } from './components/DietarySheet'
 import { ItemEditSheet } from './components/ItemEditSheet'
 import { SettingsScreen } from './components/SettingsScreen'
@@ -87,7 +89,7 @@ import {
 // =============================================================================
 
 // The screens the app can show
-type Screen = 'login' | 'home' | 'profile' | 'settings' | 'settings-share' | 'admin' | 'shared-list' | 'help' | 'earnings' | 'receipts' | 'saved-lists'
+type Screen = 'login' | 'home' | 'profile' | 'settings' | 'settings-share' | 'admin' | 'shared-list' | 'help' | 'earnings' | 'receipts' | 'saved-lists' | 'store'
 
 // =============================================================================
 // URL ↔ SCREEN MAPPING (for browser back/forward navigation)
@@ -105,6 +107,7 @@ const SCREEN_PATHS: Record<Screen, string> = {
   earnings: '/earnings',
   receipts: '/receipts',
   'saved-lists': '/saved-lists',
+  store: '/store',
 }
 
 // Screens that draw the toast themselves, so withFeedbackFAB must not draw a second one.
@@ -124,6 +127,7 @@ const SCREEN_TITLES: Record<Screen, string> = {
   earnings: 'Earnings — Groflo',
   receipts: 'Receipts — Groflo',
   'saved-lists': 'My Lists — Groflo',
+  store: 'At the store — Groflo',
 }
 
 const PATH_TO_SCREEN: Record<string, Screen> = {
@@ -147,6 +151,7 @@ const PATH_TO_SCREEN: Record<string, Screen> = {
   '/earnings': 'earnings',
   '/receipts': 'receipts',
   '/saved-lists': 'saved-lists',
+  '/store': 'store',
 }
 
 // Screens a signed-out visitor sees. Never a post-sign-in destination.
@@ -387,6 +392,8 @@ function AppInner() {
   const [isAdmin, setIsAdmin] = useState(false)
   const [canSubmitFeedback, setCanSubmitFeedback] = useState(false)
   const [currentUserId, setCurrentUserId] = useState<string | null>(null)
+  // The check-off queue is kept per account and household (Build requirement 7).
+  const [householdId, setHouseholdId] = useState<number | null>(null)
 
   // --- Onboarding overlay state ---
 
@@ -486,7 +493,7 @@ function AppInner() {
     newItemIds, setNewItemIds,
     newItemTimerRef,
     deptRefs,
-    pendingToggleCount,
+    pendingToggleCount, syncWaiting, justSynced,
     sortItems,
     reloadList, openDetail, openDetailFromReview, closeEditSheet,
     handleEditSave, handleEditDelete,
@@ -495,6 +502,7 @@ function AppInner() {
     handleClearList, handleDeptClick,
   } = useListState({
     currentUserId,
+    householdId,
     showToast: (msg, type) => { if (type === 'error') haptic.error(); _showToast(msg, type) },
     showChimeIn: (...args) => showChimeInRef.current(...args),
     typePennyHome: (...args) => typePennyHomeRef.current(...args),
@@ -944,6 +952,7 @@ function AppInner() {
     if (me.is_admin) setIsAdmin(true)
     if (me.can_submit_feedback) setCanSubmitFeedback(true)
     if (me.user_id) { setCurrentUserId(me.user_id); identify(me.user_id) }
+    if (typeof me.household_id === 'number') setHouseholdId(me.household_id)
     if (me.login_count != null) setLoginCount(me.login_count)
     if (me.name) {
       const parts = me.name.split(' ')
@@ -1143,7 +1152,7 @@ function AppInner() {
   // Auto-refresh list when coming back online (delayed slightly to let toggle replay finish first):
   useEffect(() => {
     const goOnline = () => {
-      if (screen === 'home') {
+      if (listLiveScreen(screen)) {
         // Delay reload to give the offline toggle queue time to replay first.
         // The replay effect fires on the React state transition (isOffline -> online),
         // which runs after this event handler. A 2s delay is enough for typical queues.
@@ -1175,7 +1184,7 @@ function AppInner() {
   // Refresh list when user returns to the app (handles household changes while away)
   useEffect(() => {
     const onVisible = () => {
-      if (document.visibilityState === 'visible' && screen === 'home') {
+      if (document.visibilityState === 'visible' && listLiveScreen(screen)) {
         reloadList().catch(() => {})
       }
     }
@@ -1183,12 +1192,12 @@ function AppInner() {
     return () => document.removeEventListener('visibilitychange', onVisible)
   }, [screen])
 
-  // SSE — Real-time list synchronization via Server-Sent Events, while on the home screen.
+  // SSE — Real-time list synchronization via Server-Sent Events, on Home and in Store Mode.
   // It reconnects after an error and reloads the list when it comes back (useListStream).
   // Bumping the epoch closes the stream and opens a fresh one, as a change of household needs.
   const [sseEpoch, setSseEpoch] = useState(0)
   useListStream({
-    enabled: screen === 'home',
+    enabled: listLiveScreen(screen),
     epoch: sseEpoch,
     onListUpdate: () => { reloadList().catch(() => {}) },
     onCommandResult: processParseResult,
@@ -1198,6 +1207,10 @@ function AppInner() {
   // old one is read again: the list, who shares it, and the stream that carries their changes
   // (the server binds a stream to the household as of the moment it connects).
   const refreshAfterHouseholdChange = () => {
+    // Learn the new household. Only once the server has confirmed it does the queue move: the
+    // check-offs queued for the old one are dropped then (by the scope change), never sent.
+    // A failed lookup leaves the queue alone; the server also refuses an op from another household.
+    fetchAPI<MeResponse>('/auth/me').then(me => { if (typeof me?.household_id === 'number') setHouseholdId(me.household_id) }).catch(() => {})
     reloadList().catch(() => {})
     loadSettings()
     setSseEpoch(e => e + 1)
@@ -1926,7 +1939,7 @@ function AppInner() {
 
   const getActiveNav = (s: Screen): NavScreen => {
     switch (s) {
-      case 'home': case 'earnings': case 'receipts': return 'home'
+      case 'home': case 'earnings': case 'receipts': case 'store': return 'home'
       case 'saved-lists': return 'saved-lists'
       case 'settings': return 'settings'
       case 'settings-share': return 'settings-share'
@@ -2003,7 +2016,7 @@ function AppInner() {
   // This product has NO functional feedback widget until the unified one ships.
   //
   // This wrapper also draws the toast for the screens that do not draw their own (Profile, Settings,
-  // Help, Savings). Before, an error raised on one of them was never seen.
+  // Help, Balance). Before, an error raised on one of them was never seen.
   const withFeedbackFAB = (content: React.ReactNode) => (
     <>
       {content}
@@ -2019,7 +2032,7 @@ function AppInner() {
     'Dashboard': <PageIcon name="dashboard" />,
     'My Lists': <PageIcon name="lists" />,
     'Profile': <PageIcon name="profile" />,
-    'Savings': <PageIcon name="savings" />,
+    'Balance': <PageIcon name="savings" />,
     'Help': <PageIcon name="help" />,
     'Receipts': <PageIcon name="receipts" />,
   }
@@ -2304,7 +2317,7 @@ function AppInner() {
     return withFeedbackFAB(
       <ScreenTransition style={transitionStyle}>
       <div style={listStyles.page}>
-        {renderPageHeader('Savings', 'earnings')}
+        {renderPageHeader('Balance', 'earnings')}
         <div style={{ flex: 1, overflowY: 'auto', overscrollBehavior: 'none', WebkitOverflowScrolling: 'touch' }}>
           <EarningsScreen
             onBack={() => setScreen('home')}
@@ -2330,6 +2343,25 @@ function AppInner() {
   // =========================================================================
   // RECEIPTS SCREEN
   // =========================================================================
+
+  if (screen === 'store') {
+    return (
+      <ScreenTransition style={transitionStyle}>
+        <StoreMode
+          items={items}
+          storeName={activeStore}
+          onToggle={handleToggle}
+          onBack={() => setScreen('home')}
+          onDone={() => setScreen('receipts')}
+          onOpen={() => { reloadList().catch(() => {}) }}
+          pendingCount={pendingToggleCount}
+          syncWaiting={syncWaiting}
+          justSynced={justSynced}
+          isOffline={isOffline}
+        />
+      </ScreenTransition>
+    )
+  }
 
   if (screen === 'receipts') {
     return withFeedbackFAB(
@@ -2489,16 +2521,14 @@ function AppInner() {
         </div>
       )}
 
-      {/* Offline indicator */}
-      {isOffline && (
-        <div style={{
-          flexShrink: 0, padding: '6px 16px', backgroundColor: 'var(--warning-bg, #FEF3C7)',
-          textAlign: 'center', fontFamily: FONT, fontSize: FONT_2XS, color: 'var(--warning, #92400E)',
+      {/* Offline / sync line: the same words as Store Mode. "All changes synced." only after the server confirmed. */}
+      {(isOffline || syncWaiting || justSynced) && (
+        <div role="status" aria-live="polite" style={{
+          flexShrink: 0, padding: '6px 16px', backgroundColor: isOffline || syncWaiting ? 'var(--warning-bg, #FEF3C7)' : 'var(--success-bg)',
+          textAlign: 'center', fontFamily: FONT, fontSize: FONT_2XS, color: isOffline || syncWaiting ? 'var(--warning, #92400E)' : 'var(--success)',
           fontWeight: 500,
         }}>
-          {pendingToggleCount > 0
-            ? `You're offline — ${pendingToggleCount} change${pendingToggleCount > 1 ? 's' : ''} will sync when you're back`
-            : "You're offline — changes will sync when you're back"}
+          {syncStatusText({ waiting: isOffline || syncWaiting, justSynced, count: pendingToggleCount })}
         </div>
       )}
 
@@ -2935,6 +2965,23 @@ function AppInner() {
           }}
           onClose={() => setShowWebcam(false)}
         />
+      )}
+
+{/* Store Mode entry, in the thumb zone just above Penny's bar */}
+      {!keyboardOpen && items.some(i => !i.checked) && (
+        <div style={{ flexShrink: 0, padding: '8px 16px', backgroundColor: 'var(--surface)', borderTop: '1px solid var(--border)' }}>
+          <button
+            onClick={() => setScreen('store')}
+            style={{
+              ...buttons.reset, width: '100%', minHeight: '48px', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '8px',
+              fontFamily: FONT, fontSize: FONT_BASE, fontWeight: 600, color: 'var(--brand)',
+              border: '1.5px solid var(--brand)', borderRadius: '12px',
+            }}
+          >
+            <PageIcon name="store" size={20} />
+            I'm at the store
+          </button>
+        </div>
       )}
 
       {/* Penny text + disambiguation + chat input */}

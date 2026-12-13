@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { renderHook, act } from '@testing-library/react'
 
-vi.mock('../api', () => ({ fetchAPI: vi.fn(), fetchAction: vi.fn() }))
+vi.mock('../api', () => ({ fetchAPI: vi.fn(), fetchAction: vi.fn(), fetchResult: vi.fn() }))
 vi.mock('../haptics', () => ({ haptic: { tap: vi.fn(), double: vi.fn(), heavy: vi.fn() } }))
 
 import { fetchAPI, fetchAction } from '../api'

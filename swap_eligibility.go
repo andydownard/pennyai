@@ -115,13 +115,17 @@ func lockUsersInOrder(tx dbExecer, ids ...string) error {
 	return rows.Err()
 }
 
-// lockHouseholdUsers locks, FOR UPDATE and in id order, the users rows of
-// userID and of everyone in userID's household. Accept calls it before it
-// reads any item, so all locks in a household are taken in one order.
+// lockHouseholdUsers locks, in id order, the users rows of userID and of
+// everyone in userID's household. Accept and check-off call it before they
+// read any item, so all locks in a household are taken in one order. The lock
+// is FOR NO KEY UPDATE: it still makes a join or leave (FOR UPDATE) and
+// another accept or check-off wait, but not a foreign-key check (KEY SHARE)
+// from an insert that references the user, which would otherwise wait in a
+// cycle with the item lock.
 func lockHouseholdUsers(tx dbExecer, userID string) error {
 	rows, err := tx.Query(`SELECT id FROM users
 		WHERE id = ? OR (household_id IS NOT NULL AND household_id = (SELECT household_id FROM users WHERE id = ?))
-		ORDER BY id FOR UPDATE`, userID, userID)
+		ORDER BY id FOR NO KEY UPDATE`, userID, userID)
 	if err != nil {
 		return err
 	}

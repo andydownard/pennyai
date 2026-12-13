@@ -60,22 +60,34 @@ export async function fetchAPI<T = Record<string, unknown>>(
   }
 }
 
+/**
+ * newAttemptKey names one attempt of a money action (Cash out, Start
+ * payout) for the server's idempotency check. Keep it until the server
+ * answers; a retry after no answer reuses it.
+ */
+export function newAttemptKey(): string {
+  const c = globalThis.crypto as Crypto | undefined
+  if (c?.randomUUID) return c.randomUUID()
+  return `k-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`
+}
+
 export interface ActionResult {
   ok: boolean
   status: number
   error?: string
-  /** The JSON body of a successful response, when it has one. */
+  /** The JSON body of a successful answer, only when readBody was asked for. */
   data?: unknown
 }
 
 /**
- * Fetch wrapper for actions that don't need a JSON body back (delete, clear, etc.).
- * Returns { ok, status, error? }. Automatically calls onSessionExpired on 401.
+ * Fetch wrapper for actions (delete, clear, etc.). Returns { ok, status,
+ * error? }, plus the JSON body as data when readBody is set. Status 0 means
+ * the request never got an answer. Automatically calls onSessionExpired on 401.
  */
 export async function fetchAction(
   url: string,
   options?: RequestInit,
-  { quiet401 = false }: { quiet401?: boolean } = {},
+  { quiet401 = false, readBody = false }: { quiet401?: boolean; readBody?: boolean } = {},
 ): Promise<ActionResult> {
   let res: Response
   try {
@@ -91,7 +103,34 @@ export async function fetchAction(
     const errData = await res.json().catch(() => null)
     return { ok: false, status: res.status, error: errData?.error || `Error ${res.status}` }
   }
+  if (!readBody) return { ok: true, status: res.status }
   let data: unknown
   try { data = await res.json() } catch { data = undefined }
-  return data === undefined ? { ok: true, status: res.status } : { ok: true, status: res.status, data }
+  return { ok: true, status: res.status, data }
+}
+
+export interface FetchResult<T = unknown> {
+  ok: boolean
+  status: number // 0 when the request never reached the server
+  data: T | null // the parsed body, success or error; null when there is none
+}
+
+/**
+ * Fetch wrapper for a caller that needs both the status and the body, on
+ * success and on an error answer (a 409 carries the server's current state).
+ * Calls onSessionExpired on 401.
+ */
+export async function fetchResult<T = unknown>(url: string, options?: RequestInit): Promise<FetchResult<T>> {
+  let res: Response
+  try {
+    res = await fetch(url, await withAuthHeader(options))
+  } catch {
+    return { ok: false, status: 0, data: null }
+  }
+  if (res.status === 401) {
+    onSessionExpired()
+    return { ok: false, status: 401, data: null }
+  }
+  const data = (await res.json().catch(() => null)) as T | null
+  return { ok: res.ok, status: res.status, data }
 }

@@ -60,6 +60,8 @@ func initReceiptTripSchema(db dbExecer) error {
 	}
 	createIndexIfNotExists(db, "CREATE INDEX IF NOT EXISTS idx_trip_swaps_trip ON trip_swaps(trip_id)")
 	createIndexIfNotExists(db, "CREATE INDEX IF NOT EXISTS idx_trips_household ON trips(household_id)")
+	// The stores row of the Store Mode choice, when one has that name.
+	addColumnIfNotExists(db, "trips", "store_id", "INTEGER DEFAULT NULL")
 
 	// One upload per image per trip and per household, alongside the existing
 	// one per user. Rows saved before these columns carry NULL and are not
@@ -410,11 +412,13 @@ func snapshotTripTx(tx dbExecer, userID string, itemIDs []int) (int, error) {
 		itemArgs[i] = id
 	}
 
-	// trips.store_name stays '' until the app records where the shopper
-	// shops (nothing does yet); matchSwapLine skips the store check then.
+	// The store is the one the household chose in Store Mode
+	// (householdSelectedStore), when chosen in the last day; otherwise none,
+	// and matchSwapLine skips the store check for this trip.
+	storeName, storeID := tripStore(tx, hh)
 	var tripID int
-	if err := tx.QueryRow("INSERT INTO trips (user_id, household_id) VALUES (?, NULLIF(?, 0)) RETURNING id",
-		userID, hh).Scan(&tripID); err != nil {
+	if err := tx.QueryRow("INSERT INTO trips (user_id, household_id, store_name, store_id) VALUES (?, NULLIF(?, 0), ?, NULLIF(?, 0)) RETURNING id",
+		userID, hh, storeName, storeID).Scan(&tripID); err != nil {
 		return 0, err
 	}
 	args := append(append(append([]interface{}{tripID}, memberArgs...), itemArgs...), itemArgs...)
@@ -440,6 +444,22 @@ func snapshotTripTx(tx dbExecer, userID string, itemIDs []int) (int, error) {
 		return 0, nil
 	}
 	return tripID, nil
+}
+
+// tripStore is the store a trip snapshotted now happened at: the
+// household's Store Mode choice if it was made in the last day (an older
+// choice says nothing about this trip, and a wrong store would refuse the
+// receipt), else none.
+func tripStore(q dbExecer, householdID int64) (string, int64) {
+	if householdID <= 0 {
+		return "", 0
+	}
+	var fresh bool
+	if err := q.QueryRow("SELECT store_set_at > NOW() - INTERVAL '1 day' FROM households WHERE id = ? AND store_set_at IS NOT NULL",
+		householdID).Scan(&fresh); err != nil || !fresh {
+		return "", 0
+	}
+	return householdSelectedStore(q, householdID)
 }
 
 // currentTripFor returns the trip a receipt scanned now proves: the

@@ -621,21 +621,34 @@ func (s *Server) handleAdminDealReview(w http.ResponseWriter, r *http.Request) {
 // becomes payable.
 const rebateHoldDays = 30
 
-// payableRebateSQL selects swap_rebates (alias sr) that are owed now:
-// 'pending' with a verified receipt claim for the same swap event and user
-// whose payout hold has passed, or 'verified' (fully_free) with the hold
-// elapsed. Its one placeholder takes rebateHoldCutoff().
-const payableRebateSQL = `(((sr.status = 'pending' AND EXISTS (SELECT 1 FROM swap_claims sc
+// brandMoneyDealSQL is true when the deal of rebate sr is paid with brand
+// money: a brand owns it, or it is a retired seeded demo deal (no brand ever
+// funded those). Only deals with neither are house deals.
+const brandMoneyDealSQL = `EXISTS (SELECT 1 FROM brand_deals fd WHERE fd.id = sr.deal_id
+	AND (fd.brand_user_id IS NOT NULL OR fd.demo_retired_at IS NOT NULL))`
+
+// grandfatheredRebateSQL is true for a rebate (alias sr) accepted before the
+// brand ledger: ledger_required is FALSE and the ledger holds nothing for it.
+const grandfatheredRebateSQL = `(NOT sr.ledger_required AND NOT EXISTS (SELECT 1 FROM brand_transactions bh
+	WHERE bh.swap_event_id = sr.swap_event_id AND bh.type = 'rebate_hold'))`
+
+// payableRebateSQL selects swap_rebates (alias sr) that are owed now and in
+// no payout: 'pending' with a verified receipt claim for the same swap event
+// and user whose payout hold has passed, or 'verified' (fully_free) with the
+// hold elapsed. A brand-money rebate must also be funded: the brand ledger's
+// 'rebate_paid' for its acceptance covers the full rebate and has been
+// collected from the brand's deposits (funded_at). Groflo never fronts brand
+// money: while the brand owes, the rebate stays coming, and it becomes
+// payable when a deposit covers it. House deals and grandfathered rows keep
+// the old rules. Its one placeholder takes rebateHoldCutoff().
+const payableRebateSQL = `(sr.payout_id IS NULL AND ((sr.status = 'pending' AND EXISTS (SELECT 1 FROM swap_claims sc
 	WHERE sc.swap_event_id = sr.swap_event_id AND sc.user_id = sr.user_id AND sc.status = 'verified'
 	AND sc.payout_held_until IS NOT NULL AND sc.payout_held_until <= NOW()))
 	OR (sr.status = 'verified' AND sr.verified_at IS NOT NULL AND sr.verified_at <= ?))
-	AND (NOT EXISTS (SELECT 1 FROM brand_transactions bh WHERE bh.swap_event_id = sr.swap_event_id AND bh.type = 'rebate_hold')
-	     OR EXISTS (SELECT 1 FROM brand_transactions bp WHERE bp.swap_event_id = sr.swap_event_id AND bp.type = 'rebate_paid'
-	                AND bp.funded_at IS NOT NULL)))`
-// The last clause: a rebate whose acceptance holds brand money is payable only
-// once the brand has paid it from collected deposits (a funded rebate_paid
-// ledger row). Groflo never fronts brand money: while the brand owes, the
-// rebate stays coming, and it becomes payable when a deposit covers it.
+	AND (NOT ` + brandMoneyDealSQL + `
+	  OR ` + grandfatheredRebateSQL + `
+	  OR EXISTS (SELECT 1 FROM brand_transactions bt WHERE bt.swap_event_id = sr.swap_event_id AND bt.type = 'rebate_paid'
+	    AND bt.funded_at IS NOT NULL AND bt.amount_cents >= sr.amount_cents)))`
 
 // rebateHoldCutoff returns the latest verified_at that is past the hold, in
 // the format handleFullyFreeVerify writes.
@@ -666,12 +679,9 @@ const errPayoutChanged = "Payout list changed. Reload and try again."
 // handleAdminPayouts handles GET/POST /api/admin/payouts
 // GET: returns users with payable swap rebates, their contact info, the
 // amounts due and the ids of the rebates that make up each amount.
-// POST: marks a user's payable rebates as issued. With rebate_ids it issues
-// exactly those (all must be the user's and payable, and their sum must equal
-// expected_total_cents when given), else 409; without them it issues every
-// payable rebate of the user. Each issued row records issued_at and issued_by.
+// POST: 410. The old Mark Paid is retired; see startAdminPayout.
 func (s *Server) handleAdminPayouts(w http.ResponseWriter, r *http.Request) {
-	admin, ok := s.requireAdmin(w, r)
+	_, ok := s.requireAdmin(w, r)
 	if !ok {
 		return
 	}
@@ -680,14 +690,14 @@ func (s *Server) handleAdminPayouts(w http.ResponseWriter, r *http.Request) {
 	case http.MethodGet:
 		// One statement, so the totals and the ids come from one snapshot.
 		rows, err := s.db.Query(`
-			SELECT u.id, COALESCE(u.name,''), COALESCE(u.email,''),
+			SELECT u.id, COALESCE(u.name,''), COALESCE(u.email,''), COALESCE(u.venmo_username,''),
 			       SUM(sr.amount_cents) as total_cents, COUNT(sr.id) as swap_count,
 			       MIN(sr.created_at) as oldest,
 			       STRING_AGG(CAST(sr.id AS TEXT), ',' ORDER BY sr.id) as rebate_ids
 			FROM swap_rebates sr
 			JOIN users u ON u.id = sr.user_id
 			WHERE `+payableRebateSQL+`
-			GROUP BY u.id
+			GROUP BY u.id, u.name, u.email, u.venmo_username
 			ORDER BY total_cents DESC
 		`, rebateHoldCutoff())
 		if err != nil {
@@ -700,6 +710,7 @@ func (s *Server) handleAdminPayouts(w http.ResponseWriter, r *http.Request) {
 			UserID     string  `json:"user_id"`
 			Name       string  `json:"name"`
 			Email      string  `json:"email"`
+			Venmo      string  `json:"venmo_username"`
 			TotalCents int     `json:"total_cents"`
 			SwapCount  int     `json:"swap_count"`
 			OldestSwap string  `json:"oldest_swap"`
@@ -709,7 +720,7 @@ func (s *Server) handleAdminPayouts(w http.ResponseWriter, r *http.Request) {
 		for rows.Next() {
 			var p payoutEntry
 			var ids string
-			if err := rows.Scan(&p.UserID, &p.Name, &p.Email, &p.TotalCents, &p.SwapCount, &p.OldestSwap, &ids); err != nil {
+			if err := rows.Scan(&p.UserID, &p.Name, &p.Email, &p.Venmo, &p.TotalCents, &p.SwapCount, &p.OldestSwap, &ids); err != nil {
 				log.Printf("[admin-payouts] scan error: %v", err)
 				continue
 			}
@@ -724,113 +735,13 @@ func (s *Server) handleAdminPayouts(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, payouts)
 
 	case http.MethodPost:
+		// The old one-step Mark Paid is retired, so a stale admin tab cannot
+		// start a payout. Payouts start at POST /api/admin/payouts/start.
+		// The ledger's money guard answers first, as on every payout route.
 		if !s.moneyGuardsOK(w) {
 			return
 		}
-		if checkRateLimitBucket(&adminPayoutLimiter, adminPayoutKey{s, admin.UserID}, adminPayoutWindow, adminPayoutMax) {
-			writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "Too many payout requests. Try again later."})
-			return
-		}
-		var req struct {
-			UserID             string  `json:"user_id"`
-			RebateIDs          []int64 `json:"rebate_ids"`
-			ExpectedTotalCents *int64  `json:"expected_total_cents"`
-		}
-		if !decodeJSON(w, r, &req) {
-			return
-		}
-		if req.UserID == "" {
-			writeBadRequest(w, "user_id is required")
-			return
-		}
-		if len(req.RebateIDs) > maxPayoutRebateIDs {
-			writeBadRequest(w, fmt.Sprintf("rebate_ids holds at most %d ids", maxPayoutRebateIDs))
-			return
-		}
-		seen := make(map[int64]bool, len(req.RebateIDs))
-		for _, id := range req.RebateIDs {
-			if id <= 0 || seen[id] {
-				writeBadRequest(w, "rebate_ids must be distinct positive ids")
-				return
-			}
-			seen[id] = true
-		}
-		exact := len(req.RebateIDs) > 0
-
-		tx, err := s.db.Begin()
-		if err != nil {
-			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to update payouts"})
-			return
-		}
-		defer tx.Rollback()
-
-		// Lock the user's payable rows (only the listed ones, when listed) so a
-		// concurrent POST waits and then finds them no longer payable.
-		sel := "SELECT sr.id, sr.amount_cents FROM swap_rebates sr WHERE sr.user_id = ? AND " + payableRebateSQL
-		args := []interface{}{req.UserID, rebateHoldCutoff()}
-		if exact {
-			sel += " AND sr.id IN (" + strings.TrimSuffix(strings.Repeat("?,", len(req.RebateIDs)), ",") + ")"
-			for _, id := range req.RebateIDs {
-				args = append(args, id)
-			}
-		}
-		sel += " ORDER BY sr.id FOR UPDATE"
-		rows, err := tx.Query(sel, args...)
-		if err != nil {
-			log.Printf("[admin-payouts] select error: %v", err)
-			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to update payouts"})
-			return
-		}
-		var ids []interface{}
-		var total int64
-		for rows.Next() {
-			var id, amount int64
-			if err := rows.Scan(&id, &amount); err != nil {
-				rows.Close()
-				log.Printf("[admin-payouts] scan error: %v", err)
-				writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to update payouts"})
-				return
-			}
-			ids = append(ids, id)
-			total += amount
-		}
-		rowsErr := rows.Err()
-		rows.Close()
-		if rowsErr != nil {
-			log.Printf("[admin-payouts] rows error: %v", rowsErr)
-			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to update payouts"})
-			return
-		}
-
-		if (exact && len(ids) != len(req.RebateIDs)) || (req.ExpectedTotalCents != nil && *req.ExpectedTotalCents != total) {
-			writeJSON(w, http.StatusConflict, map[string]string{"error": errPayoutChanged})
-			return
-		}
-
-		var affected int64
-		if len(ids) > 0 {
-			// Conditional UPDATE: only rows still payable flip, so a repeat finds nothing.
-			upd := "UPDATE swap_rebates sr SET status = 'issued', issued_at = NOW(), issued_by = ? WHERE sr.user_id = ? AND " +
-				payableRebateSQL + " AND sr.id IN (" + strings.TrimSuffix(strings.Repeat("?,", len(ids)), ",") + ")"
-			updArgs := append([]interface{}{admin.UserID, req.UserID, rebateHoldCutoff()}, ids...)
-			result, err := tx.Exec(upd, updArgs...)
-			if err != nil {
-				log.Printf("[admin-payouts] update error: %v", err)
-				writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to update payouts"})
-				return
-			}
-			affected, _ = result.RowsAffected()
-			if affected != int64(len(ids)) {
-				writeJSON(w, http.StatusConflict, map[string]string{"error": errPayoutChanged})
-				return
-			}
-		}
-		if err := tx.Commit(); err != nil {
-			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to update payouts"})
-			return
-		}
-		log.Printf("[admin-payouts] admin %s marked %d rebates (%d cents) as issued for user %s", admin.UserID, affected, total, req.UserID)
-		writeJSON(w, http.StatusOK, map[string]interface{}{"success": true, "updated": affected, "total_cents": total})
+		writeJSON(w, http.StatusGone, map[string]string{"error": "Mark Paid was replaced by Start payout. Reload the admin page."})
 
 	default:
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "Method not allowed"})

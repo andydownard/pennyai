@@ -30,6 +30,23 @@ func createIndexIfNotExists(db dbExecer, stmt string) {
 	}
 }
 
+// addLedgerRequired adds swap_rebates.ledger_required (FALSE for the rows
+// that exist then) and sets its default to TRUE, in one transaction.
+func addLedgerRequired(db *sql.DB) error {
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec("ALTER TABLE swap_rebates ADD COLUMN IF NOT EXISTS ledger_required BOOLEAN NOT NULL DEFAULT FALSE"); err != nil {
+		return err
+	}
+	if _, err := tx.Exec("ALTER TABLE swap_rebates ALTER COLUMN ledger_required SET DEFAULT TRUE"); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 func initDB(db *sql.DB) error {
 	// =========================================================================
 	// USERS TABLE — owned by pennyai
@@ -182,8 +199,32 @@ func initDB(db *sql.DB) error {
 		// Set on check, cleared on uncheck; no backfill.
 		{"checked_by", "TEXT DEFAULT NULL"},
 		{"checked_at", "TIMESTAMPTZ DEFAULT NULL"},
+		// Bumped on every change to checked. The offline queue sends the
+		// version it last saw, so a stale replay is refused (Build req 7).
+		{"version", "INTEGER NOT NULL DEFAULT 0"},
 	} {
 		addColumnIfNotExists(db, "list_items", c.col, c.def)
+	}
+
+	// Check-off operations the offline queue has delivered, by the client's
+	// operation id, so a replayed operation is applied once (Build req 7).
+	_, err = db.Exec(`
+		CREATE TABLE IF NOT EXISTS list_item_ops (
+			user_id    TEXT NOT NULL,
+			op_id      TEXT NOT NULL,
+			item_id    INTEGER NOT NULL,
+			created_at TIMESTAMPTZ DEFAULT NOW(),
+			PRIMARY KEY (user_id, op_id)
+		)
+	`)
+	if err != nil {
+		return fmt.Errorf("creating list_item_ops table: %w", err)
+	}
+	// The item version the op committed at, so a replay reports it.
+	addColumnIfNotExists(db, "list_item_ops", "result_version", "INTEGER DEFAULT NULL")
+	// The hourly job prunes by age across all users.
+	if _, err := db.Exec("CREATE INDEX IF NOT EXISTS idx_list_item_ops_created_at ON list_item_ops (created_at)"); err != nil {
+		return fmt.Errorf("indexing list_item_ops: %w", err)
 	}
 
 	// =========================================================================
@@ -235,6 +276,9 @@ func initDB(db *sql.DB) error {
 		return fmt.Errorf("creating households table: %w", err)
 	}
 	addColumnIfNotExists(db, "households", "name", "TEXT NOT NULL DEFAULT ''")
+	// The store the household last chose in Store Mode (householdSelectedStore).
+	addColumnIfNotExists(db, "households", "store_name", "TEXT NOT NULL DEFAULT ''")
+	addColumnIfNotExists(db, "households", "store_set_at", "TIMESTAMPTZ DEFAULT NULL")
 
 	_, err = db.Exec(`
 		CREATE TABLE IF NOT EXISTS household_members (
@@ -269,6 +313,36 @@ func initDB(db *sql.DB) error {
 		return fmt.Errorf("creating invites table: %w", err)
 	}
 	addColumnIfNotExists(db, "invites", "notified", "INTEGER NOT NULL DEFAULT 0")
+
+	// Household nudges (household_push.go). push_subscriptions: one row per
+	// device that turned the switch on, its endpoint a push service URL.
+	// household_nudges: when a nudge of each kind from one member last
+	// reached another, so each is sent once per window (claimNudge).
+	_, err = db.Exec(`
+		CREATE TABLE IF NOT EXISTS push_subscriptions (
+			endpoint      TEXT PRIMARY KEY,
+			user_id       TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+			p256dh        TEXT NOT NULL,
+			auth          TEXT NOT NULL,
+			registered_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+		)
+	`)
+	if err != nil {
+		return fmt.Errorf("creating push_subscriptions table: %w", err)
+	}
+	db.Exec("CREATE INDEX IF NOT EXISTS idx_push_subscriptions_user_id ON push_subscriptions(user_id)")
+	_, err = db.Exec(`
+		CREATE TABLE IF NOT EXISTS household_nudges (
+			kind         TEXT NOT NULL,
+			sender_id    TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+			recipient_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+			sent_at      TIMESTAMPTZ NOT NULL,
+			PRIMARY KEY (kind, sender_id, recipient_id)
+		)
+	`)
+	if err != nil {
+		return fmt.Errorf("creating household_nudges table: %w", err)
+	}
 
 	// =========================================================================
 	// ITEM MODIFICATIONS
@@ -552,6 +626,9 @@ func initDB(db *sql.DB) error {
 	// deliberately repeatable.
 	createIndexIfNotExists(db, `CREATE UNIQUE INDEX IF NOT EXISTS idx_swap_events_one_accept
 		ON swap_events(user_id, deal_id) WHERE action = 'accepted'`)
+	// A list item's accepted swap (ListItem.SponsoredBrand), read with every list.
+	createIndexIfNotExists(db, `CREATE INDEX IF NOT EXISTS idx_swap_events_item_accepted
+		ON swap_events(item_id) WHERE action = 'accepted'`)
 
 	// swap_suppressions: tracks per-user deal dismissals, 3+ = permanent suppress
 	_, err = db.Exec(`
@@ -1501,6 +1578,81 @@ func initDB(db *sql.DB) error {
 	}
 	createIndexIfNotExists(db, `CREATE INDEX IF NOT EXISTS idx_swap_rebates_reserved
 		ON swap_rebates(reserved_until) WHERE reserved_cents > 0`)
+
+	// Payouts (build requirement 3, 2026-12-12). A payout groups a shopper's
+	// verified, due rebates. 'sending' until an admin records the Venmo
+	// transfer reference ('paid') or a failure ('failed', money returns).
+	if _, err := db.Exec(`
+		CREATE TABLE IF NOT EXISTS payouts (
+			id             SERIAL PRIMARY KEY,
+			user_id        TEXT NOT NULL REFERENCES users(id),
+			amount_cents   INTEGER NOT NULL,
+			venmo_username TEXT NOT NULL DEFAULT '',
+			status         TEXT NOT NULL DEFAULT 'sending',
+			requested_by   TEXT NOT NULL DEFAULT '',
+			transfer_ref   TEXT NOT NULL DEFAULT '',
+			failure_reason TEXT NOT NULL DEFAULT '',
+			created_at     TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+			settled_at     TIMESTAMPTZ,
+			settled_by     TEXT NOT NULL DEFAULT '',
+			celebrated_at  TIMESTAMPTZ
+		)
+	`); err != nil {
+		return fmt.Errorf("creating payouts table: %w", err)
+	}
+	db.Exec("CREATE INDEX IF NOT EXISTS idx_payouts_user ON payouts(user_id)")
+	createIndexIfNotExists(db, `CREATE UNIQUE INDEX IF NOT EXISTS idx_payouts_transfer_ref
+		ON payouts(transfer_ref) WHERE transfer_ref <> ''`)
+	for _, c := range []struct{ col, def string }{
+		// The admin sending it now, so no two admins send the same money.
+		{"sending_by", "TEXT NOT NULL DEFAULT ''"},
+		{"claimed_at", "TIMESTAMPTZ"},
+		// An expired claim taken over: whose, and how the new admin knew the
+		// money was not sent.
+		{"taken_over_from", "TEXT NOT NULL DEFAULT ''"},
+		{"takeover_reason", "TEXT NOT NULL DEFAULT ''"},
+	} {
+		addColumnIfNotExists(db, "payouts", c.col, c.def)
+	}
+	// Every successful Start payout or Cash out attempt, by the caller's key
+	// (SHA-256 digest, never the key itself). A repeat of the attempt finds
+	// its payout in whatever state it reached.
+	if _, err := db.Exec(`
+		CREATE TABLE IF NOT EXISTS payout_attempts (
+			id         SERIAL PRIMARY KEY,
+			actor      TEXT NOT NULL,
+			key_digest TEXT NOT NULL,
+			payout_id  INTEGER NOT NULL REFERENCES payouts(id),
+			created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+			UNIQUE (actor, key_digest)
+		)
+	`); err != nil {
+		return fmt.Errorf("creating payout_attempts table: %w", err)
+	}
+	// The shopper's Venmo username, asked once at the first cash out. It is
+	// a username, never a phone number.
+	addColumnIfNotExists(db, "users", "venmo_username", "TEXT NOT NULL DEFAULT ''")
+	for _, c := range []struct{ col, def string }{
+		{"payout_id", "INTEGER DEFAULT NULL"},
+		// The payable status a rebate had before its payout, restored if the
+		// transfer fails.
+		{"pre_payout_status", "TEXT NOT NULL DEFAULT ''"},
+		{"paid_at", "TIMESTAMPTZ"},
+	} {
+		addColumnIfNotExists(db, "swap_rebates", c.col, c.def)
+	}
+	db.Exec("CREATE INDEX IF NOT EXISTS idx_swap_rebates_payout ON swap_rebates(payout_id) WHERE payout_id IS NOT NULL")
+	// ledger_required: a brand rebate created from now on is payable only
+	// when the brand ledger paid it in full. Rows that exist when the column
+	// is added get FALSE (grandfathered: the old payable rules); the default
+	// then turns TRUE for every later row. Both run in one transaction, so no
+	// insert can land between them with FALSE, and a failure stops the boot
+	// rather than leaving new brand rebates ungated. Both are idempotent.
+	if err := addLedgerRequired(db); err != nil {
+		return fmt.Errorf("adding swap_rebates.ledger_required: %w", err)
+	}
+	// payableRebateSQL reads brand_transactions.swap_event_id and funded_at,
+	// which initBrandLedgerSchema adds (above).
 
 	// Saved list sharing: nullable saved_list_id on shared_links
 	addColumnIfNotExists(db, "shared_links", "saved_list_id", "INTEGER DEFAULT NULL")
