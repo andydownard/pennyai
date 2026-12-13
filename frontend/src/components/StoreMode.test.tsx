@@ -14,6 +14,7 @@ import type { ListItem } from './ItemRow'
 
 const api = vi.mocked(fetchAPI)
 const action = vi.mocked(fetchAction)
+const storeCalls = () => action.mock.calls.filter(c => c[0] === '/api/household/store')
 
 function mk(id: number, name: string, department: string, extra: Partial<ListItem> = {}): ListItem {
   return { id, name, brand: '', department, quantity: 1, size: '', notes: '', source: 'app', checked: false, urgent: false, created_at: '', added_by_name: '', claimed_by_id: null, claimed_by_name: '', swap_savings_cents: 0, emoji: '', ...extra }
@@ -172,16 +173,35 @@ describe('StoreMode', () => {
 
   it('tells the server which store the household is shopping at, once on open', async () => {
     const { rerender } = render(<StoreMode {...props()} />)
-    await waitFor(() => expect(action).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(storeCalls()).toHaveLength(1))
     expect(action).toHaveBeenCalledWith('/api/household/store', expect.objectContaining({ method: 'PUT', body: JSON.stringify({ store_name: 'Kroger' }) }))
     rerender(<StoreMode {...props({ items: [] })} />)
-    expect(action).toHaveBeenCalledTimes(1)
+    expect(storeCalls()).toHaveLength(1)
+  })
+
+  it('tells the household once per open that the shopper is at the store (PR 172 nudge)', async () => {
+    const atStore = () => action.mock.calls.filter(c => c[0] === '/api/household/at-store')
+    const first = render(<StoreMode {...props({ storeName: null })} />)
+    await waitFor(() => expect(atStore()).toHaveLength(1))
+    expect(atStore()[0][1]).toMatchObject({ method: 'POST', body: '{}' })
+    expect(new Headers((atStore()[0][1] as RequestInit).headers).get('Content-Type')).toBe('application/json')
+    first.rerender(<StoreMode {...props({ storeName: null, items: [] })} />) // same open: no second call
+    expect(atStore()).toHaveLength(1)
+    first.unmount()
+    render(<StoreMode {...props({ storeName: null })} />) // a new open
+    await waitFor(() => expect(atStore()).toHaveLength(2))
+  })
+
+  it('a failed at-store call changes nothing on screen', async () => {
+    action.mockRejectedValue(new Error('offline'))
+    render(<StoreMode {...props()} />)
+    expect(await screen.findByText('Bananas')).toBeInTheDocument()
   })
 
   it('sends no store when none is chosen', async () => {
     render(<StoreMode {...props({ storeName: null })} />)
     await screen.findByText('Bananas')
-    expect(action).not.toHaveBeenCalled()
+    expect(storeCalls()).toHaveLength(0)
   })
 
   it('the title uses the shared store icon (no hand-drawn icon)', () => {

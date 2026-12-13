@@ -89,6 +89,16 @@ export function StoreMode({ items, storeName, onToggle, onBack, onDone, onOpen, 
     return () => { live = false }
   }, [storeName]) // eslint-disable-line react-hooks/exhaustive-deps
 
+  // Tell the household the shopper is at the store (the opt-in household nudge, PR 172).
+  // Once per open; the server decides who is nudged and dedupes. Errors change nothing here.
+  useEffect(() => {
+    fetchAction('/api/household/at-store', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: '{}',
+    }).catch(() => {})
+  }, [])
+
   // Record the store the household is shopping at, so the trip is saved with it.
   // Fire-and-forget: Store Mode works the same if this fails.
   useEffect(() => {

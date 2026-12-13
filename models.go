@@ -20,6 +20,7 @@ type Config struct {
 	DatabaseURL         string
 	WebhookBaseURL      string
 	EmailWebhookSecret  string // EMAIL_WEBHOOK_SECRET: must match ?secret= on the SendGrid Inbound Parse URL
+	VAPID               vapidConfig // VAPID_*: household nudges (web push); the zero value means off
 	AppBaseURL          string // public app address (APP_BASE_URL, else WEBHOOK_BASE_URL, else default), no trailing slash
 	SecureCookies       bool
 	TestMode            bool
@@ -35,6 +36,10 @@ type Config struct {
 	AdminClerkUserIDs   []string // ADMIN_CLERK_USER_IDS: Clerk user ids that are admins
 	GeminiAPIKey        string   // Google Gemini API key
 	OpenAIAPIKey        string   // OpenAI API key
+	// ShopperCashoutEnabled (SHOPPER_CASHOUT_ENABLED=1) opens the shopper's
+	// Cash out. Off by default until the legacy rows are reconciled
+	// (DEPLOYMENT.md); admin Start payout works either way.
+	ShopperCashoutEnabled bool
 }
 
 // FeedbackRequest represents a founder feedback item destined for the roadmap.
@@ -198,6 +203,9 @@ type Server struct {
 	// receiptEnhancer runs a stored receipt's structured extraction and swap
 	// verification; nil means processReceiptEnhanced. Tests stub it.
 	receiptEnhancer func(userID string, receiptID int, matchedNames []string, images []string)
+	// pushSend sends one household nudge of a kind to one device and returns
+	// the push service's status; nil means sendWebPush. Tests stub it.
+	pushSend func(dev pushDevice, kind string, payload []byte) (int, error)
 	// moneyIndexesMissing lists money-critical unique indexes absent at boot.
 	// While non-empty, accepts, settlements and deposits answer 503.
 	moneyIndexesMissing []string
@@ -344,21 +352,41 @@ type EarningTransaction struct {
 	VerifiedAmountCents int    `json:"verified_amount_cents,omitempty"`
 	VerifiedAt          string `json:"verified_at,omitempty"`
 	DealType            string `json:"deal_type,omitempty"`
+	// State is rebateState's word: needs_receipt, checked, available,
+	// sending, paid or ended.
+	State       string `json:"state"`
+	AvailableOn string `json:"available_on"` // checked: when it becomes available
+	ReceiptDue  string `json:"receipt_due"`  // needs_receipt: the receipt deadline, when one is enforced
+	PaidAt      string `json:"paid_at"`      // paid: when the transfer was confirmed
+	SentTo      string `json:"sent_to"`      // sending/paid: the Venmo username
+	PayoutID    int64  `json:"payout_id"`
 }
 
-// EarningsResponse is the JSON response for GET /api/earnings.
+// EarningsResponse is the JSON response for GET /api/earnings. Coming
+// (needs a receipt, or checked and waiting for its date), Available, Sending
+// and Paid never overlap; Paid counts only confirmed transfers. The
+// Available, Coming, NeedsReceipt and Sending figures cover every rebate,
+// whatever ?days= says and however many rows are listed. The older Total,
+// Pending (Coming) and Paid figures cover the listed rows, as before.
 type EarningsResponse struct {
-	Transactions  []EarningTransaction `json:"transactions"`
-	TotalCents    int                  `json:"total_cents"`
-	PendingCents  int                  `json:"pending_cents"`
-	PaidCents     int                  `json:"paid_cents"`
-	// AvailableCents is proven money past its hold and not yet paid
-	// (payableRebateSQL). The Home header shows only this number.
-	AvailableCents int                 `json:"available_cents"`
+	Transactions      []EarningTransaction `json:"transactions"`
+	TotalCents        int                  `json:"total_cents"`
+	PendingCents      int                  `json:"pending_cents"`
+	PaidCents         int                  `json:"paid_cents"`
+	DisplayAmount     string               `json:"display_amount"`
+	// AvailableCents is proven money past its hold, in no payout and not yet
+	// paid (payableRebateSQL). The Home header shows only this number.
+	AvailableCents int `json:"available_cents"`
+	ComingCents    int `json:"coming_cents"`
 	// NeedsReceiptCents is accepted swaps still waiting for a receipt (no
 	// receipt claim in yet). The receipt reminder uses only this.
-	NeedsReceiptCents int              `json:"needs_receipt_cents"`
-	DisplayAmount string               `json:"display_amount"`
+	NeedsReceiptCents int `json:"needs_receipt_cents"`
+	SendingCents      int                  `json:"sending_cents"`
+	VenmoUsername     string               `json:"venmo_username"`
+	CashoutEnabled    bool                 `json:"cashout_enabled"` // SHOPPER_CASHOUT_ENABLED=1
+	LastPayout        *payoutSummary       `json:"last_payout"`
+	FailedPayouts     []payoutSummary      `json:"failed_payouts"` // failed, to the username still saved
+	Celebrate         *payoutSummary       `json:"celebrate"`
 }
 
 // itemData is an internal helper for collecting items to save to a saved list.
