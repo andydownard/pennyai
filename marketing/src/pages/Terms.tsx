@@ -7,7 +7,7 @@ export default function Terms() {
       <div className="section-inner" style={{ maxWidth: 720, padding: '8rem 2rem 4rem' }}>
         <img src="/logo.svg" alt="Groflo" style={{ height: 24, marginBottom: '1.5rem' }} />
         <h1>Terms of Service</h1>
-        <p className="legal-updated">Effective: December 2, 2026</p>
+        <p className="legal-updated">Effective: December 13, 2026</p>
 
         <p>
           These terms cover your use of <strong>Groflo</strong>, the shared shopping list service operated by Groflo, Inc., and your conversations with <strong>Penny</strong>, our AI assistant. Read them. By using Groflo you accept them.
@@ -56,7 +56,7 @@ export default function Terms() {
 
         <h2>8. Termination</h2>
         <p>
-          You can delete your account at any time by emailing <a href="mailto:privacy@groflo.io">privacy@groflo.io</a>. We may suspend or terminate your account if you violate these terms or if we are required to by law. After termination, your data is deleted as described in the Privacy Policy.
+          You can delete your account at any time in the app: open Settings and tap Delete my account. If you cannot sign in, email <a href="mailto:privacy@groflo.io">privacy@groflo.io</a>. We may suspend or terminate your account if you violate these terms or if we are required to by law. After termination, your data is deleted as described in the Privacy Policy.
         </p>
 
         <h2>9. Disclaimers</h2>

@@ -862,7 +862,7 @@ a{color:#35644F}
 
 // legalEffectiveDate is the "Effective:" date shown on both legal pages, in the
 // form "Month D, YYYY". Set it to the day a change to either page reaches main.
-const legalEffectiveDate = "December 2, 2026"
+const legalEffectiveDate = "December 13, 2026"
 
 func handlePrivacyPolicy(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
@@ -911,13 +911,14 @@ func handlePrivacyPolicy(w http.ResponseWriter, r *http.Request) {
 <p>Groflo is free for shoppers because brands pay to suggest products on your list. Suggestions are always labeled. Brand partners <strong>never</strong> see your name, your email, your address, or your individual list. They see aggregated, anonymized statistics about how often their products are chosen across the whole Groflo population.</p>
 
 <h2>7. Data retention</h2>
-<p>We keep your account data while your account is active. You can delete individual list items at any time in the app. You can delete your account by emailing <a href="mailto:privacy@groflo.io">privacy@groflo.io</a>. After we receive your request we delete your personal data within 30 days, except records we are legally required to keep (for example, financial records of rebate payouts).</p>
+<p>We keep your account data while your account is active. You can delete individual list items at any time in the app.</p>
+<p>You can delete your account in the app: open Settings and tap Delete my account. You are signed out everywhere and taken out of your household right away, and rebates not yet paid to you are canceled. Within 30 days we delete your personal data. We keep only the records of swaps, rebates and payouts that brand billing and the law require, with your name and email removed. Deleting your Groflo account does not delete your Rally sign-in, which other Rally apps use.</p>
 
 <h2>8. Security</h2>
 <p>We protect your data with encrypted connections (TLS), HttpOnly session cookies, and industry-standard server hardening. We do not store payment card numbers; Stripe does.</p>
 
 <h2>9. Your rights</h2>
-<p>You have the right to access, correct, export, or delete your personal data at any time. California residents have additional rights under the CCPA, including the right not to be discriminated against for exercising those rights. We do not sell or share personal information as those terms are defined under the CCPA. To exercise any of these rights, email <a href="mailto:privacy@groflo.io">privacy@groflo.io</a>.</p>
+<p>You have the right to access, correct, export, or delete your personal data at any time. To get a copy of your data, open Settings and tap Download my data. We prepare a file with your profile, list, saved lists, swaps, rebates, receipt details, what Penny has learned about you and your settings. The download link works for 24 hours. To delete your account, open Settings and tap Delete my account. California residents have additional rights under the CCPA, including the right not to be discriminated against for exercising those rights. We do not sell or share personal information as those terms are defined under the CCPA. To exercise any other right, or if you cannot sign in, email <a href="mailto:privacy@groflo.io">privacy@groflo.io</a>.</p>
 
 <h2>10. Children</h2>
 <p>Groflo is not for children under 13 and we do not knowingly collect data from children under 13.</p>
@@ -962,7 +963,7 @@ func handleTerms(w http.ResponseWriter, r *http.Request) {
 <p>You must be at least 13 years old to use Groflo.</p>
 
 <h2>8. Termination</h2>
-<p>You can delete your account at any time by emailing <a href="mailto:privacy@groflo.io">privacy@groflo.io</a>. We may suspend or terminate your account if you violate these terms or if we are required to by law. After termination, your data is deleted as described in the Privacy Policy.</p>
+<p>You can delete your account at any time in the app: open Settings and tap Delete my account. If you cannot sign in, email <a href="mailto:privacy@groflo.io">privacy@groflo.io</a>. We may suspend or terminate your account if you violate these terms or if we are required to by law. After termination, your data is deleted as described in the Privacy Policy.</p>
 
 <h2>9. Disclaimers</h2>
 <p>Groflo and Penny are provided "as is" and "as available." We do not guarantee that the service will be uninterrupted, error-free, or that brand suggestions will be accurate or available. Penny is an AI assistant and may make mistakes. Always check labels for allergens.</p>

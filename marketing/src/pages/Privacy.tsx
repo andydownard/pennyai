@@ -7,7 +7,7 @@ export default function Privacy() {
       <div className="section-inner" style={{ maxWidth: 720, padding: '8rem 2rem 4rem' }}>
         <img src="/logo.svg" alt="Groflo" style={{ height: 24, marginBottom: '1.5rem' }} />
         <h1>Privacy Policy</h1>
-        <p className="legal-updated">Effective: December 2, 2026</p>
+        <p className="legal-updated">Effective: December 13, 2026</p>
 
         <p>
           Groflo, Inc. ("Groflo," "we," "us," or "our") makes a shared shopping list app, with Penny, our AI assistant. This policy tells you what we collect, how we use it, and what you control. We wrote it in plain English and we mean it.
@@ -63,7 +63,10 @@ export default function Privacy() {
 
         <h2>7. Data retention</h2>
         <p>
-          We keep your account data while your account is active. You can delete individual list items at any time in the app. You can delete your account by emailing <a href="mailto:privacy@groflo.io">privacy@groflo.io</a>. After we receive your request we delete your personal data within 30 days, except records we are legally required to keep (for example, financial records of rebate payouts).
+          We keep your account data while your account is active. You can delete individual list items at any time in the app.
+        </p>
+        <p>
+          You can delete your account in the app: open Settings and tap Delete my account. You are signed out everywhere and taken out of your household right away, and rebates not yet paid to you are canceled. Within 30 days we delete your personal data. We keep only the records of swaps, rebates and payouts that brand billing and the law require, with your name and email removed. Deleting your Groflo account does not delete your Rally sign-in, which other Rally apps use.
         </p>
 
         <h2>8. Security</h2>
@@ -73,7 +76,7 @@ export default function Privacy() {
 
         <h2>9. Your rights</h2>
         <p>
-          You have the right to access, correct, export, or delete your personal data at any time. California residents have additional rights under the CCPA, including the right not to be discriminated against for exercising those rights. We do not sell or share personal information as those terms are defined under the CCPA. To exercise any of these rights, email <a href="mailto:privacy@groflo.io">privacy@groflo.io</a>.
+          You have the right to access, correct, export, or delete your personal data at any time. To get a copy of your data, open Settings and tap Download my data. We prepare a file with your profile, list, saved lists, swaps, rebates, receipt details, what Penny has learned about you and your settings. The download link works for 24 hours. To delete your account, open Settings and tap Delete my account. California residents have additional rights under the CCPA, including the right not to be discriminated against for exercising those rights. We do not sell or share personal information as those terms are defined under the CCPA. To exercise any other right, or if you cannot sign in, email <a href="mailto:privacy@groflo.io">privacy@groflo.io</a>.
         </p>
 
         <h2>10. Children</h2>
