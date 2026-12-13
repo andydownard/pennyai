@@ -3,6 +3,7 @@ package main
 import (
 	"crypto/sha256"
 	"database/sql"
+	"encoding/base64"
 	"encoding/hex"
 	"fmt"
 	"log"
@@ -391,10 +392,10 @@ func snapshotTripTx(tx dbExecer, userID string, itemIDs []int) (int, error) {
 	args := append(append([]interface{}{tripID}, memberArgs...), itemArgs...)
 	res, err := tx.Exec(`INSERT INTO trip_swaps (trip_id, swap_event_id, deal_id, rebate_user_id, offer_brand, offer_product, offer_size, accepted_at, deadline)
 		SELECT ?, se.id, se.deal_id, se.user_id, bd.offer_brand, bd.offer_product, bd.offer_size, se.created_at,
-		       se.created_at + make_interval(days => GREATEST(bd.receipt_grace_days, 1))
+		       se.created_at + make_interval(days => `+receiptGraceDaysSQL("bd.receipt_grace_days")+`)
 		FROM swap_events se JOIN brand_deals bd ON bd.id = se.deal_id
 		WHERE se.user_id IN (`+memberIn+`) AND se.item_id IN (`+itemIn+`) AND se.action = 'accepted'
-		  AND se.created_at + make_interval(days => GREATEST(bd.receipt_grace_days, 1)) >= NOW()
+		  AND se.created_at + make_interval(days => `+receiptGraceDaysSQL("bd.receipt_grace_days")+`) >= NOW()
 		  AND NOT EXISTS (SELECT 1 FROM swap_claims sc WHERE sc.swap_event_id = se.id AND sc.status = 'verified')
 		ON CONFLICT (swap_event_id) DO NOTHING`, args...)
 	if err != nil {
@@ -536,7 +537,7 @@ func claimableSwaps(db dbExecer, receiptID int, scannerID string) ([]swapCandida
 	} else {
 		rows, err = db.Query(`SELECT se.id, se.deal_id, se.user_id, bd.offer_brand, bd.offer_product, bd.offer_size, '',
 				to_char(se.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD'),
-				to_char((se.created_at + make_interval(days => GREATEST(bd.receipt_grace_days, 1))) AT TIME ZONE 'UTC', 'YYYY-MM-DD')
+				to_char((se.created_at + make_interval(days => `+receiptGraceDaysSQL("bd.receipt_grace_days")+`)) AT TIME ZONE 'UTC', 'YYYY-MM-DD')
 			FROM swap_events se JOIN brand_deals bd ON bd.id = se.deal_id
 			WHERE se.user_id = ? AND se.action = 'accepted'
 			  AND NOT EXISTS (SELECT 1 FROM swap_claims sc WHERE sc.swap_event_id = se.id AND sc.status = 'verified')
@@ -668,6 +669,166 @@ func provenLineForAcceptance(db dbExecer, swapEventID int) (ProvenLine, bool, er
 		return ProvenLine{}, false, err
 	}
 	return p, true, nil
+}
+
+// lockProvenLine locks, inside tx, the line that proves swapEventID and
+// returns its price. It is the in-transaction recheck every money move makes
+// (PR 160 re-review item 3): rejection locks the same line row, so a line
+// rejected before this lock proves nothing, and one rejected after it waits
+// for the money move to commit and is then refused as settled.
+func lockProvenLine(tx dbExecer, swapEventID int) (int, bool, error) {
+	var price int
+	err := tx.QueryRow(`SELECT rli.price_cents FROM swap_claims sc
+		JOIN receipt_line_items rli ON rli.id = sc.line_item_id AND rli.receipt_id = sc.receipt_id
+		WHERE sc.swap_event_id = ? AND sc.status = 'verified' AND sc.line_proof = 1
+		  AND rli.price_cents > 0 AND rli.confidence <> 'rejected'
+		FOR UPDATE OF rli`, swapEventID).Scan(&price)
+	if err == sql.ErrNoRows {
+		return 0, false, nil
+	}
+	if err != nil {
+		return 0, false, err
+	}
+	return price, true, nil
+}
+
+// lockClaimParties locks, inside tx, the receipt's scanner and the
+// acceptance's owner (users rows, in id order, so leaving a household waits)
+// and rechecks that the scanner may prove this acceptance now (PR 160
+// re-review item 4): their own acceptance, or one on the receipt's trip in a
+// household both are still in. It also locks the line and rechecks it is
+// priced and not rejected (item 3). false means write no claim.
+func lockClaimParties(tx dbExecer, receiptID, swapEventID int, ownerID string, lineItemID int) (bool, error) {
+	var scanner string
+	var tripID int
+	if err := tx.QueryRow("SELECT user_id, COALESCE(trip_id, 0) FROM receipts WHERE id = ?", receiptID).Scan(&scanner, &tripID); err != nil {
+		if err == sql.ErrNoRows {
+			return false, nil
+		}
+		return false, err
+	}
+	ids := []string{scanner}
+	if ownerID != scanner {
+		ids = append(ids, ownerID)
+	}
+	sort.Strings(ids)
+	in, args := inArgs(ids)
+	rows, err := tx.Query("SELECT id, COALESCE(household_id, 0) FROM users WHERE id IN ("+in+") ORDER BY id FOR UPDATE", args...)
+	if err != nil {
+		return false, err
+	}
+	households := map[string]int{}
+	for rows.Next() {
+		var id string
+		var hh int
+		if err := rows.Scan(&id, &hh); err != nil {
+			rows.Close()
+			return false, err
+		}
+		households[id] = hh
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return false, err
+	}
+	if len(households) != len(ids) {
+		return false, nil
+	}
+
+	var line int
+	err = tx.QueryRow(`SELECT id FROM receipt_line_items WHERE id = ? AND receipt_id = ? AND price_cents > 0 AND confidence <> 'rejected' FOR UPDATE`,
+		lineItemID, receiptID).Scan(&line)
+	if err == sql.ErrNoRows {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+
+	if tripID == 0 {
+		// A receipt saved before trips proves only its scanner's own swaps.
+		return ownerID == scanner, nil
+	}
+	var tripHH int
+	err = tx.QueryRow(`SELECT COALESCE(t.household_id, 0) FROM trips t JOIN trip_swaps ts ON ts.trip_id = t.id
+		WHERE t.id = ? AND ts.swap_event_id = ?`, tripID, swapEventID).Scan(&tripHH)
+	if err == sql.ErrNoRows {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if ownerID == scanner {
+		return tripHH == 0 || households[scanner] == tripHH, nil
+	}
+	return tripHH != 0 && households[scanner] == tripHH && households[ownerID] == tripHH, nil
+}
+
+// claimReceiptSQL is true when the verified claim aliased pc may use the
+// receipt aliased r as its proof: the claim owner scanned it, or the
+// acceptance is on the receipt's trip (a housemate scanned it). The ledger's
+// expiry protection uses it, so a household receipt protects the hold too.
+func claimReceiptSQL(pc, r string) string {
+	return fmt.Sprintf(`(%[2]s.user_id = %[1]s.user_id OR EXISTS (SELECT 1 FROM trip_swaps cts
+		WHERE cts.trip_id = %[2]s.trip_id AND cts.swap_event_id = %[1]s.swap_event_id))`, pc, r)
+}
+
+// uploadCoversAcceptanceSQL is true when the pending upload aliased pu may be
+// the receipt for the acceptance aliased pe: the owner is uploading it, or a
+// current member of the household of a trip holding the acceptance is.
+func uploadCoversAcceptanceSQL(pu, pe string) string {
+	return fmt.Sprintf(`(%[1]s.user_id = %[2]s.user_id OR EXISTS (SELECT 1 FROM trip_swaps uts JOIN trips ut ON ut.id = uts.trip_id
+		WHERE uts.swap_event_id = %[2]s.id AND ut.household_id IS NOT NULL
+		  AND ut.household_id = (SELECT household_id FROM users WHERE id = %[1]s.user_id)
+		  AND ut.household_id = (SELECT household_id FROM users WHERE id = %[2]s.user_id)))`, pu, pe)
+}
+
+// defaultReceiptGraceDays is the window a deal with no grace days set gets,
+// for the ledger's hold and for a trip's deadline alike (re-review item 6).
+const defaultReceiptGraceDays = 7
+
+// receiptGraceWindow is a deal's receipt window.
+func receiptGraceWindow(days int) time.Duration {
+	if days <= 0 {
+		days = defaultReceiptGraceDays
+	}
+	return time.Duration(days) * 24 * time.Hour
+}
+
+// receiptGraceDaysSQL is receiptGraceWindow in SQL, in days, for column col.
+func receiptGraceDaysSQL(col string) string {
+	return fmt.Sprintf("(CASE WHEN %[1]s > 0 THEN %[1]s ELSE %[2]d END)", col, defaultReceiptGraceDays)
+}
+
+// receiptImageHash names a receipt photo set by its decoded image bytes, so
+// a data URL and raw base64 of the same JPEG hash alike (re-review item 1).
+// An image that is not valid base64 is hashed as sent.
+func receiptImageHash(images []string) string {
+	h := sha256.New()
+	for _, img := range images {
+		b64 := strings.TrimSpace(img)
+		if strings.HasPrefix(b64, "data:") {
+			if i := strings.Index(b64, ","); i >= 0 {
+				b64 = b64[i+1:]
+			}
+		}
+		b64 = strings.Map(func(r rune) rune {
+			if r == ' ' || r == '\n' || r == '\r' || r == '\t' {
+				return -1
+			}
+			return r
+		}, b64)
+		raw, err := base64.StdEncoding.Strict().DecodeString(b64)
+		if err != nil {
+			raw, err = base64.RawStdEncoding.Strict().DecodeString(strings.TrimRight(b64, "="))
+		}
+		if err != nil {
+			raw = []byte(img)
+		}
+		fmt.Fprintf(h, "%d:", len(raw))
+		h.Write(raw)
+	}
+	return hex.EncodeToString(h.Sum(nil))
 }
 
 // --- Photo captures (row 31) --------------------------------------------------

@@ -114,10 +114,12 @@ const dealHoldsMoneySQL = `(brand_deals.budget_reserved_cents > 0 OR EXISTS (SEL
 // either is still being read or already proved the purchase with a verified
 // claim (release review #4). Expiry never takes such a hold: the proof does.
 func holdProtectedSQL(ev, deadline string) string {
-	return fmt.Sprintf(`(EXISTS (SELECT 1 FROM swap_events pe JOIN receipt_uploads pu ON pu.user_id = pe.user_id
+	// The upload or receipt may be a housemate's when the acceptance is on
+	// their shared trip (receipt_trips.go).
+	return fmt.Sprintf(`(EXISTS (SELECT 1 FROM swap_events pe JOIN receipt_uploads pu ON `+uploadCoversAcceptanceSQL("pu", "pe")+`
 		WHERE pe.id = %[1]s AND pu.pending_until > NOW() AND pu.arrived_at < %[2]s)
-	OR EXISTS (SELECT 1 FROM swap_claims pc JOIN receipts pcr ON pcr.id = pc.receipt_id AND pcr.user_id = pc.user_id
-		WHERE pc.swap_event_id = %[1]s AND pc.status = 'verified' AND `+receiptArrivalSQL("pcr")+` < %[2]s))`, ev, deadline)
+	OR EXISTS (SELECT 1 FROM swap_claims pc JOIN receipts pcr ON pcr.id = pc.receipt_id AND `+claimReceiptSQL("pc", "pcr")+`
+		WHERE pc.swap_event_id = %[1]s AND pc.status = 'verified' AND pc.line_proof = 1 AND `+receiptArrivalSQL("pcr")+` < %[2]s))`, ev, deadline)
 }
 
 // receiptArrivalSQL is when the receipts row aliased r arrived: the upload's
@@ -514,6 +516,13 @@ func (s *Server) settleSwapInTx(tx *PGTx, swapEventID int) (ledgerOutcome, error
 	if err != nil {
 		return 0, fmt.Errorf("lock rebate: %w", err)
 	}
+	// Only a verified-line claim on a line still not rejected pays; the line
+	// row is locked so a rejection waits (PR 160 re-review 3).
+	if _, proven, err := lockProvenLine(tx, swapEventID); err != nil {
+		return 0, fmt.Errorf("lock proof: %w", err)
+	} else if !proven {
+		return ledgerAlready, nil
+	}
 	out, paid, err := ledgerSettle(tx, swapEventID, -1, s.config.BrandFundsRequired)
 	if err != nil {
 		return 0, err
@@ -547,6 +556,11 @@ func (s *Server) recordVerifiedClaim(receiptID, swapEventID, dealID int, userID,
 		return 0, err
 	}
 	defer tx.Rollback()
+	// Lock the scanner, the owner and the line; recheck membership and that
+	// the line is still priced and not rejected (PR 160 re-review 3, 4).
+	if ok, err := lockClaimParties(tx, receiptID, swapEventID, userID, lineItemID); err != nil || !ok {
+		return 0, err
+	}
 	// Proof is a priced line on a receipt that arrived at or after the
 	// acceptance; an unpriced line never consumes the swap's one claim. The
 	// claim belongs to the acceptance's owner (userID), who may be a
@@ -597,7 +611,7 @@ func (s *Server) onSwapPurchaseProven(userID string, swapEventID int) {
 		return
 	}
 	var proven int
-	if s.db.QueryRow("SELECT 1 FROM swap_claims WHERE swap_event_id = ? AND user_id = ? AND status = 'verified' LIMIT 1",
+	if s.db.QueryRow("SELECT 1 FROM swap_claims WHERE swap_event_id = ? AND user_id = ? AND status = 'verified' AND line_proof = 1 LIMIT 1",
 		swapEventID, userID).Scan(&proven) != nil {
 		return
 	}
@@ -627,7 +641,7 @@ func (s *Server) retryProvenSettlements() int {
 		return 0
 	}
 	rows, err := s.db.Query(`SELECT DISTINCT sc.swap_event_id, sc.user_id FROM swap_claims sc
-		WHERE sc.status = 'verified' AND (
+		WHERE sc.status = 'verified' AND sc.line_proof = 1 AND (
 		  (EXISTS (SELECT 1 FROM brand_transactions h WHERE h.swap_event_id = sc.swap_event_id AND h.type = 'rebate_hold')
 		   AND NOT EXISTS (SELECT 1 FROM brand_transactions p WHERE p.swap_event_id = sc.swap_event_id AND p.type = 'rebate_paid')
 		   AND NOT EXISTS (SELECT 1 FROM swap_rebates sr WHERE sr.swap_event_id = sc.swap_event_id AND sr.status = 'ended'))

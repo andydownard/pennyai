@@ -251,6 +251,13 @@ func (s *Server) handleReceiptConfirm(w http.ResponseWriter, r *http.Request) {
 			// A line that proves a settled claim keeps its proof: the money
 			// already moved on it. A claim not yet settled is withdrawn with
 			// the line, so no later sweep settles from a rejected line.
+			// Lock the line first: claim writing and settlement lock it too,
+			// so a rejection and a payment on one line never interleave.
+			var lockedLine int
+			if err := tx.QueryRow("SELECT id FROM receipt_line_items WHERE id = ? AND receipt_id = ? FOR UPDATE",
+				c.LineItemID, receiptID).Scan(&lockedLine); err != nil {
+				continue
+			}
 			var settled int
 			if err := tx.QueryRow(`SELECT COUNT(*) FROM swap_claims sc WHERE sc.line_item_id = ? AND sc.receipt_id = ?
 				AND sc.status = 'verified' AND NOT EXISTS (SELECT 1 FROM swap_rebates sr

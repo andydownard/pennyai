@@ -248,9 +248,9 @@ func (s *Server) verifyFullyFreeRebate(userID string, rebateID int) (ffVerifyRes
 	// it arrived before it lapsed (release review #4).
 	err = tx.QueryRow(
 		`SELECT reserved_cents, (reserved_cents > 0 AND (reserved_until > NOW() OR EXISTS (
-		        SELECT 1 FROM swap_claims sc JOIN receipts r ON r.id = sc.receipt_id AND r.user_id = sc.user_id
+		        SELECT 1 FROM swap_claims sc JOIN receipts r ON r.id = sc.receipt_id AND `+claimReceiptSQL("sc", "r")+`
 		        WHERE sc.swap_event_id = swap_rebates.swap_event_id AND sc.user_id = swap_rebates.user_id
-		          AND sc.status = 'verified' AND `+receiptArrivalSQL("r")+` < swap_rebates.reserved_until)))
+		          AND sc.status = 'verified' AND sc.line_proof = 1 AND `+receiptArrivalSQL("r")+` < swap_rebates.reserved_until)))
 		 FROM swap_rebates WHERE id = ? AND user_id = ? AND status = 'pending_purchase' FOR UPDATE`,
 		rebateID, userID,
 	).Scan(&heldCents, &holdLive)
@@ -259,6 +259,14 @@ func (s *Server) verifyFullyFreeRebate(userID string, rebateID int) (ffVerifyRes
 	}
 	if err != nil {
 		return ffVerifyResult{}, fmt.Errorf("lock rebate: %w", err)
+	}
+	// Recheck the proof inside this transaction with its line locked: a
+	// rejection that committed after the price was read wins, and one that
+	// comes later waits for this commit (PR 160 re-review 3).
+	if lockedPrice, proven, err := lockProvenLine(tx, swapEventID); err != nil {
+		return ffVerifyResult{}, fmt.Errorf("lock proof: %w", err)
+	} else if !proven || lockedPrice != receiptPrice {
+		return ffVerifyResult{outcome: ffNoProof}, nil
 	}
 
 	// Move the hold from reserved to spent, in one UPDATE. A live reservation

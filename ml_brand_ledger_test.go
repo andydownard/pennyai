@@ -105,8 +105,10 @@ func mlProve(t *testing.T, server *Server, userID string, dealID, ev int) {
 	if err := server.db.QueryRow("INSERT INTO receipts (user_id, image_hash) VALUES (?, ?) RETURNING id", userID, fmt.Sprintf("ml-%d", ev)).Scan(&receiptID); err != nil {
 		t.Fatalf("insert receipt: %v", err)
 	}
-	if _, err := server.db.Exec(`INSERT INTO swap_claims (receipt_id, swap_event_id, deal_id, user_id, status, verified_at)
-		VALUES (?, ?, ?, ?, 'verified', CURRENT_TIMESTAMP)`, receiptID, ev, dealID, userID); err != nil {
+	// The pipeline's claim names its priced line and is a line proof (PR 160);
+	// only such claims are settled or retried.
+	if _, err := server.db.Exec(`INSERT INTO swap_claims (receipt_id, swap_event_id, deal_id, user_id, status, verified_at, line_item_id, line_proof)
+		VALUES (?, ?, ?, ?, 'verified', CURRENT_TIMESTAMP, ?, 1)`, receiptID, ev, dealID, userID, mlLine(t, server, receiptID, 399)); err != nil {
 		t.Fatalf("insert claim: %v", err)
 	}
 }

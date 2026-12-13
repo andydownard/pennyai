@@ -1,14 +1,11 @@
 package main
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"log"
 	"net/http"
 	"strings"
-	"time"
 )
 
 // handleSwapAction processes swap accept/decline requests.
@@ -275,12 +272,9 @@ func (s *Server) handleSwapAction(w http.ResponseWriter, req ParseAndAddRequest,
 		// in this transaction. Every deal type, fully_free included, takes
 		// this one path. Short funds refuse the accept and change nothing.
 		if brandUserID > 0 {
-			capCents, window := discountCents, time.Duration(receiptGraceDays)*24*time.Hour
+			capCents, window := discountCents, receiptGraceWindow(receiptGraceDays)
 			if isFullyFree {
 				capCents, window = maxRebateCents, fullyFreeReservationTTL
-			}
-			if window <= 0 {
-				window = 7 * 24 * time.Hour
 			}
 			if err := ledgerHoldAtAccept(tx, brandUserID, req.SwapDealID, int(swapEventID), capCents, window, s.config.BrandFundsRequired); err != nil {
 				if errors.Is(err, errLedgerNoFunds) {
@@ -502,12 +496,9 @@ func (s *Server) handleReceiptScan(w http.ResponseWriter, session Session, image
 		return
 	}
 
-	// SHA-256 dedup check: one upload per image per user and per household.
-	hasher := sha256.New()
-	for _, img := range images {
-		hasher.Write([]byte(img))
-	}
-	imageHash := hex.EncodeToString(hasher.Sum(nil))
+	// SHA-256 dedup check over the decoded image bytes: one upload per image
+	// per user and per household, however the image was encoded.
+	imageHash := receiptImageHash(images)
 	householdID := getUserHouseholdID(s.db, session.UserID)
 
 	if s.writeExistingReceipt(w, session.UserID, imageHash, householdID) {
