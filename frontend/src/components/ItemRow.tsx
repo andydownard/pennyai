@@ -26,9 +26,12 @@ export type ListItem = {
   // Who checked the item off (null when unchecked or unknown). Not shown yet.
   checked_by_id?: string | null
   checked_by_name?: string | null
-  // Counts changes to checked; the offline queue sends it back (Build requirement 7).
-  version?: number
-  // On a check-off answer: the version that op committed at (a replay may show a newer version).
+  // The row's version on the server; it changes whenever the row changes.
+  // A swipe delete sends it back so a housemate's change is never erased.
+  version?: string
+  // Counts changes to checked; the offline queue sends it back as "version" (Build requirement 7).
+  check_version?: number
+  // On a check-off answer: the check version that op committed at (a replay may show a newer one).
   op_version?: number
   // The brand of the paid swap accepted for this item, '' when none ("Sponsored · Brand").
   sponsored_brand?: string

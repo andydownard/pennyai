@@ -347,6 +347,43 @@ describe('swipe delete is deferred (G28)', () => {
     })
   }
 
+  // Release review #7: the delayed DELETE carries the version seen at swipe time, so a
+  // housemate's re-add or quantity change in the window is never erased.
+  it('the DELETE carries the version the row had at swipe time', async () => {
+    const r = setup()
+    await load(r, [mk(1, 'Milk', { version: '77' }), mk(2, 'Eggs')])
+    act(() => { r.result.current.handleSwipeDelete(1) })
+    serverList = [mk(1, 'Milk', { version: '78', quantity: 3 }), mk(2, 'Eggs')]
+    act(() => { vi.advanceTimersByTime(UNDO_WINDOW_MS) })
+    await flush()
+    expect(deletes()).toHaveLength(1)
+    expect(deletes()[0][0]).toBe('/api/list/1?version=77')
+  })
+
+  it('the keepalive DELETE carries the version too', async () => {
+    const r = setup()
+    await load(r, [mk(1, 'Milk', { version: '9' })])
+    act(() => { r.result.current.handleSwipeDelete(1) })
+    act(() => { r.result.current.commitPendingDelete(true) })
+    await flush()
+    expect(deletes()[0][0]).toBe('/api/list/1?version=9')
+  })
+
+  it('DELETE 409 (a housemate changed it): no error toast, the list reloads and shows their change', async () => {
+    const r = setup()
+    await load(r, [mk(1, 'Milk', { version: '77' }), mk(2, 'Eggs')])
+    action.mockResolvedValueOnce({ ok: false, status: 409 } as never)
+    act(() => { r.result.current.handleSwipeDelete(1) })
+    serverList = [mk(1, 'Milk', { version: '78', quantity: 3 }), mk(2, 'Eggs')]
+    act(() => { vi.advanceTimersByTime(UNDO_WINDOW_MS) })
+    await flush(); await flush()
+    const milk = r.result.current.items.filter(i => i.id === 1)
+    expect(milk).toHaveLength(1)
+    expect(milk[0].quantity).toBe(3)
+    expect(r.opts.showToast).not.toHaveBeenCalledWith("Couldn't delete that item — please try again", 'error')
+    expect(r.opts.showToast).toHaveBeenCalledWith('This item just changed, so it stayed on your list.')
+  })
+
   it('keepalive DELETE 404 is done: no toast, row stays gone', async () => {
     const r = setup()
     await load(r, [mk(1, 'Milk'), mk(2, 'Eggs')])

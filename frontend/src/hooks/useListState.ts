@@ -52,7 +52,7 @@ async function sendCheckOp(op: CheckOp): Promise<SendOutcome> {
     const item = res.data as ListItem
     // op_version is the version this op committed at. A replay answers with the item as it is now,
     // which may hold a housemate's newer change; the next op must not start from that.
-    return { kind: 'item', item, committed: item.op_version ?? item.version }
+    return { kind: 'item', item, committed: item.op_version ?? item.check_version }
   }
   if (res.status === 409 && res.data && 'item' in res.data && res.data.item) return { kind: 'conflict', item: res.data.item }
   return { kind: 'gone' }
@@ -456,7 +456,7 @@ export function useListState(options: UseListStateOptions) {
       opId: newOpId(), scope: scopeRef.current,
       userId: optRef.current.currentUserId, householdId: optRef.current.householdId ?? null,
       itemId: id, checked: want,
-      version: idx >= 0 ? ops[idx].version : item.version, queuedAt: Date.now(),
+      version: idx >= 0 ? ops[idx].version : item.check_version, queuedAt: Date.now(),
     }
     // On the phone before it is sent; a newer tap swaps the unsent one in a single step.
     let saved: Promise<void>
@@ -591,22 +591,29 @@ export function useListState(options: UseListStateOptions) {
     deletingIdsRef.current.add(item.id)
     track('item_swipe_delete_committed')
     let rollback = false
+    let changed = false
     try {
       // When the page is going away the request must leave now and outlive it: keepalive, sent in
       // this tick with the pennyai session cookie (the server checks the cookie first), never
       // after waiting for a Clerk token. If it is lost, the item was never deleted and comes back
       // on the next load (fail-safe).
-      const url = `/api/list/${item.id}`
+      // The version seen at swipe time: the server deletes only while the row is unchanged.
+      const url = `/api/list/${item.id}${item.version ? `?version=${encodeURIComponent(item.version)}` : ''}`
       const result = keepalive
         ? await fetch(url, { method: 'DELETE', keepalive: true, credentials: 'include' }).then(r => ({ ok: r.ok, status: r.status }))
         : await fetchAction(url, { method: 'DELETE' })
       // 404: already gone (a housemate removed it). 401: the session handler takes over.
-      rollback = !result.ok && result.status !== 401 && result.status !== 404
+      // 409: the item changed in the window (a housemate or the server), so the server kept it.
+      changed = result.status === 409
+      rollback = !result.ok && !changed && result.status !== 401 && result.status !== 404
     } catch {
       rollback = true
     }
     deletingIdsRef.current.delete(item.id)
-    if (rollback) {
+    if (changed) {
+      optRef.current.showToast('This item just changed, so it stayed on your list.')
+      reloadList().catch(() => {}) // server truth: shows their change
+    } else if (rollback) {
       setItems(prev => prev.some(i => i.id === item.id) ? prev : sortItems([...prev, item]))
       optRef.current.showToast('Couldn\'t delete that item — please try again', 'error')
       reloadList().catch(() => {}) // server truth: a housemate may have changed it meanwhile

@@ -38,8 +38,8 @@ func TestCheckOp_AppliesAndBumpsVersion(t *testing.T) {
 		t.Fatalf("status = %d, body = %s", rr.Code, rr.Body.String())
 	}
 	item := l26Item(t, rr)
-	if !item.Checked || item.Version != 1 {
-		t.Fatalf("item = checked %v version %d, want checked at version 1", item.Checked, item.Version)
+	if !item.Checked || item.CheckVersion != 1 {
+		t.Fatalf("item = checked %v version %d, want checked at version 1", item.Checked, item.CheckVersion)
 	}
 	if v := l26Column(t, server, itemID, "version"); v != 1 {
 		t.Fatalf("stored version = %d, want 1", v)
@@ -109,7 +109,7 @@ func TestCheckOp_StaleVersion_Returns409WithCurrentItem(t *testing.T) {
 	if err := json.Unmarshal(rr.Body.Bytes(), &body); err != nil {
 		t.Fatalf("decode: %v", err)
 	}
-	if body.Item.ID != int(itemID) || body.Item.Checked || body.Item.Version != 2 {
+	if body.Item.ID != int(itemID) || body.Item.Checked || body.Item.CheckVersion != 2 {
 		t.Fatalf("conflict item = %+v, want the current unchecked item at version 2", body.Item)
 	}
 	if l26Column(t, server, itemID, "checked") != 0 {
@@ -237,7 +237,7 @@ func TestListGet_IncludesVersion(t *testing.T) {
 	l26Patch(server, togglePath(itemID), map[string]bool{"checked": true}, cookie)
 
 	rr := doRequest(server.handleList, "GET", "/api/list", nil, []*http.Cookie{cookie})
-	if !strings.Contains(rr.Body.String(), `"version":1`) {
+	if !strings.Contains(rr.Body.String(), `"check_version":1`) {
 		t.Fatalf("GET /api/list does not carry the item version: %s", rr.Body.String())
 	}
 }

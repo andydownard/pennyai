@@ -21,7 +21,7 @@ const action = vi.mocked(fetchAction)
 const result = vi.mocked(fetchResult)
 
 function mk(id: number, name: string, extra: Partial<ListItem> = {}): ListItem {
-  return { id, name, brand: 'B' + id, department: 'Dairy', quantity: 1, size: '', notes: '', checked: false, urgent: false, claimed_by_id: null, claimed_by_name: '', version: 0, ...extra } as unknown as ListItem
+  return { id, name, brand: 'B' + id, department: 'Dairy', quantity: 1, size: '', notes: '', checked: false, urgent: false, claimed_by_id: null, claimed_by_name: '', check_version: 0, ...extra } as unknown as ListItem
 }
 
 let store: OpStore
@@ -65,7 +65,7 @@ const idOf = (url: string) => Number(url.split('/')[3])
 function serverSets(name = 'x') {
   result.mockImplementation((async (url: string, init?: RequestInit) => {
     const b = JSON.parse(String(init!.body))
-    return ok(mk(idOf(url), name, { checked: b.checked, version: (b.version ?? 0) + 1 }))
+    return ok(mk(idOf(url), name, { checked: b.checked, check_version: (b.version ?? 0) + 1 }))
   }) as never)
 }
 
@@ -86,8 +86,8 @@ afterEach(() => { vi.useRealTimers(); setOnline(true); setOpStore(null) })
 describe('a check-off sends the wanted state with an operation id and the version', () => {
   it('sends {checked, op_id, version} as a PATCH with JSON', async () => {
     const r = setup()
-    await load(r, [mk(1, 'Milk', { version: 4 })])
-    result.mockResolvedValue(ok(mk(1, 'Milk', { checked: true, version: 5 })) as never)
+    await load(r, [mk(1, 'Milk', { check_version: 4 })])
+    result.mockResolvedValue(ok(mk(1, 'Milk', { checked: true, check_version: 5 })) as never)
     await act(async () => { await r.result.current.handleToggle(1) })
     const call = result.mock.calls[0]
     expect(call[0]).toBe('/api/list/1/toggle')
@@ -96,7 +96,7 @@ describe('a check-off sends the wanted state with an operation id and the versio
     const body = JSON.parse(String((call[1] as RequestInit).body))
     expect(body).toMatchObject({ checked: true, version: 4 })
     expect(typeof body.op_id).toBe('string')
-    expect(r.result.current.items[0]).toMatchObject({ checked: true, version: 5 })
+    expect(r.result.current.items[0]).toMatchObject({ checked: true, check_version: 5 })
     expect(r.result.current.pendingToggleCount).toBe(0)
   })
 
@@ -118,7 +118,7 @@ describe('a check-off sends the wanted state with an operation id and the versio
     expect(r.result.current.items[0].checked).toBe(true)
     await waitFor(() => expect(result).toHaveBeenCalled()) // saved to the queue first, then sent
     expect(r.result.current.items[0].checked).toBe(true)
-    await act(async () => { answer(ok(mk(1, 'Milk', { checked: true, brand: 'Server', version: 1 }))); await pending })
+    await act(async () => { answer(ok(mk(1, 'Milk', { checked: true, brand: 'Server', check_version: 1 }))); await pending })
     expect(r.result.current.items[0]).toMatchObject({ checked: true, brand: 'Server' })
   })
 
@@ -211,7 +211,7 @@ describe('queued changes', () => {
 
   it('a change the server may already have is never replaced; the next one waits behind it with the new version', async () => {
     const r = setup()
-    await load(r, [mk(1, 'Milk', { version: 3 })])
+    await load(r, [mk(1, 'Milk', { check_version: 3 })])
     result.mockResolvedValueOnce({ ok: false, status: 0, data: null } as never) // the answer was lost
     await act(async () => { await r.result.current.handleToggle(1) }) // wants checked
     setOnline(false)
@@ -255,7 +255,7 @@ describe('queued changes', () => {
     await act(async () => { await r.result.current.handleToggle(2) })
     let open!: () => void
     const gate = new Promise<void>(res => { open = res })
-    result.mockImplementation((async (url: string) => { await gate; return ok(mk(idOf(url), 'x', { checked: true, version: 1 })) }) as never)
+    result.mockImplementation((async (url: string) => { await gate; return ok(mk(idOf(url), 'x', { checked: true, check_version: 1 })) }) as never)
     await goOnline()
     await goOnline()
     expect(sent()).toHaveLength(1)
@@ -269,9 +269,9 @@ describe('the server answer settles each change', () => {
   it('409: someone changed the item since; the current item wins and the change is dropped', async () => {
     const r = setup()
     await load(r, [mk(1, 'Milk')])
-    result.mockResolvedValue({ ok: false, status: 409, data: { error: 'changed', item: mk(1, 'Milk', { checked: false, version: 2 }) } } as never)
+    result.mockResolvedValue({ ok: false, status: 409, data: { error: 'changed', item: mk(1, 'Milk', { checked: false, check_version: 2 }) } } as never)
     await act(async () => { await r.result.current.handleToggle(1) })
-    expect(r.result.current.items[0]).toMatchObject({ checked: false, version: 2 })
+    expect(r.result.current.items[0]).toMatchObject({ checked: false, check_version: 2 })
     expect(r.result.current.pendingToggleCount).toBe(0)
     expect(await store.all()).toEqual([])
   })
@@ -418,24 +418,24 @@ describe('PR 164 review', () => {
     setOnline(false)
     await act(async () => { await r.result.current.handleToggle(1) })
     expect(r.result.current.pendingToggleCount).toBe(2)
-    result.mockResolvedValue({ ok: false, status: 409, data: { reason: 'version', item: mk(1, 'Milk', { checked: true, version: 5 }) } } as never)
+    result.mockResolvedValue({ ok: false, status: 409, data: { reason: 'version', item: mk(1, 'Milk', { checked: true, check_version: 5 }) } } as never)
     await goOnline()
     await waitFor(() => expect(r.result.current.pendingToggleCount).toBe(0))
     expect(sent()).toHaveLength(2) // the retry of the first; the second was dropped, not sent
-    expect(r.result.current.items[0]).toMatchObject({ checked: true, version: 5 })
+    expect(r.result.current.items[0]).toMatchObject({ checked: true, check_version: 5 })
     expect(r.opts.typePennyHome).toHaveBeenCalledWith('Milk changed on another phone. Tap again if you still need it.')
   })
 
   it('#4 the next change for an item starts from the version the last one committed, not a newer one', async () => {
     const r = setup()
-    await load(r, [mk(1, 'Milk', { version: 3 })])
+    await load(r, [mk(1, 'Milk', { check_version: 3 })])
     result.mockResolvedValueOnce({ ok: false, status: 0, data: null } as never)
     await act(async () => { await r.result.current.handleToggle(1) })
     setOnline(false)
     await act(async () => { await r.result.current.handleToggle(1) }) // the undo, queued behind
     // The retry is a replay: it committed at 4, though a housemate has since made it 9.
-    result.mockResolvedValueOnce(ok(mk(1, 'Milk', { checked: true, version: 9, op_version: 4 } as Partial<ListItem>)) as never)
-    result.mockResolvedValueOnce({ ok: false, status: 409, data: { reason: 'version', item: mk(1, 'Milk', { checked: true, version: 9 }) } } as never)
+    result.mockResolvedValueOnce(ok(mk(1, 'Milk', { checked: true, check_version: 9, op_version: 4 } as Partial<ListItem>)) as never)
+    result.mockResolvedValueOnce({ ok: false, status: 409, data: { reason: 'version', item: mk(1, 'Milk', { checked: true, check_version: 9 }) } } as never)
     await goOnline()
     await waitFor(() => expect(r.result.current.pendingToggleCount).toBe(0))
     expect(sent()[2]).toMatchObject({ checked: false, version: 4 })

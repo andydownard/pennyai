@@ -22,7 +22,8 @@ import (
 const (
 	maxDealDiscountCents = 10000     // $100.00
 	maxDealBudgetCents   = 100000000 // $1,000,000.00
-	minPlatformFeeCents  = 100       // a brand cannot lower Groflo's $1.00 fee
+	minPlatformFeeCents  = swapAcceptFeeCents // Groflo's $1.50 fee (owner decision)
+	maxDealPriceCents    = 100000             // $1,000.00 shelf price, a sanity cap
 )
 
 // brandDealWriteLimiter caps deal creates and edits per brand user. Keyed by
@@ -42,7 +43,7 @@ const (
 // validateDealMoney checks a deal's discount and budget against the category
 // tier minimum and the caps. It returns nil when they are valid, otherwise the
 // 400 body to send.
-func validateDealMoney(db dbExecer, categoryID, discountCents, budgetCents int) map[string]interface{} {
+func validateDealMoney(db dbExecer, categoryID, discountCents, budgetCents int, fullyFree bool) map[string]interface{} {
 	minCents, _, tierLabel := getCategoryPricingTier(db, categoryID)
 	if discountCents < minCents {
 		return map[string]interface{}{
@@ -58,8 +59,11 @@ func validateDealMoney(db dbExecer, categoryID, discountCents, budgetCents int) 
 	if budgetCents > maxDealBudgetCents {
 		return map[string]interface{}{"error": "Budget cannot exceed $1,000,000.00."}
 	}
-	if budgetCents < discountCents {
-		return map[string]interface{}{"error": "Budget must be at least the discount."}
+	// Every swap accept charges the discount plus the $1.50 fee to the
+	// budget. A fully_free deal's own floor (one rebate plus the fee) is
+	// checked, and named, by its own rule.
+	if budgetCents-dealFloorFee(fullyFree) < discountCents {
+		return map[string]interface{}{"error": msgBrandBudgetDiscount}
 	}
 	return nil
 }
@@ -101,8 +105,18 @@ const budgetFloorSQL = "(? = 0 OR ? >= budget_spent_cents + budget_reserved_cent
 // re-reads a deal whose UPDATE was refused.
 var brandBudgetRereadHook func()
 
-// msgBrandBudgetDiscount is the brand portal's discount floor.
-const msgBrandBudgetDiscount = "Budget must be at least the discount."
+// dealFloorFee is the fee the discount floor adds: the $1.50 for a swap;
+// none for fully_free, whose rebate-plus-fee floor covers it.
+func dealFloorFee(fullyFree bool) int {
+	if fullyFree {
+		return 0
+	}
+	return swapAcceptFeeCents
+}
+
+// msgBrandBudgetDiscount is the brand portal's floor: one accept's discount
+// plus the $1.50 fee.
+const msgBrandBudgetDiscount = "Budget must be at least the discount plus the $1.50 fee."
 
 // brandBudgetFloorRefusal names the highest floor a brand's new budget fails,
 // so the brand learns the one number that passes (PANEL-C B4): the discount,
@@ -115,7 +129,7 @@ func brandBudgetFloorRefusal(budgetCents, currentCents, discountCents int, fully
 			best, msg = floor, m
 		}
 	}
-	consider(float64(discountCents), msgBrandBudgetDiscount)
+	consider(float64(discountCents)+float64(dealFloorFee(fullyFree)), msgBrandBudgetDiscount)
 	if fullyFree {
 		consider(float64(maxRebateCents)+float64(platformFeeCents), msgBudgetRebateFee(maxRebateCents, platformFeeCents))
 	}
@@ -299,6 +313,12 @@ func (s *Server) createBrandDeal(w http.ResponseWriter, r *http.Request, bs Bran
 		writeBadRequest(w, "competitor_product, offer_brand, and offer_product are required")
 		return
 	}
+	for _, p := range []int{req.OfferPriceCents, req.CompetitorPriceCents} {
+		if p < 0 || p > maxDealPriceCents {
+			writeBadRequest(w, "Prices must be between $0.00 and $1,000.00.")
+			return
+		}
+	}
 
 	// Fully free validation
 	if req.DealType == "fully_free" {
@@ -316,8 +336,9 @@ func (s *Server) createBrandDeal(w http.ResponseWriter, r *http.Request, bs Bran
 			writeBadRequest(w, "upc is required for fully_free deals")
 			return
 		}
-		// Platform fee is at least $1 (100 cents); a brand cannot lower it.
-		if req.PlatformFeeCents < minPlatformFeeCents {
+		// The fee is the ledger's $1.50 for every deal (owner decision); the
+		// stored column only mirrors it, so a brand cannot change it.
+		if req.PlatformFeeCents != minPlatformFeeCents {
 			req.PlatformFeeCents = minPlatformFeeCents
 		}
 		if req.ReceiptGraceDays <= 0 {
@@ -344,7 +365,7 @@ func (s *Server) createBrandDeal(w http.ResponseWriter, r *http.Request, bs Bran
 
 	// Enforce the category tier minimum, the caps, and a budget that covers
 	// at least one swap (no unlimited budgets).
-	if refusal := validateDealMoney(s.db, categoryID, req.DiscountCents, req.TotalBudgetCents); refusal != nil {
+	if refusal := validateDealMoney(s.db, categoryID, req.DiscountCents, req.TotalBudgetCents, req.DealType == "fully_free"); refusal != nil {
 		writeJSON(w, http.StatusBadRequest, refusal)
 		return
 	}
@@ -461,7 +482,7 @@ func (s *Server) updateBrandDeal(w http.ResponseWriter, r *http.Request, bs Bran
 		if req.TotalBudgetCents != nil {
 			newBudget = *req.TotalBudgetCents
 		}
-		refusal := validateDealMoney(s.db, categoryID, newDiscount, newBudget)
+		refusal := validateDealMoney(s.db, categoryID, newDiscount, newBudget, dealType == "fully_free")
 		if refusal != nil && refusal["error"] != msgBrandBudgetDiscount {
 			writeJSON(w, http.StatusBadRequest, refusal)
 			return
@@ -476,7 +497,9 @@ func (s *Server) updateBrandDeal(w http.ResponseWriter, r *http.Request, bs Bran
 				writeBadRequest(w, msg)
 				return
 			}
-		} else if refusal != nil {
+		} else if refusal != nil && !(budgetCents == 0 && refusal["error"] == msgBrandBudgetDiscount) {
+			// A stored budget of 0 is a legacy unlimited budget, which no
+			// discount exceeds.
 			writeJSON(w, http.StatusBadRequest, refusal)
 			return
 		}
@@ -540,12 +563,13 @@ func (s *Server) updateBrandDeal(w http.ResponseWriter, r *http.Request, bs Bran
 
 	where := "id = ? AND brand_user_id = ? AND status NOT IN ('deleted', 'rejected')"
 	args = append(args, dealID, bs.BrandUserID)
-	// Keep budget >= discount against a concurrent edit of the other field.
+	// Keep budget >= discount + fee against a concurrent edit of the other field.
+	feeSQL := "(CASE WHEN COALESCE(deal_type,'') = 'fully_free' THEN 0 ELSE " + strconv.Itoa(swapAcceptFeeCents) + " END)"
 	if req.DiscountCents != nil && req.TotalBudgetCents == nil {
-		where += " AND ? <= total_budget_cents"
+		where += " AND (total_budget_cents = 0 OR CAST(? AS INTEGER) + " + feeSQL + " <= total_budget_cents)" // 0 = unlimited
 		args = append(args, *req.DiscountCents)
 	} else if req.TotalBudgetCents != nil && req.DiscountCents == nil {
-		where += " AND discount_cents <= ?"
+		where += " AND discount_cents + " + feeSQL + " <= CAST(? AS INTEGER)"
 		args = append(args, *req.TotalBudgetCents)
 	}
 	// A fully_free budget keeps covering one rebate plus the fee, decided
@@ -595,7 +619,7 @@ func (s *Server) updateBrandDeal(w http.ResponseWriter, r *http.Request, bs Bran
 			}
 			msg = brandBudgetFloorRefusal(*req.TotalBudgetCents, nowBudget, d, nowType == "fully_free",
 				nowRebate, nowFee, nowSpent, nowReserved)
-		} else if req.DiscountCents != nil && *req.DiscountCents > nowBudget {
+		} else if req.DiscountCents != nil && nowBudget != 0 && *req.DiscountCents+dealFloorFee(nowType == "fully_free") > nowBudget {
 			msg = msgBrandBudgetDiscount
 		}
 		if msg != "" {
@@ -1815,16 +1839,20 @@ func (s *Server) handleBrandFeedbackSubmit(w http.ResponseWriter, r *http.Reques
 		req.Urgency = "normal"
 	}
 
-	result, err := s.db.Exec(
-		"INSERT INTO brand_feedback_requests (brand_user_id, body, type, urgency) VALUES (?, ?, ?, ?)",
-		bs.BrandUserID, req.Body, req.Type, req.Urgency,
-	)
+	id, isNew, err := insertFeedbackOnce(s.db, "brand_feedback_requests", "brand_user_id", bs.BrandUserID, req.Body, req.Type, req.Urgency)
 	if err != nil {
 		dbError(w, err, "Failed to save feedback")
 		return
 	}
-
-	id, _ := result.LastInsertId()
+	if !isNew {
+		// A replay of feedback already saved: same row, no second issue.
+		writeJSON(w, http.StatusOK, map[string]interface{}{
+			"id":      id,
+			"success": true,
+			"message": fmt.Sprintf("Feedback #%d submitted.", id),
+		})
+		return
+	}
 	log.Printf("[brand-feedback] brand_user %s submitted %s (%s): %.60s...", bs.BrandUserID, req.Type, req.Urgency, req.Body)
 
 	// Create GitHub issue asynchronously (tagged as brand portal)

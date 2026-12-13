@@ -73,7 +73,7 @@ curl -s https://groflo.rallytasks.com/health
 - **Container:** Multi-stage Docker (Node → Go → Alpine)
 - **Platform:** Railway, project `rally`, service `pennyai` (auto-deploy from `main`; `railway.toml` selects the Dockerfile builder)
 - **URL:** `https://groflo.rallytasks.com`
-- **Not attached to any service:** `app.groflo.io`, `brands.groflo.io`, `penny.rallytasks.com`, `groflo.io`. The brand portal and the marketing site therefore have no host.
+- **Not attached to any service:** `app.groflo.io`, `brands.groflo.io`, `penny.rallytasks.com`, `groflo.io`. The marketing site therefore has no host. The brand portal is served at `https://groflo.rallytasks.com/brand/` (owner decision 2026-12-13); Stripe Checkout returns and brand email links point there.
 - **Service worker** (`frontend/public/sw.js`): same-origin GET only; cross-origin requests (Clerk, image CDNs) and non-GET requests are never intercepted. Cache name `groflo-v8`: bump it whenever the caching policy changes, because activation purges every other cache. Only ok responses are cached (navigations: ok; stale-while-revalidate images: ok and basic).
 - **List stream:** `GET /api/list/stream` (SSE). The frontend hook `useListStream` (`enabled`, `epoch`, `onListUpdate`, `onCommandResult`) leaves the browser's own retry alone while the stream is CONNECTING; once it is CLOSED it opens a new stream after 1 s, doubling to 30 s, one attempt at a time, and reloads the list after an error to catch up. A 401 cannot be seen on an EventSource; the next ordinary request handles it.
 
@@ -179,6 +179,13 @@ EMAIL_WEBHOOK_SECRET=
 STRIPE_SECRET_KEY=
 STRIPE_WEBHOOK_SECRET=
 
+# Brand funds gate. Off (unset) by default: every swap accept still charges the
+# $1.50 fee and holds the rebate in the brand ledger, and the brand's balance
+# may go negative (shown as owed_cents on GET /brand/funding). Set to 1 only
+# after brands can reach the portal at /brand and deposit: then an accept the
+# brand's funds cannot cover is refused and the deal is not offered.
+BRAND_FUNDS_REQUIRED=
+
 # AI
 ANTHROPIC_API_KEY=
 
@@ -216,7 +223,7 @@ Frontend build values (`VITE_CLERK_PUBLISHABLE_KEY`, `VITE_CLERK_SIGN_IN_URL`, `
 
 - **Endpoint:** `GET /health` → returns `{"status":"ok","frontend_ok":true,"db_ok":true}`
 - **Railway:** healthcheck timeout 120s, restart on failure (max 5 retries)
-- **Uptime monitor:** `.github/workflows/uptime.yml` checks `https://groflo.rallytasks.com/health` every 5 minutes through `scripts/uptime-check.sh`, which answers `up`, `blocked` or `down`. A 403 or 429 carrying a Cloudflare header is `blocked`: health unknown, the job stays green with a warning, no redeploy, no issue. The retry runs only after a `down`. The `downtime` issue gets at most one comment per six hours, is skipped at 2,000 comments or more, and says only what the redeploy did. A recovery step closes open `downtime` issues with one "Recovered" note.
+- **Uptime monitor:** `.github/workflows/uptime.yml` checks `https://groflo.rallytasks.com/health` every 5 minutes through `scripts/uptime-check.sh`, which answers `up`, `blocked` or `down`. A 403 or 429 carrying a Cloudflare header, or a 403, 429 or 503 whose body is Cloudflare's challenge page, is `blocked`: health unknown, the job stays green with a warning, no redeploy, no issue. The retry runs only after a `down`. A `downtime` issue is opened only when the app goes from up to down (no open `downtime` issue yet) and says only what the redeploy did; while the outage lasts nothing more is written to it (no comments, so no issue can reach GitHub's 2,500-comment cap again). A recovery step closes open `downtime` issues with one "Recovered" note.
   - Repository variable `UPTIME_AUTO_REDEPLOY`: unset means no redeploy. Set to `true` to redeploy after two `down` checks; that needs the secrets `RAILWAY_TOKEN`, `RAILWAY_SERVICE_ID` and `RAILWAY_ENV_ID`. There is no cooldown, so every 5-minute run that sees two downs redeploys again.
   - Optional secret `UPTIME_BYPASS_TOKEN`: sent as the `X-Uptime-Token` header. Pair it with a Cloudflare WAF skip rule for `/health` that matches that header; without it the monitor reports `blocked` while Cloudflare challenges GitHub runners.
 

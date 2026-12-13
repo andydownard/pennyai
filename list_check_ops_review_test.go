@@ -149,8 +149,8 @@ func TestCheckOp_DuplicateReportsCommittedVersion(t *testing.T) {
 
 	replay := l26Patch(server, togglePath(itemID), opBody(true, "op-a", intp(0)), cookieA)
 	item := l26Item(t, replay)
-	if item.Version != 3 || item.OpVersion == nil || *item.OpVersion != 1 {
-		t.Fatalf("replay = version %d op_version %v, want 3 and 1", item.Version, item.OpVersion)
+	if item.CheckVersion != 3 || item.OpVersion == nil || *item.OpVersion != 1 {
+		t.Fatalf("replay = version %d op_version %v, want 3 and 1", item.CheckVersion, item.OpVersion)
 	}
 	// The queued undo made on top of op-a carries version 1 and loses to the housemate.
 	undo := l26Patch(server, togglePath(itemID), opBody(false, "op-undo", item.OpVersion), cookieA)

@@ -269,8 +269,13 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 }
 
 // listItemColumns is the shared SELECT column list for list_items queries.
-const listItemColumns = "li.id, li.name, li.brand, li.department, li.quantity, li.size, li.notes, li.source, li.checked, li.urgent, li.created_at, COALESCE(u.name,''), li.claimed_by, COALESCE(cu.name,''), li.swap_savings_cents, li.emoji, ckb.id, ckb.name, li.version, " +
-	// The brand of the paid swap accepted for this item, for "Sponsored · Brand".
+// The row's version comes next: Postgres gives a row a new xmin on every
+// UPDATE, so a client can send back the version it saw and the server can
+// refuse a write once the row has changed (release review #7). Then the
+// check version (list_items.version, bumped on every change to checked; the
+// offline check-off queue sends it back, Build req 7) and the brand of the
+// paid swap accepted for this item ("Sponsored · Brand").
+const listItemColumns = "li.id, li.name, li.brand, li.department, li.quantity, li.size, li.notes, li.source, li.checked, li.urgent, li.created_at, COALESCE(u.name,''), li.claimed_by, COALESCE(cu.name,''), li.swap_savings_cents, li.emoji, ckb.id, ckb.name, li.xmin::text, li.version, " +
 	"COALESCE((SELECT bd.offer_brand FROM swap_events se JOIN brand_deals bd ON bd.id = se.deal_id WHERE se.item_id = li.id AND se.action = 'accepted' ORDER BY se.id DESC LIMIT 1), '')"
 
 // listItemJoins is the shared FROM/JOIN clause for list_items queries.

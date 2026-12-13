@@ -197,6 +197,7 @@ const opsHealthURL = "https://example.invalid/health"
 type opsProbe struct {
 	code         string // printed by curl -w %{http_code}
 	headers      string // written to the -D file
+	body         string // written to the -o file
 	exit         int    // curl's exit status
 	token        string // UPTIME_BYPASS_TOKEN ("" = unset)
 	githubOutput string // GITHUB_OUTPUT path ("" = unset)
@@ -216,6 +217,7 @@ func opsRunUptimeCheck(t *testing.T, p opsProbe, args ...string) (string, int) {
 		"PATH="+stubDir+string(os.PathListSeparator)+os.Getenv("PATH"),
 		"STUB_CODE="+p.code,
 		"STUB_HEADERS="+p.headers,
+		"STUB_BODY="+p.body,
 		"STUB_EXIT="+strconv.Itoa(p.exit),
 		"STUB_LOG="+p.argLog,
 		"UPTIME_BYPASS_TOKEN="+p.token,
@@ -270,6 +272,36 @@ func TestUptimeCheck_TimeoutIsDown(t *testing.T) {
 func TestUptimeCheck_Plain403WithoutCloudflareIsDown(t *testing.T) {
 	opsWantProbe(t, opsProbe{code: "403", headers: "HTTP/2 403\r\nserver: nginx\r\n\r\n"},
 		"status=down", "status=blocked", "status=up")
+}
+
+// A Cloudflare challenge page is known by its body too, even when a proxy in between drops
+// the cf-mitigated and server headers: "Attention Required! | Cloudflare", "Just a moment...",
+// and the challenge-platform script. A 403 whose body is not a challenge page stays down.
+func TestUptimeCheck_ChallengePageBodyIsBlocked(t *testing.T) {
+	cases := []struct{ name, code, body, want string }{
+		{"attention required", "403", "<!DOCTYPE html><title>Attention Required! | Cloudflare</title>", "blocked"},
+		{"just a moment", "403", "<html><head><title>Just a moment...</title><script src=\"/cdn-cgi/challenge-platform/h/b/orchestrate\"></script>", "blocked"},
+		{"managed challenge on 503", "503", "<title>Just a moment...</title><script src=\"/cdn-cgi/challenge-platform/x\"></script>", "blocked"},
+		{"plain 403 from the origin", "403", "Forbidden", "down"},
+		{"real 503 from the origin", "503", "service unavailable", "down"},
+		{"chl opt marker", "403", "<script>window._cf_chl_opt={cvId:'3'}</script>", "blocked"},
+		// Negative: Cloudflare injects its bot-detection script into ordinary pages too, so the
+		// challenge-platform path alone is not a challenge. A real outage page carrying it is down.
+		{"503 outage page with the generic cf script", "503", "<h1>Service Unavailable</h1><script src=\"/cdn-cgi/challenge-platform/scripts/jsd/main.js\"></script>", "down"},
+		{"403 with only the generic cf script", "403", "<h1>Forbidden</h1><script src=\"/cdn-cgi/challenge-platform/scripts/jsd/main.js\"></script>", "down"},
+		{"200 never becomes blocked", "200", "<title>Attention Required! | Cloudflare</title>", "up"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			out, code := opsRunUptimeCheck(t, opsProbe{code: c.code, headers: "HTTP/2 " + c.code + "\r\n\r\n", body: c.body}, opsHealthURL)
+			if code != 0 {
+				t.Fatalf("exit %d, want 0:\n%s", code, out)
+			}
+			if !strings.Contains(out, "status="+c.want) {
+				t.Errorf("want status=%s:\n%s", c.want, out)
+			}
+		})
+	}
 }
 
 func TestUptimeCheck_Classification(t *testing.T) {
@@ -520,10 +552,11 @@ func TestUptimeWorkflow_RedeployIsGated(t *testing.T) {
 	}
 }
 
-// An outage comments on one open downtime issue at most every six hours, never on one near
-// GitHub's comment cap, says only what the redeploy step really did, and closes the issues
-// when the app is back. Running it twice in a row therefore adds nothing.
-func TestUptimeWorkflow_IssueCommentsAreThrottled(t *testing.T) {
+// An outage opens one downtime issue when the app goes from up to down and writes nothing
+// more while it stays down: no comments, so no issue can ever reach GitHub's cap of 2,500
+// comments again (issue #136 did, and every run after it failed). It says only what the
+// redeploy step really did, and the issue is closed when the app is back.
+func TestUptimeWorkflow_IssueOnlyOnStateChange(t *testing.T) {
 	wf, steps := opsUptimeJob(t)
 	if strings.Contains(wf, "Auto-redeploy was attempted") {
 		t.Error("the issue text still claims a redeploy unconditionally")
@@ -537,10 +570,11 @@ func TestUptimeWorkflow_IssueCommentsAreThrottled(t *testing.T) {
 		}
 	}
 	script := opsStepField(issue, "script")
-	for _, want := range []string{"comments < 2000", "updated_at", "6 * 60 * 60 * 1000", "labels: 'downtime'"} {
-		if !strings.Contains(script, want) {
-			t.Errorf("issue script lacks %q", want)
-		}
+	if !strings.Contains(script, "labels: 'downtime'") {
+		t.Error("issue script does not look for open downtime issues")
+	}
+	if strings.Contains(script, "createComment") {
+		t.Error("the downtime step comments; it must only open an issue on a state change")
 	}
 	if !strings.Contains(opsStepField(issue, "env"), "steps.redeploy.outcome") {
 		t.Error("the issue step does not take the redeploy outcome, so it cannot say what the redeploy did")
@@ -864,48 +898,25 @@ func TestUptimeWorkflow_IssueStepTwiceMakesOneIssue(t *testing.T) {
 	}
 }
 
-// An outage that goes on comments on its open issue at most once every six hours.
-func TestUptimeWorkflow_IssueStepCommentsAtMostEverySixHours(t *testing.T) {
+// Negative: while an outage goes on, its open issue is left alone, however old it is and
+// however many comments it has, and no second issue is opened.
+func TestUptimeWorkflow_IssueStepWritesNothingWhileAnIssueIsOpen(t *testing.T) {
 	step := opsIssueStep(t)
-
-	// Idle for seven hours: one comment, then the issue is fresh and the next run is quiet.
-	run := opsRunWorkflowScript(t, step, []map[string]any{opsIssue(7, 5, 7*time.Hour)}, 2, "")
-	if run.count("comment") != 1 || run.count("create") != 0 || run.index("comment", 7) < 0 {
-		t.Errorf("seven idle hours, two runs: want one comment on #7 and no new issue: %+v", run.Calls)
-	}
-
-	// Idle for five hours: too soon, nothing is written.
-	run = opsRunWorkflowScript(t, step, []map[string]any{opsIssue(7, 5, 5*time.Hour)}, 1, "")
-	if run.count("comment") != 0 || run.count("create") != 0 {
-		t.Errorf("five idle hours: want no comment and no new issue: %+v", run.Calls)
+	for _, iss := range []map[string]any{
+		opsIssue(7, 5, 5*time.Hour),
+		opsIssue(7, 5, 7*24*time.Hour),
+		opsIssue(136, 2500, 30*24*time.Hour), // the issue that hit the cap
+	} {
+		run := opsRunWorkflowScript(t, step, []map[string]any{iss}, 3, "")
+		if run.count("comment") != 0 || run.count("create") != 0 || run.count("update") != 0 {
+			t.Errorf("issue %v open: want no write at all, got %+v", iss["number"], run.Calls)
+		}
 	}
 }
 
-// An issue near GitHub's cap of 2,500 comments is passed over, and a pull request that
-// happens to carry the label is not an issue.
-func TestUptimeWorkflow_IssueStepSkipsIssuesNearTheCommentCap(t *testing.T) {
-	step := opsIssueStep(t)
-	idle := 7 * time.Hour
-
-	// Newest first, as the API lists them: the full issue first, an older one behind it.
-	run := opsRunWorkflowScript(t, step, []map[string]any{opsIssue(9, 2000, idle), opsIssue(4, 3, idle)}, 1, "")
-	if run.index("comment", 4) < 0 || run.index("comment", 9) >= 0 || run.count("create") != 0 {
-		t.Errorf("want one comment, on #4: %+v", run.Calls)
-	}
-
-	// Only the full issue is open: start a new one, say nothing on the old one.
-	run = opsRunWorkflowScript(t, step, []map[string]any{opsIssue(9, 2000, idle)}, 1, "")
-	if run.count("create") != 1 || run.count("comment") != 0 {
-		t.Errorf("want a new issue and no comment: %+v", run.Calls)
-	}
-
-	// One comment short of the limit still takes a comment.
-	run = opsRunWorkflowScript(t, step, []map[string]any{opsIssue(9, 1999, idle)}, 1, "")
-	if run.index("comment", 9) < 0 || run.count("create") != 0 {
-		t.Errorf("want a comment on #9: %+v", run.Calls)
-	}
-
-	run = opsRunWorkflowScript(t, step, []map[string]any{opsPullRequest(5, idle)}, 1, "")
+// A pull request that happens to carry the label is not a downtime issue.
+func TestUptimeWorkflow_IssueStepIgnoresPullRequests(t *testing.T) {
+	run := opsRunWorkflowScript(t, opsIssueStep(t), []map[string]any{opsPullRequest(5, time.Hour)}, 1, "")
 	if run.count("create") != 1 || run.count("comment") != 0 {
 		t.Errorf("a pull request is not a downtime issue; want a new issue and no comment: %+v", run.Calls)
 	}
@@ -926,8 +937,7 @@ func TestUptimeWorkflow_IssueStepSaysOnlyWhatTheRedeployDid(t *testing.T) {
 	for _, c := range cases {
 		t.Run("redeploy "+c.outcome, func(t *testing.T) {
 			created := opsRunWorkflowScript(t, step, nil, 1, c.outcome).first("create").Body
-			commented := opsRunWorkflowScript(t, step, []map[string]any{opsIssue(7, 5, 7*time.Hour)}, 1, c.outcome).first("comment").Body
-			for name, body := range map[string]string{"new issue": created, "comment": commented} {
+			for name, body := range map[string]string{"new issue": created} {
 				if !strings.Contains(body, c.want) {
 					t.Errorf("%s lacks %q:\n%s", name, c.want, body)
 				}
