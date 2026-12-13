@@ -301,14 +301,6 @@ type PendingSwap struct {
 	UPC            string `json:"upc,omitempty"`
 }
 
-// ProfilePhoto represents a user's avatar image stored as a BLOB.
-type ProfilePhoto struct {
-	UserID      string `json:"user_id"`
-	PhotoData   []byte `json:"-"`
-	ContentType string `json:"content_type"`
-	UpdatedAt   string `json:"updated_at"`
-}
-
 // EarningTransaction represents a single swap rebate for the earnings screen.
 type EarningTransaction struct {
 	ID                  int    `json:"id"`

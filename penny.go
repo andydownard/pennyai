@@ -24,11 +24,6 @@ import (
 // We make raw HTTP calls (no SDK) to keep dependencies minimal.
 // =============================================================================
 
-// claudeHTTPClient is used for all Anthropic API calls — 45s timeout prevents
-// hung goroutines from accumulating if the API is slow or unresponsive.
-// Image parsing can be slower, so 45s gives headroom over 30s.
-var claudeHTTPClient = &http.Client{Timeout: 45 * time.Second}
-
 // parseCacheEntry caches LLM parse results for common text-only inputs.
 type parseCacheEntry struct {
 	items     []ParsedItem
@@ -36,7 +31,6 @@ type parseCacheEntry struct {
 }
 
 const parseCacheTTL = 24 * time.Hour
-const parseCacheMaxSize = 1000
 
 // cachedParseItems wraps parseItems with an in-memory cache for text-only
 // requests (no images). Common inputs like "milk" or "eggs" hit the cache

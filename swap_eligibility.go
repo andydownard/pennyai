@@ -205,9 +205,8 @@ func runDataMigrationOnce(db *sql.DB, name, stmt string) error {
 }
 
 // householdAllergens returns the union of allergens declared by userID and
-// every member of userID's household, lowercased. Unlike
-// getHouseholdAllergens it reports read and parse errors, so a safety check
-// can fail closed.
+// every member of userID's household, lowercased. It reports read and parse
+// errors, so a safety check can fail closed.
 func householdAllergens(q dbExecer, userID string) ([]string, error) {
 	var hhID int64
 	if err := q.QueryRow("SELECT COALESCE(household_id, 0) FROM users WHERE id = ?", userID).Scan(&hhID); err != nil {

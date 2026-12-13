@@ -28,9 +28,7 @@ const (
 	npsMinLogins             = 10
 	logoCacheMaxAge          = 604800
 	pennyQuoteRateLimit      = 10 * time.Second
-	maxMediaBytes            = 5 * 1024 * 1024
 	maxImageBytes            = 5 * 1024 * 1024
-	maxParseBodyBytes        = 10 * 1024 * 1024
 
 	// Household invite guard: how many invite links one user may mint per day.
 	inviteLinksPerInviterPerDay = 10
