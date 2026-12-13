@@ -919,6 +919,10 @@ func TestNudges_RealWebPush_SignedEncryptedAndGoneDeviceRemoved(t *testing.T) {
 	if ttl := got.Header.Get("TTL"); ttl != "3600" {
 		t.Errorf("TTL = %q, want 3600", ttl)
 	}
+	// Every push service must take 4096 bytes; Apple answers 413 above that.
+	if len(body) > 4096 {
+		t.Errorf("encrypted body is %d bytes, over the 4096 every push service accepts", len(body))
+	}
 	authz := got.Header.Get("Authorization")
 	if !strings.HasPrefix(authz, "vapid t=") || !strings.Contains(authz, ", k="+server.config.VAPID.PublicKey) {
 		t.Errorf("Authorization = %q, want a VAPID header with our public key", authz)
