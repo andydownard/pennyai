@@ -9,15 +9,12 @@ import { addItemViaAPI, homeInput, login, loginScreen, signOutViaMenu } from './
 // invite when the network lets them down. Each person is a separate browser
 // context, so they never share a cookie or a list.
 //
-// A shared list's link works the same way for someone who is not signed in yet:
-// the server shows the household invite only to a signed-in viewer, so the page
-// says the list can be joined, the link's own code waits in storage through
-// sign-in, and the invite is asked for once there is a session. Rally itself
-// cannot be driven here; /auth/test-login stands in for it.
+// A shared list's link is different (FIX_LIST row 6): it is a frozen, view-only
+// copy of the list and never carries a household invite, for anyone. Joining a
+// household is only through the /join/<code> invite.
 
 const LEAVE_LINE = "You'll leave your current household. Your own items come with you."
 const RETRY_MESSAGE = 'Could not join right now. Try again.'
-const EXPIRED_TOAST = 'This link has expired. Ask the sender to share again.'
 
 const contexts: BrowserContext[] = []
 test.afterEach(async () => {
@@ -57,34 +54,15 @@ function watchJoinPosts(page: Page): string[] {
   return bodies
 }
 
-/** A share link for this person's list. It carries their household invite, which only a signed-in viewer is shown. */
+/** A share link for this person's list: a frozen, view-only copy with no household invite. */
 async function mintShareLink(page: Page): Promise<string> {
   const res = await page.request.post('/api/list/share', { data: {} })
   expect(res.status(), 'POST /api/list/share').toBe(201)
-  return (await res.json()).code as string
+  const body = await res.json()
+  expect(body.invite_code, 'a share never returns an invite').toBeUndefined()
+  return body.code as string
 }
 
-/** Someone who is not signed in opens a share link and taps Join This List: the login screen is next. */
-async function visitorTapsJoin(browser: Browser, shareCode: string): Promise<Page> {
-  const context = await browser.newContext()
-  contexts.push(context)
-  const visitor = await context.newPage()
-  await visitor.goto('/shared/' + shareCode, { waitUntil: 'domcontentloaded' })
-  const join = visitor.getByRole('button', { name: 'Join This List' })
-  await expect(join).toBeVisible({ timeout: 10_000 })
-  await join.click()
-  await expect(loginScreen(visitor)).toBeVisible({ timeout: 10_000 })
-  return visitor
-}
-
-/** Sign in as test-login does (Rally cannot be driven here) and load the app; does not wait for the home screen. */
-async function signInAs(page: Page, name: string): Promise<void> {
-  const res = await page.request.post('/auth/test-login', { data: { name } })
-  expect(res.status(), 'POST /auth/test-login').toBe(200)
-  await page.goto('/', { waitUntil: 'domcontentloaded' })
-}
-
-const sharedLookup = (shareCode: string) => '**/api/shared/' + shareCode
 const storedShareCode = (page: Page) => page.evaluate(() => localStorage.getItem('groflo_share_code'))
 const pennyBar = (page: Page) => page.getByRole('region', { name: 'Penny' })
 
@@ -271,98 +249,56 @@ test.describe('a shared device', () => {
   })
 })
 
-test.describe('a share link still leads to the join prompt after sign-in', () => {
-  test('a signed-out visitor taps Join This List, signs in, is asked, and the tap joins them', async ({ browser }) => {
+// A list share link is a frozen, view-only copy (FIX_LIST row 6, Build
+// requirement 1). It never carries a household invite, for anyone: joining is
+// only through the explicit /join/<code> invite above, which still asks first.
+test.describe('a share link is a view-only copy', () => {
+  test('it shows the list as it was when shared, with no Join button, for every viewer', async ({ browser }) => {
     const sam = await signedIn(browser, 'Sam Sharer')
     await addItemViaAPI(sam, { name: 'Milk', department: 'Dairy & Eggs' })
     const shareCode = await mintShareLink(sam)
+    // Added after the share: never part of the copy.
+    await addItemViaAPI(sam, { name: 'Birthday Cake', department: 'Bakery & Deli' })
 
     const context = await browser.newContext()
     contexts.push(context)
-    const bea = await context.newPage()
+    const visitor = await context.newPage()
+    const bea = await signedIn(browser, 'Bea Viewer')
     const posts = watchJoinPosts(bea)
 
-    // The page says the list can be joined, though the server has not shown Bea the invite itself.
-    await bea.goto('/shared/' + shareCode, { waitUntil: 'domcontentloaded' })
-    await expect(bea.getByText("Join Sam Sharer's shopping list. Sign in to get started.")).toBeVisible({ timeout: 10_000 })
-    const anonymous = await bea.evaluate(async code => (await fetch('/api/shared/' + code)).json(), shareCode)
-    expect(anonymous.can_join).toBe(true)
-    expect(anonymous.invite_code).toBeUndefined()
+    for (const page of [visitor, bea]) {
+      await page.goto('/shared/' + shareCode, { waitUntil: 'domcontentloaded' })
+      await expect(page.getByText('Milk', { exact: true })).toBeVisible({ timeout: 10_000 })
+      await expect(page.getByText('Birthday Cake', { exact: true })).toHaveCount(0)
+      await expect(page.getByRole('button', { name: 'Join This List' })).toHaveCount(0)
+      await expect(page.getByText(/^Join .* shopping list/)).toHaveCount(0)
+      await expect(joinDialog(page)).toHaveCount(0)
 
-    await bea.getByRole('button', { name: 'Join This List' }).click()
-    await expect(loginScreen(bea)).toBeVisible({ timeout: 10_000 })
-    expect(await storedShareCode(bea)).toBe(shareCode)
+      // The server's answer is the same read-only copy for a visitor and for someone signed in.
+      const body = await page.evaluate(async code => (await fetch('/api/shared/' + code)).json(), shareCode)
+      expect(Object.keys(body).sort()).toEqual(['expires_at', 'items', 'sharer_name'])
+      expect(body.items.map((i: { name: string }) => i.name)).toEqual(['Milk'])
+    }
 
-    await signInAs(bea, 'Bea Joiner')
-
-    // Asked, by name, and not moved: nothing has been posted and she shares no household yet.
-    const dialog = joinDialog(bea)
-    await expect(dialog).toBeVisible({ timeout: 10_000 })
-    await expect(dialog.getByRole('heading', { name: 'Sam Sharer wants to shop together!' })).toBeVisible()
-    await expect(joinButton(bea)).toBeEnabled()
+    // Seeing the list joined no one.
     expect(posts).toHaveLength(0)
     expect(await householdMembers(bea)).toEqual([])
-    // The invite was asked for once and is now the prompt; nothing is left waiting.
-    expect(await bea.evaluate(() => [
-      localStorage.getItem('groflo_share_code'), localStorage.getItem('groflo_share_invite'), localStorage.getItem('groflo_share_name'),
-    ])).toEqual([null, null, null])
-
-    await joinButton(bea).click()
-    await expect(dialog).toHaveCount(0)
-    expect(posts).toHaveLength(1)
-    expect(Object.keys(JSON.parse(posts[0]))).toEqual(['code'])
-    expect(await householdMembers(bea)).toEqual(['Sam Sharer'])
-    // Sam's list is what she sees, with no reload.
-    await expect(bea.getByText('Milk', { exact: true })).toBeVisible({ timeout: 5_000 })
+    expect(await householdMembers(sam)).toEqual([])
   })
 
-  test('Start my own list leaves the visitor on their own list and the invite unused', async ({ browser }) => {
+  test('a share code left in storage by an older link finds no invite and is spent without a prompt', async ({ browser }) => {
     const sam = await signedIn(browser, 'Sam Sharer')
     const shareCode = await mintShareLink(sam)
-    const cora = await signedIn(browser, 'Cora Later')
-    const bea = await visitorTapsJoin(browser, shareCode)
+    const bea = await signedIn(browser, 'Bea Joiner')
     const posts = watchJoinPosts(bea)
+    await bea.evaluate(code => localStorage.setItem('groflo_share_code', code), shareCode)
 
-    await signInAs(bea, 'Bea Joiner')
-    const dialog = joinDialog(bea)
-    await expect(dialog).toBeVisible({ timeout: 10_000 })
-    await dialog.getByRole('button', { name: 'Start my own list' }).click()
-    await expect(dialog).toHaveCount(0)
-    expect(posts).toHaveLength(0)
-    expect(await householdMembers(bea)).toEqual([])
-
-    // Asked once: a reload does not ask again.
     await bea.reload({ waitUntil: 'domcontentloaded' })
     await expect(homeInput(bea)).toBeVisible({ timeout: 10_000 })
-    await expect(dialog).toHaveCount(0)
-
-    // The invite is still good: Cora, signed in, is shown it, and joins with it.
-    const shown = await cora.request.get('/api/shared/' + shareCode)
-    const invite = (await shown.json()).invite_code as string
-    expect(invite).toBeTruthy()
-    expect((await cora.request.post('/api/join', { data: { code: invite } })).status()).toBe(200)
-    expect(await householdMembers(cora)).toEqual(['Sam Sharer'])
-  })
-
-  test('a link that has expired meanwhile says so once, and lands on home with no prompt', async ({ browser }) => {
-    const sam = await signedIn(browser, 'Sam Sharer')
-    const shareCode = await mintShareLink(sam)
-    const bea = await visitorTapsJoin(browser, shareCode)
-    // It was good when she opened it; by the time she is signed in it has expired.
-    await bea.route(sharedLookup(shareCode), route => route.fulfill({
-      status: 410, contentType: 'application/json', body: JSON.stringify({ error: 'This share link has expired' }),
-    }))
-
-    await signInAs(bea, 'Bea Joiner')
-    await expect(homeInput(bea)).toBeVisible({ timeout: 10_000 })
-    await expect(pennyBar(bea)).toContainText(EXPIRED_TOAST, { timeout: 10_000 })
     await expect(joinDialog(bea)).toHaveCount(0)
     expect(await storedShareCode(bea)).toBeNull()
-
-    // Said once: the code is spent, so the next load neither asks nor says it again.
-    await bea.reload({ waitUntil: 'domcontentloaded' })
-    await expect(homeInput(bea)).toBeVisible({ timeout: 10_000 })
-    await expect(pennyBar(bea)).not.toContainText('This link has expired')
+    expect(posts).toHaveLength(0)
+    expect(await householdMembers(bea)).toEqual([])
   })
 
   test('a code the server does not know is spent without a word', async ({ browser }) => {
@@ -380,103 +316,30 @@ test.describe('a share link still leads to the join prompt after sign-in', () =>
     expect(await storedShareCode(bea)).toBeNull()
   })
 
-  test('a slow answer keeps the loading screen up: the login screen never shows, and the prompt appears once', async ({ browser }) => {
+  test('the household invite still asks before leaving a household, and joins on the tap', async ({ browser }) => {
     const sam = await signedIn(browser, 'Sam Sharer')
-    const shareCode = await mintShareLink(sam)
-    const bea = await visitorTapsJoin(browser, shareCode)
+    const cora = await signedIn(browser, 'Cora Current')
+    const bea = await signedIn(browser, 'Bea Joiner')
+    await mintShareLink(sam) // a share alongside changes nothing about the invite path
 
-    // Record whether the login screen is ever put on the page from here on.
-    await bea.addInitScript(() => {
-      const seen = window as unknown as { __sawLogin?: boolean }
-      const isLogin = (node: Node) =>
-        node instanceof Element && (node.matches('[data-testid="login-screen"]') || node.querySelector('[data-testid="login-screen"]') !== null)
-      new MutationObserver(records => {
-        for (const record of records) record.addedNodes.forEach(node => { if (isLogin(node)) seen.__sawLogin = true })
-      }).observe(document, { childList: true, subtree: true })
-    })
-    let lookups = 0
-    await bea.route(sharedLookup(shareCode), async route => {
-      lookups += 1
-      await new Promise(resolve => setTimeout(resolve, 1000))
-      await route.continue()
-    })
+    const coraCode = await mintInvite(cora)
+    expect((await bea.request.post('/api/join', { data: { code: coraCode } })).status()).toBe(200)
 
-    await signInAs(bea, 'Bea Joiner')
-    await expect(bea.getByText('Loading…')).toBeVisible({ timeout: 10_000 })
-    const dialog = joinDialog(bea)
-    await expect(dialog).toBeVisible({ timeout: 10_000 })
-    expect(lookups).toBe(1)
-    expect(await bea.evaluate(() => (window as unknown as { __sawLogin?: boolean }).__sawLogin === true)).toBe(false)
+    // The server itself asks first when the leave is not confirmed.
+    const samCode = await mintInvite(sam)
+    const unconfirmed = await bea.request.post('/api/join', { data: { code: samCode } })
+    expect(unconfirmed.status()).toBe(409)
+    expect((await unconfirmed.json()).needs_confirm).toBe(true)
+    expect(await householdMembers(bea)).toEqual(['Cora Current'])
 
-    // One prompt, and it stays one.
-    await bea.waitForTimeout(500)
-    await expect(dialog).toHaveCount(1)
-    await expect(loginScreen(bea)).toHaveCount(0)
-  })
-
-  test('a lookup that could not be made is tried again at the next load, and the prompt appears then', async ({ browser }) => {
-    const sam = await signedIn(browser, 'Sam Sharer')
-    const shareCode = await mintShareLink(sam)
-    const bea = await visitorTapsJoin(browser, shareCode)
-
-    let lookups = 0
-    await bea.route(sharedLookup(shareCode), async route => {
-      lookups += 1
-      if (lookups === 1) await route.fulfill({ status: 503, contentType: 'application/json', body: '{"error":"unavailable"}' })
-      else await route.continue()
-    })
-
-    await signInAs(bea, 'Bea Joiner')
-    await expect(homeInput(bea)).toBeVisible({ timeout: 10_000 })
-    await expect(joinDialog(bea)).toHaveCount(0)
-    // The invite is not lost: the code is still waiting.
-    expect(await storedShareCode(bea)).toBe(shareCode)
-
-    await bea.reload({ waitUntil: 'domcontentloaded' })
-    await expect(joinDialog(bea).getByRole('heading', { name: 'Sam Sharer wants to shop together!' })).toBeVisible({ timeout: 10_000 })
-    expect(lookups).toBe(2)
-    expect(await storedShareCode(bea)).toBeNull()
-  })
-
-  test('nothing joins the visitor before the tap, even once signed in', async ({ browser }) => {
-    const sam = await signedIn(browser, 'Sam Sharer')
-    await addItemViaAPI(sam, { name: 'Milk', department: 'Dairy & Eggs' })
-    const shareCode = await mintShareLink(sam)
-    const bea = await visitorTapsJoin(browser, shareCode)
     const posts = watchJoinPosts(bea)
-
-    await signInAs(bea, 'Bea Joiner')
-    await expect(joinButton(bea)).toBeEnabled({ timeout: 10_000 })
-    expect(await householdMembers(bea)).toEqual([])
-    // Her own list, not Sam's: Milk is not on it.
-    await expect(bea.getByText('Milk', { exact: true })).toHaveCount(0)
-    expect(posts).toHaveLength(0)
-  })
-})
-
-test.describe('a shared device and a share link', () => {
-  test('a link that could not be checked is forgotten at sign-out, and the next person is not asked', async ({ browser }) => {
-    const sam = await signedIn(browser, 'Sam Sharer')
-    const shareCode = await mintShareLink(sam)
-
-    // Una taps Join This List signed out; the lookup after her sign-in fails, so the code is kept.
-    const device = await visitorTapsJoin(browser, shareCode)
-    await device.route(sharedLookup(shareCode), route => route.fulfill({
-      status: 503, contentType: 'application/json', body: '{"error":"unavailable"}',
-    }))
-    await login(device, 'Una Previous')
-    expect(await storedShareCode(device)).toBe(shareCode)
-
-    await signOutViaMenu(device)
-    await expect(loginScreen(device)).toBeVisible({ timeout: 10_000 })
-    expect(await storedShareCode(device)).toBeNull()
-
-    // Bea signs in on the same device, and the lookup works again: no question, no move.
-    await device.unroute(sharedLookup(shareCode))
-    const posts = watchJoinPosts(device)
-    await login(device, 'Bea Next')
-    await expect(joinDialog(device)).toHaveCount(0)
-    expect(posts).toHaveLength(0)
-    expect(await householdMembers(device)).toEqual([])
+    await bea.goto('/join/' + samCode, { waitUntil: 'domcontentloaded' })
+    const dialog = joinDialog(bea)
+    await expect(dialog.getByText(LEAVE_LINE)).toBeVisible({ timeout: 10_000 })
+    await joinButton(bea).click()
+    await expect(dialog).toHaveCount(0)
+    expect(posts).toHaveLength(1)
+    expect(JSON.parse(posts[0])).toEqual({ code: samCode, confirm_leave: true })
+    expect(await householdMembers(bea)).toEqual(['Sam Sharer'])
   })
 })

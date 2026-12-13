@@ -87,7 +87,7 @@ func upsertClerkUserOnce(db *PGDB, id ClerkIdentity) (User, string, error) {
 	// race on the Clerk unique index does not abort this transaction.
 	newID := uuid.New().String()
 	res, err := tx.Exec(
-		"INSERT OR IGNORE INTO users (id, phone, email, name, clerk_user_id) VALUES (?, NULL, ?, ?, ?)",
+		"INSERT OR IGNORE INTO users (id, phone, email, name, clerk_user_id, penny_deals) VALUES (?, NULL, ?, ?, ?, 1)", // Show sponsored deals on by default (owner decision 2026-12-13)
 		newID, clerkEmail(id), strings.TrimSpace(id.Name), id.ClerkUserID,
 	)
 	if err != nil {

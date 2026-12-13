@@ -21,10 +21,11 @@ Settings is its own screen, reached from the Settings item in the menu (gear ico
 
 1. Penny avatar (40px) + name, with an email button
 2. Divider (1px separator)
-3. "Learn from my choices" toggle
+3. "Learn from my choices" toggle. Off means off on the server: nothing is learned or used, but allergies and diets still apply (2026-12-13). `POST /api/penny/forget` removes one learned fact for good; the "What Penny knows" Forget control is not built yet.
 4. "Reorder list by how I shop" toggle
-5. "Allergies and diets" row, subtitle "Penny keeps these out of your swaps" (G30, Y13). It opens the Allergies and diets sheet, filled from `GET /api/preferences`; a save toasts "Got it. I'll remember that."
-6. Convenience/savings slider (only when autotune OFF, at bottom)
+5. "Show sponsored deals" toggle, subtitle "Brands pay to suggest a swap. Each one is labeled." (`penny_deals`; on by default, owner decision 2026-12-13). Off means the server offers, restores and accepts no paid swap.
+6. "Allergies and diets" row, subtitle "Penny keeps these out of your swaps" (G30, Y13). It opens the Allergies and diets sheet, filled from `GET /api/preferences`; a save toasts "Got it. I'll remember that."
+7. Convenience/savings slider (only when autotune OFF, at bottom). It matches its labels: the Savings end shows every deal, the convenience end (0 to 33) only deals worth more than $1.
 
 Autotune ON → slider hidden. Autotune OFF → slider appears with CSS transition (max-height 0.3s + opacity 0.25s). Do NOT use display:none toggling.
 
@@ -58,7 +59,7 @@ Loading a saved or shared list never raises the quantity of an item already unch
 
 ### Shared list link
 
-The public view (`/shared/<code>`) is read-only for signed-out visitors: the server sends the household invite code only to a signed-in viewer, plus `can_join: true` when the invite is live (LST-4, GO WITH CONDITIONS, 2026-12-02). The client half shipped with L19 (FE-25): "Join This List" shows when the list can be joined, a signed-out tap keeps the link's code across sign-in, and after sign-in the app asks for the invite and opens the join prompt. If the link expired meanwhile, the toast says "This link has expired. Ask the sender to share again."
+The public view (`/shared/<code>`) is read-only for everyone (FIX_LIST row 6, 2026-12-13). It shows a frozen copy of the list made when it was shared (`shared_links.snapshot_json`), never the live list, and it never carries a household invite, so "Join This List" no longer appears. Joining a household is only through Share List's invite (`/join/<code>`). Links made before the copy existed show "This link has expired".
 
 After a join, Penny says "Welcome aboard, <name>! You're all sharing one list now." When the joiner has no name, she says "Welcome to the household! You're all sharing one list now." (`handlers_social.go`).
 

@@ -511,7 +511,7 @@ func TestG32_FullyFreeConcurrentAcceptsReserveBudgetAndVerifyPays(t *testing.T) 
 	users := []string{"user-1", "user-2"}
 	var cookies [][]*http.Cookie
 	for i, u := range users {
-		server.db.Exec(fmt.Sprintf("INSERT INTO users (id, phone, clerk_user_id, created_at) VALUES ('%s', '555000000%d', 'clerk-%s', datetime('now', '-4 days'))", u, i, u))
+		server.db.Exec(fmt.Sprintf("INSERT INTO users (id, phone, clerk_user_id, created_at, penny_deals) VALUES ('%s', '555000000%d', 'clerk-%s', datetime('now', '-4 days'), 1)", u, i, u))
 		tok, _ := server.sessions.CreateSession(u, fmt.Sprintf("555000000%d", i), "phone")
 		cookies = append(cookies, []*http.Cookie{{Name: "session", Value: tok}})
 	}

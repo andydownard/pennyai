@@ -17,6 +17,18 @@ function renderSettings() {
 
 const row = () => screen.getByRole('button', { name: /Allergies and diets/ })
 
+describe('PennySettings: Show sponsored deals row', () => {
+  it('shows the switch and reports a tap', () => {
+    const onDealsToggle = vi.fn()
+    render(<PennySettings pennySlider={35} pennyAutotune={false} storeOrderEnabled pennyDeals={false}
+      onSliderChange={vi.fn()} onAutotuneToggle={vi.fn()} onStoreOrderToggle={vi.fn()} onDealsToggle={onDealsToggle}
+      track={vi.fn()} />)
+    expect(screen.getByText('Show sponsored deals')).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Toggle show sponsored deals' }))
+    expect(onDealsToggle).toHaveBeenCalled()
+  })
+})
+
 beforeEach(() => {
   vi.clearAllMocks()
   vi.mocked(fetchAPI).mockResolvedValue({ allergens: ['peanut'], diets: ['vegan'], avoid_brands: [] })

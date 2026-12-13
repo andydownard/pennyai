@@ -58,11 +58,12 @@ func getGlobalBrandDefault(db dbExecer, category string, userDiets ...[]string) 
 	}
 
 	rows, err := db.Query(`
-		SELECT brand, COUNT(DISTINCT user_id) AS cnt
-		FROM brand_choices
-		WHERE product_category = ? AND brand != ''
-		GROUP BY brand
-		ORDER BY cnt DESC, brand ASC`, category)
+		SELECT bc.brand, COUNT(DISTINCT bc.user_id) AS cnt
+		FROM brand_choices bc
+		JOIN users u ON u.id = bc.user_id AND COALESCE(u.penny_autotune, 0) = 1
+		WHERE bc.product_category = ? AND bc.brand != ''
+		GROUP BY bc.brand
+		ORDER BY cnt DESC, bc.brand ASC`, category) // learning off: their history is not read
 	if err != nil {
 		return "", false
 	}
@@ -134,6 +135,7 @@ func getDietaryBrandDefault(db dbExecer, category string, diets []string) (strin
 		SELECT bc.brand, COUNT(DISTINCT bc.user_id) AS cnt
 		FROM brand_choices bc
 		JOIN user_dietary_profiles dp ON dp.user_id = bc.user_id
+		JOIN users u ON u.id = bc.user_id AND COALESCE(u.penny_autotune, 0) = 1
 		WHERE bc.product_category = ? AND bc.brand != ''
 		AND (%s)
 		GROUP BY bc.brand
@@ -147,12 +149,42 @@ func getDietaryBrandDefault(db dbExecer, category string, diets []string) (strin
 }
 
 // recordBrandChoice logs a brand choice and updates the derived preference.
-func recordBrandChoice(db dbExecer, userID string, category, brand, source string) {
+// Brand history is learning: it runs under the learner lock (withLearner),
+// writes nothing while "Learn from my choices" is off, and nothing for a
+// category the user told Penny to forget.
+func recordBrandChoice(pg *PGDB, userID string, category, brand, source string) {
 	category = strings.ToLower(strings.TrimSpace(category))
 	brand = strings.TrimSpace(brand)
 	if category == "" || brand == "" {
 		return
 	}
+	if err := withLearner(pg, userID, func(tx dbExecer) error {
+		if factForgotten(tx, userID, brandFact(category)) {
+			return nil
+		}
+		recordBrandChoiceTx(tx, userID, category, brand, source)
+		return nil
+	}); err != nil {
+		log.Printf("[warn] brand choice for user %s not recorded: %v", userID, err)
+	}
+}
+
+// pinBrandPreference makes the user's preference for category strong (an
+// explicit "always buy" command), under the same rules as recordBrandChoice.
+func pinBrandPreference(pg *PGDB, userID, category string) {
+	category = strings.ToLower(strings.TrimSpace(category))
+	if err := withLearner(pg, userID, func(tx dbExecer) error {
+		if factForgotten(tx, userID, brandFact(category)) {
+			return nil
+		}
+		_, err := tx.Exec("UPDATE brand_preferences SET streak = 3 WHERE user_id = ? AND product_category = ?", userID, category)
+		return err
+	}); err != nil {
+		log.Printf("[warn] brand preference pin for user %s failed: %v", userID, err)
+	}
+}
+
+func recordBrandChoiceTx(db dbExecer, userID, category, brand, source string) {
 
 	// Append-only log
 	if _, err := db.Exec("INSERT INTO brand_choices (user_id, product_category, brand, source) VALUES (?, ?, ?, ?)",
@@ -198,6 +230,8 @@ func recordBrandChoice(db dbExecer, userID string, category, brand, source strin
 func resolveBrandAlternatives(db dbExecer, userID string, pennyBrandMode string, items []ListItem, parsedItems []ParsedItem, useGlobalDefaults ...bool) []BrandDisambiguation {
 	globalDefaults := len(useGlobalDefaults) > 0 && useGlobalDefaults[0]
 	var disambiguations []BrandDisambiguation
+	// Learned brand preferences are read only while learning is on.
+	useLearned := learningOn(db, userID)
 
 	// Build a lookup from parsed item name to added item (handles skipped items)
 	itemByName := make(map[string]ListItem)
@@ -229,7 +263,7 @@ func resolveBrandAlternatives(db dbExecer, userID string, pennyBrandMode string,
 			userID, category,
 		).Scan(&prefBrand, &streak, &lastPicked)
 
-		hasPref := err == nil
+		hasPref := err == nil && useLearned
 		isStale := false
 		if hasPref {
 			if lp, err := parseDBTime(lastPicked); err == nil {

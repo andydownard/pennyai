@@ -22,7 +22,7 @@ func reb2User(t *testing.T, server *Server, id, clerkID string, householdID int,
 		hh = householdID
 	}
 	if _, err := server.db.Exec(
-		"INSERT INTO users (id, clerk_user_id, household_id, created_at) VALUES (?, ?, ?, datetime('now', ?))",
+		"INSERT INTO users (id, clerk_user_id, household_id, created_at, penny_deals) VALUES (?, ?, ?, datetime('now', ?), 1)",
 		id, clerk, hh, ageModifier,
 	); err != nil {
 		t.Fatalf("insert user %s: %v", id, err)

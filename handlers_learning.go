@@ -12,7 +12,11 @@ import (
 
 // recordSignal writes a behavioral signal to user_signals for learning.
 // Call this from any handler where a user action teaches Penny something.
+// Nothing is written while the user has "Learn from my choices" off.
 func (s *Server) recordSignal(userID string, signal, category, value string, ctx map[string]interface{}) {
+	if !learningOn(s.db, userID) {
+		return
+	}
 	ctxJSON, _ := json.Marshal(ctx)
 	s.db.Exec(`INSERT INTO user_signals (user_id, signal, category, value, context)
 		VALUES (?, ?, ?, ?, ?)`, userID, signal, category, value, string(ctxJSON))
@@ -22,15 +26,35 @@ func (s *Server) recordSignal(userID string, signal, category, value string, ctx
 // scope: "user", "household", "brand", "store", "global"
 // confidence: 0.0 to 1.0 — increases with more confirming signals
 func (s *Server) updateLearning(scope string, scopeID interface{}, key, value string, confidence float64) {
+	// A fact about one user is written under that user's learner lock, and
+	// only while learning is on and the fact is not forgotten, so it never
+	// lands after a forget of the same fact.
+	if scope == "user" {
+		uid := fmt.Sprint(scopeID)
+		if err := withLearner(s.db, uid, func(tx dbExecer) error {
+			if factForgotten(tx, uid, key) {
+				return nil
+			}
+			return upsertLearning(tx, scope, uid, key, value, confidence)
+		}); err != nil {
+			log.Printf("[learning] failed to upsert %s/%v/%s: %v", scope, scopeID, key, err)
+		}
+		return
+	}
+	if err := upsertLearning(s.db, scope, scopeID, key, value, confidence); err != nil {
+		log.Printf("[learning] failed to upsert %s/%v/%s: %v", scope, scopeID, key, err)
+	}
+}
+
+func upsertLearning(ex dbExecer, scope string, scopeID interface{}, key, value string, confidence float64) error {
 	// scope_id is TEXT. Callers pass ints (household/brand/store ids); PostgreSQL
 	// will not coerce an int parameter into a TEXT column, so stringify here.
-	if _, err := s.db.Exec(`INSERT INTO penny_learnings (scope, scope_id, key, value, confidence, updated_at)
+	_, err := ex.Exec(`INSERT INTO penny_learnings (scope, scope_id, key, value, confidence, updated_at)
 		VALUES (?, ?, ?, ?, ?, datetime('now'))
 		ON CONFLICT(scope, scope_id, key)
 		DO UPDATE SET value = ?, confidence = ?, updated_at = datetime('now')`,
-		scope, fmt.Sprint(scopeID), key, value, confidence, value, confidence); err != nil {
-		log.Printf("[learning] failed to upsert %s/%v/%s: %v", scope, scopeID, key, err)
-	}
+		scope, fmt.Sprint(scopeID), key, value, confidence, value, confidence)
+	return err
 }
 
 // handlePennyInsights returns Penny's accumulated learnings for a user.
@@ -338,6 +362,7 @@ func (s *Server) processLearnings() {
 			COUNT(CASE WHEN se.action = 'declined' THEN 1 END) as declined
 		FROM swap_events se
 		JOIN brand_deals bd ON bd.id = se.deal_id
+		JOIN users u ON u.id = se.user_id AND COALESCE(u.penny_autotune, 0) = 1
 		WHERE se.created_at >= datetime('now', '-30 days')
 		GROUP BY bd.offer_brand
 	`)
@@ -369,11 +394,12 @@ func (s *Server) processLearnings() {
 	type storeRow struct{ store string; count int; avgTotal float64 }
 	var storeData []storeRow
 	sRows, err := s.db.Query(`
-		SELECT store_name, COUNT(*) as receipt_count,
-			COALESCE(AVG(total_cents), 0) as avg_total
-		FROM receipts
-		WHERE store_name != '' AND created_at >= datetime('now', '-60 days')
-		GROUP BY store_name
+		SELECT r.store_name, COUNT(*) as receipt_count,
+			COALESCE(AVG(r.total_cents), 0) as avg_total
+		FROM receipts r
+		JOIN users u ON u.id = r.user_id AND COALESCE(u.penny_autotune, 0) = 1
+		WHERE r.store_name != '' AND r.created_at >= datetime('now', '-60 days')
+		GROUP BY r.store_name
 		HAVING COUNT(*) >= 2
 	`)
 	if err == nil {
@@ -525,6 +551,50 @@ func (s *Server) processLearnings() {
 	// Step 10: Detect organic swap propagation within households
 	s.processSwapPropagations()
 
+	// Learning off means off: nothing is written about a user with "Learn
+	// from my choices" off, or about a household one of them belongs to, and
+	// a fact a user told Penny to forget is never written back.
+	off, err := learningOffUsers(s.db)
+	if err != nil {
+		log.Printf("[learning] skipped run, could not read learning settings: %v", err)
+		return
+	}
+	forgotten, err := forgottenFacts(s.db)
+	if err != nil {
+		log.Printf("[learning] skipped run, could not read forgotten facts: %v", err)
+		return
+	}
+	offHouseholds := map[string]bool{}
+	if hhOffRows, err := s.db.Query(`SELECT DISTINCT hm.household_id FROM household_members hm
+		JOIN users u ON u.id = hm.user_id WHERE COALESCE(u.penny_autotune, 0) <> 1`); err != nil {
+		log.Printf("[learning] skipped run, could not read household settings: %v", err)
+		return
+	} else {
+		for hhOffRows.Next() {
+			var hid int
+			if hhOffRows.Scan(&hid) == nil {
+				offHouseholds[fmt.Sprint(hid)] = true
+			}
+		}
+		hhOffRows.Close()
+	}
+	kept := writes[:0]
+	for _, w := range writes {
+		id := fmt.Sprint(w.scopeID)
+		switch w.scope {
+		case "user":
+			if off[id] || forgotten[id][w.key] {
+				continue
+			}
+		case "household":
+			if offHouseholds[id] {
+				continue
+			}
+		}
+		kept = append(kept, w)
+	}
+	writes = kept
+
 	// Apply all collected writes
 	for _, w := range writes {
 		s.updateLearning(w.scope, w.scopeID, w.key, w.value, w.confidence)
@@ -538,20 +608,34 @@ func (s *Server) processLearnings() {
 		}
 	}
 	for uid := range userIDSet {
-		ctx := s.rebuildLearningContext(uid)
-		if ctx != "" {
-			enc := encodeContextCache(ctx)
-			if _, err := s.db.Exec(`INSERT INTO penny_context_cache (user_id, context_json, computed_at)
-				VALUES (?, ?, datetime('now'))
-				ON CONFLICT(user_id) DO UPDATE SET context_json = ?, computed_at = datetime('now')`,
-				uid, enc, enc); err != nil {
-				log.Printf("[learning] could not cache context for user %s: %v", uid, err)
-			}
+		if err := s.refreshContextCache(uid); err != nil {
+			log.Printf("[learning] could not cache context for user %s: %v", uid, err)
 		}
 	}
 
 	elapsed := time.Since(start)
 	log.Printf("[learning] processed %d learnings, updated %d context caches in %v", len(writes), len(userIDSet), elapsed)
+}
+
+// refreshContextCache rebuilds userID's cached learned context under the
+// learner lock, reading on that transaction only: a forget either finished
+// before (and the rebuild no longer sees the fact) or waits and then clears
+// this cache. An empty rebuild deletes the cache, so an old one never keeps
+// speaking. Nothing is written while learning is off.
+func (s *Server) refreshContextCache(userID string) error {
+	return withLearner(s.db, userID, func(tx dbExecer) error {
+		ctx := s.rebuildLearningContext(tx, userID)
+		if ctx == "" {
+			_, err := tx.Exec("DELETE FROM penny_context_cache WHERE user_id = ?", userID)
+			return err
+		}
+		enc := encodeContextCache(ctx)
+		_, err := tx.Exec(`INSERT INTO penny_context_cache (user_id, context_json, computed_at)
+			VALUES (?, ?, datetime('now'))
+			ON CONFLICT(user_id) DO UPDATE SET context_json = ?, computed_at = datetime('now')`,
+			userID, enc, enc)
+		return err
+	})
 }
 
 func clampConfidence(a, b float64) float64 {
