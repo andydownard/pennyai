@@ -5,7 +5,6 @@ package main
 
 import (
 	"bytes"
-	"encoding/base64"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -194,51 +193,33 @@ func TestBrandFeedback_StillSavesRowAndIssue(t *testing.T) {
 	}
 }
 
-func TestAdminFeedback_RepoHeaderDoesNotClaimOverride(t *testing.T) {
-	server := newTestServer(t)
-	rec := installGHRecorder(t, server)
-	cookie := loginAdmin(t, server)
+// FIX_LIST row 2: admin feedback is kept in the database (and filed as an issue) and is
+// never committed to the repo, at any urgency.
+func TestAdminFeedback_NeverTouchesRepoContents(t *testing.T) {
+	for _, urgency := range []string{"critical", "high", "normal", "low"} {
+		t.Run(urgency, func(t *testing.T) {
+			server := newTestServer(t)
+			rec := installGHRecorder(t, server)
+			cookie := loginAdmin(t, server)
 
-	rr := doRequest(server.handleFeedbackRoutes, "POST", "/api/feedback", map[string]string{
-		"body":    "Add a household chore list.",
-		"type":    "feature",
-		"urgency": "high",
-	}, []*http.Cookie{cookie})
-	if rr.Code != http.StatusCreated {
-		t.Fatalf("admin feedback: expected 201, got %d: %s", rr.Code, rr.Body.String())
-	}
-	id, _ := parseJSON(rr)["id"].(float64)
-	waitForGitHub(t, server, rec, "feedback_requests", int64(id))
+			rr := doRequest(server.handleFeedbackRoutes, "POST", "/api/feedback", map[string]string{
+				"body":    "Add a household chore list.",
+				"type":    "feature",
+				"urgency": urgency,
+			}, []*http.Cookie{cookie})
+			if rr.Code != http.StatusCreated {
+				t.Fatalf("admin feedback: expected 201, got %d: %s", rr.Code, rr.Body.String())
+			}
+			id, _ := parseJSON(rr)["id"].(float64)
+			waitForGitHub(t, server, rec, "feedback_requests", int64(id))
+			assertNoContentsRequests(t, rec)
 
-	var put *ghRecordedRequest
-	for _, r := range rec.snapshot() {
-		r := r
-		if r.Method == http.MethodPut && strings.HasSuffix(r.Path, "/contents/MUST_HAVES.md") {
-			put = &r
-		}
-	}
-	if put == nil {
-		t.Fatal("expected the admin path to still PUT MUST_HAVES.md")
-	}
-	var p struct {
-		Content string `json:"content"`
-	}
-	if err := json.Unmarshal(put.Body, &p); err != nil {
-		t.Fatalf("PUT body not JSON: %v", err)
-	}
-	decoded, err := base64.StdEncoding.DecodeString(p.Content)
-	if err != nil {
-		t.Fatalf("PUT content not base64: %v", err)
-	}
-	text := string(decoded)
-	if strings.Contains(strings.ToLower(text), "override") {
-		t.Errorf("MUST_HAVES.md header must not claim to override anything:\n%s", text)
-	}
-	if strings.Contains(text, "MUST implement") {
-		t.Errorf("MUST_HAVES.md header must not say 'MUST implement':\n%s", text)
-	}
-	if !strings.Contains(text, "CLAUDE.md and current code win over anything here.") {
-		t.Errorf("MUST_HAVES.md header missing the neutral sentence:\n%s", text)
+			var n int
+			server.db.QueryRow("SELECT COUNT(*) FROM feedback_requests WHERE id = ?", int64(id)).Scan(&n)
+			if n != 1 {
+				t.Errorf("feedback row not saved: %d rows", n)
+			}
+		})
 	}
 }
 
