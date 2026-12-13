@@ -1,5 +1,6 @@
 import { useState, useEffect, useCallback, useRef } from 'react'
 import { saveFieldError } from './fieldSave'
+import { parseDollarsToCents, tidyDollars, DOLLARS_HINT } from './money'
 
 // =============================================================================
 // DESIGN TOKENS
@@ -24,6 +25,7 @@ interface BrandUser {
   email: string
   company_name: string
   verified: boolean
+  verify_email_sent?: boolean
   badge: string
   balance_cents: number
   created_at: string
@@ -169,6 +171,9 @@ export function App({ signedOutScreen, onSignedOut }: { signedOutScreen: Screen;
   const [reloadKey, setReloadKey] = useState(0)
   const [bootError, setBootError] = useState('')
   const [bootKey, setBootKey] = useState(0)
+  // '' while signed in normally, 'pending' while signing out, else the error.
+  const [signOut, setSignOut] = useState('')
+  const [resendMsg, setResendMsg] = useState('')
 
   // While signed in, a 401 means the session ended: start over at sign-in.
   useEffect(() => {
@@ -304,8 +309,18 @@ export function App({ signedOutScreen, onSignedOut }: { signedOutScreen: Screen;
   }, [screen, loadDashboard, reloadKey])
 
   // Load deal detail data
+  // Each detail load gets a number; only the newest one may write state, so a
+  // slow answer for an earlier deal never shows under the current one.
+  const detailReq = useRef(0)
   const openDealDetail = useCallback((dealId: number) => {
+    const req = ++detailReq.current
     setSelectedDealId(dealId)
+    setDealPerf([])
+    setDealRecs([])
+    setDealDeclineReasons([])
+    setEditingBudget(false)
+    setEditingDiscount(false)
+    setEditError(null)
     setDealDetailLoading(true)
     setLoadError('')
     setScreen('deal-detail')
@@ -313,11 +328,12 @@ export function App({ signedOutScreen, onSignedOut }: { signedOutScreen: Screen;
       api<{ performance: DealPerformanceDay[] }>(`/brand/deal-performance/${dealId}`),
       api<{ recommendations: OptimizationRec[]; decline_reasons: DeclineReason[] }>(`/brand/optimize/${dealId}`),
     ]).then(([perf, opt]) => {
+      if (req !== detailReq.current) return
       setDealPerf(perf.performance || [])
       setDealRecs(opt.recommendations || [])
       setDealDeclineReasons(opt.decline_reasons || [])
-    }).catch(err => setLoadError(errorText(err)))
-      .finally(() => setDealDetailLoading(false))
+    }).catch(err => { if (req === detailReq.current) setLoadError(errorText(err)) })
+      .finally(() => { if (req === detailReq.current) setDealDetailLoading(false) })
   }, [])
 
   const retryLoad = () => {
@@ -352,6 +368,16 @@ export function App({ signedOutScreen, onSignedOut }: { signedOutScreen: Screen;
     setEditingBudget(false)
     setEditingDiscount(false)
   }, [loadDashboard])
+
+  // saveDollarField saves a typed dollar amount only when it reads exactly.
+  const saveDollarField = (dealId: number, field: string, typed: string) => {
+    const value = parseDollarsToCents(typed)
+    if (value === null) {
+      setEditError({ field, msg: `${DOLLARS_HINT}.` })
+      return
+    }
+    saveDealField(dealId, field, value)
+  }
 
   // Auth handlers
   const handleLogin = async (e: React.FormEvent) => {
@@ -389,14 +415,54 @@ export function App({ signedOutScreen, onSignedOut }: { signedOutScreen: Screen;
   }
 
   // Sign-out remounts the whole portal (see Root), which drops every piece of
-  // this session's state and ignores its late responses.
+  // this session's state and ignores its late responses. While the server is
+  // ending the session, and if it fails to, the portal stays locked: the
+  // account's data is not shown again until sign-out succeeds or the page is
+  // reloaded. A 401 means the session is already gone, which is success.
   const handleLogout = async () => {
-    await api('/brand/logout', { method: 'POST' }).catch(() => {})
-    onSignedOut('landing')
+    setSignOut('pending')
+    try {
+      await api('/brand/logout', { method: 'POST' })
+      onSignedOut('landing')
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) onSignedOut('landing')
+      else setSignOut(errorText(err))
+    }
+  }
+
+  // Resend the verify email; the server limits and deduplicates it.
+  const resendVerify = async () => {
+    setResendMsg('Sending...')
+    try {
+      const r = await api<{ sent: boolean; already_verified?: boolean }>('/brand/verify/resend', { method: 'POST' })
+      if (r.already_verified) {
+        setResendMsg('')
+        setUser(u => (u ? { ...u, verified: true } : u))
+      } else {
+        setResendMsg('Sent. Check your inbox.')
+        setUser(u => (u ? { ...u, verify_email_sent: true } : u))
+      }
+    } catch (err) {
+      setResendMsg(errorText(err))
+    }
   }
 
   if (loading) {
     return <div style={{ display: 'flex', justifyContent: 'center', alignItems: 'center', height: '100vh', fontFamily: FONT, color: TEXT_SEC }}>Loading...</div>
+  }
+
+  if (signOut) {
+    return (
+      <div role={signOut === 'pending' ? 'status' : 'alert'} style={{ display: 'flex', flexDirection: 'column', gap: '12px', justifyContent: 'center', alignItems: 'center', height: '100vh', fontFamily: FONT, color: TEXT, padding: '0 16px', textAlign: 'center' }}>
+        {signOut === 'pending' ? <div>Signing out...</div> : (
+          <>
+            <div>We could not sign you out: {signOut}</div>
+            <div style={{ color: TEXT_SEC, fontSize: '14px' }}>Your account stays hidden until sign-out finishes.</div>
+            <button onClick={handleLogout} style={primaryBtn}>Try again</button>
+          </>
+        )}
+      </div>
+    )
   }
 
   if (bootError) {
@@ -851,9 +917,9 @@ export function App({ signedOutScreen, onSignedOut }: { signedOutScreen: Screen;
                     <div style={{ display: 'flex', alignItems: 'center', gap: '4px', marginTop: '4px' }}>
                       <span style={{ fontFamily: FONT, fontSize: '18px', fontWeight: 700, color: TEXT }}>$</span>
                       <input type="number" value={editBudgetVal} onChange={e => setEditBudgetVal(e.target.value)} autoFocus
-                        onKeyDown={e => { if (e.key === 'Enter') saveDealField(deal.id, 'daily_budget_cents', Math.round(parseFloat(editBudgetVal) * 100)); if (e.key === 'Escape') { setEditingBudget(false); setEditError(null) } }}
+                        onKeyDown={e => { if (e.key === 'Enter') saveDollarField(deal.id, 'daily_budget_cents', editBudgetVal); if (e.key === 'Escape') { setEditingBudget(false); setEditError(null) } }}
                         style={{ ...inputStyle, padding: '4px 6px', fontSize: '18px', fontWeight: 700, width: '90px' }} />
-                      <button onClick={() => saveDealField(deal.id, 'daily_budget_cents', Math.round(parseFloat(editBudgetVal) * 100))} disabled={editSaving} style={{ ...smallBtn, color: BRAND }}>Save</button>
+                      <button onClick={() => saveDollarField(deal.id, 'daily_budget_cents', editBudgetVal)} disabled={editSaving} style={{ ...smallBtn, color: BRAND }}>Save</button>
                       <button onClick={() => { setEditingBudget(false); setEditError(null) }} style={{ ...smallBtn, color: TEXT_SEC }}>Cancel</button>
                     </div>
                   ) : (
@@ -873,9 +939,9 @@ export function App({ signedOutScreen, onSignedOut }: { signedOutScreen: Screen;
                     <div style={{ display: 'flex', alignItems: 'center', gap: '4px', marginTop: '4px' }}>
                       <span style={{ fontFamily: FONT, fontSize: '18px', fontWeight: 700, color: TEXT }}>$</span>
                       <input type="number" value={editDiscountVal} onChange={e => setEditDiscountVal(e.target.value)} autoFocus
-                        onKeyDown={e => { if (e.key === 'Enter') saveDealField(deal.id, 'discount_cents', Math.round(parseFloat(editDiscountVal) * 100)); if (e.key === 'Escape') { setEditingDiscount(false); setEditError(null) } }}
+                        onKeyDown={e => { if (e.key === 'Enter') saveDollarField(deal.id, 'discount_cents', editDiscountVal); if (e.key === 'Escape') { setEditingDiscount(false); setEditError(null) } }}
                         style={{ ...inputStyle, padding: '4px 6px', fontSize: '18px', fontWeight: 700, width: '90px' }} />
-                      <button onClick={() => saveDealField(deal.id, 'discount_cents', Math.round(parseFloat(editDiscountVal) * 100))} disabled={editSaving} style={{ ...smallBtn, color: BRAND }}>Save</button>
+                      <button onClick={() => saveDollarField(deal.id, 'discount_cents', editDiscountVal)} disabled={editSaving} style={{ ...smallBtn, color: BRAND }}>Save</button>
                       <button onClick={() => { setEditingDiscount(false); setEditError(null) }} style={{ ...smallBtn, color: TEXT_SEC }}>Cancel</button>
                     </div>
                   ) : (
@@ -1124,8 +1190,14 @@ export function App({ signedOutScreen, onSignedOut }: { signedOutScreen: Screen;
                 <div><span style={{ color: TEXT_SEC }}>Status:</span> <span style={{ color: BRAND, fontWeight: 600 }}>{user.verified ? 'Verified' : 'Unverified'}</span></div>
               </div>
               {!user.verified && (
-                <div style={{ fontFamily: FONT, fontSize: '13px', color: TEXT_SEC, marginTop: '12px' }}>
-                  Open the confirm link we emailed to {user.email}. Weekly recaps start once the address is confirmed.
+                <div style={{ fontFamily: FONT, fontSize: '13px', color: TEXT_SEC, marginTop: '12px', display: 'flex', gap: '8px', alignItems: 'center', flexWrap: 'wrap' }}>
+                  <span>
+                    {user.verify_email_sent
+                      ? `Open the confirm link we emailed to ${user.email}. Weekly recaps start once the address is confirmed.`
+                      : 'We could not send the confirm email yet. Use Resend email or contact support.'}
+                  </span>
+                  <button onClick={resendVerify} disabled={resendMsg === 'Sending...'} style={{ ...smallBtn, color: BRAND }}>Resend email</button>
+                  {resendMsg && <span role="status">{resendMsg}</span>}
                 </div>
               )}
             </div>
@@ -1231,25 +1303,37 @@ function CreateDealForm({ onCreated, onCancel }: { onCreated: () => void; onCanc
 
   const set = (key: string, val: string | number) => setForm(f => ({ ...f, [key]: val }))
   const setDollars = (key: keyof typeof money, val: string) => setMoney(m => ({ ...m, [key]: val }))
-  const tidyDollars = (key: keyof typeof money) => setMoney(m => {
-    const n = parseFloat(m[key])
-    return { ...m, [key]: Number.isFinite(n) ? n.toFixed(2) : m[key] }
-  })
-  const cents = (s: string) => { const n = parseFloat(s); return Number.isFinite(n) ? Math.round(n * 100) : 0 }
+  const tidyField = (key: keyof typeof money) => setMoney(m => ({ ...m, [key]: tidyDollars(m[key]) }))
   const isFullyFree = form.deal_type === 'fully_free'
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
     setError('')
+    // Every amount is read exactly or the form refuses it; an empty optional
+    // price means none. Nothing is guessed from a partial read.
+    const fields: [keyof typeof money, string, boolean][] = [
+      ['discount', 'Discount per swap', !isFullyFree],
+      ['budget', 'Total Budget', true],
+      ['offer_price', 'Your Price', false],
+      ['competitor_price', 'Competitor Price', false],
+      ['max_rebate', 'Most paid back per shopper', isFullyFree],
+    ]
+    const c: Partial<Record<keyof typeof money, number>> = {}
+    for (const [key, label, required] of fields) {
+      if (!required && money[key].trim() === '') { c[key] = 0; continue }
+      const v = parseDollarsToCents(money[key])
+      if (v === null) { setError(`${label}: ${DOLLARS_HINT}.`); return }
+      c[key] = v
+    }
     setSubmitting(true)
     const body = {
       ...form,
       // A free trial's shown amount is its rebate; the server fills it in.
-      discount_cents: isFullyFree ? 0 : cents(money.discount),
-      daily_budget_cents: cents(money.budget),
-      offer_price_cents: cents(money.offer_price),
-      competitor_price_cents: cents(money.competitor_price),
-      max_rebate_cents: isFullyFree ? cents(money.max_rebate) : 0,
+      discount_cents: isFullyFree ? 0 : c.discount,
+      daily_budget_cents: c.budget,
+      offer_price_cents: c.offer_price,
+      competitor_price_cents: c.competitor_price,
+      max_rebate_cents: isFullyFree ? c.max_rebate : 0,
     }
     try {
       await api('/brand/deals', { method: 'POST', body: JSON.stringify(body) })
@@ -1312,20 +1396,20 @@ function CreateDealForm({ onCreated, onCancel }: { onCreated: () => void; onCanc
           {!isFullyFree && (
             <div>
               <label style={labelStyle}>Discount per swap ($)</label>
-              <input type="text" inputMode="decimal" value={money.discount} onChange={e => setDollars('discount', e.target.value)} onBlur={() => tidyDollars('discount')} style={inputStyle} />
+              <input type="text" inputMode="decimal" value={money.discount} onChange={e => setDollars('discount', e.target.value)} onBlur={() => tidyField('discount')} style={inputStyle} />
             </div>
           )}
           <div>
             <label style={labelStyle}>Total Budget ($)</label>
-            <input type="text" inputMode="decimal" value={money.budget} onChange={e => setDollars('budget', e.target.value)} onBlur={() => tidyDollars('budget')} style={inputStyle} />
+            <input type="text" inputMode="decimal" value={money.budget} onChange={e => setDollars('budget', e.target.value)} onBlur={() => tidyField('budget')} style={inputStyle} />
           </div>
           <div>
             <label style={labelStyle}>Your Price ($)</label>
-            <input type="text" inputMode="decimal" value={money.offer_price} onChange={e => setDollars('offer_price', e.target.value)} onBlur={() => tidyDollars('offer_price')} style={inputStyle} placeholder="0.00" />
+            <input type="text" inputMode="decimal" value={money.offer_price} onChange={e => setDollars('offer_price', e.target.value)} onBlur={() => tidyField('offer_price')} style={inputStyle} placeholder="0.00" />
           </div>
           <div>
             <label style={labelStyle}>Competitor Price ($)</label>
-            <input type="text" inputMode="decimal" value={money.competitor_price} onChange={e => setDollars('competitor_price', e.target.value)} onBlur={() => tidyDollars('competitor_price')} style={inputStyle} placeholder="0.00" />
+            <input type="text" inputMode="decimal" value={money.competitor_price} onChange={e => setDollars('competitor_price', e.target.value)} onBlur={() => tidyField('competitor_price')} style={inputStyle} placeholder="0.00" />
           </div>
           </div>
           <div style={{ fontFamily: FONT, fontSize: '12px', color: TEXT_SEC, marginTop: '8px', lineHeight: 1.4 }}>
@@ -1359,7 +1443,7 @@ function CreateDealForm({ onCreated, onCancel }: { onCreated: () => void; onCanc
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '16px', marginTop: '16px' }}>
             <div>
               <label style={labelStyle}>Most paid back per shopper ($)</label>
-              <input type="text" inputMode="decimal" value={money.max_rebate} onChange={e => setDollars('max_rebate', e.target.value)} onBlur={() => tidyDollars('max_rebate')} required style={inputStyle} placeholder="e.g. 3.49" />
+              <input type="text" inputMode="decimal" value={money.max_rebate} onChange={e => setDollars('max_rebate', e.target.value)} onBlur={() => tidyField('max_rebate')} required style={inputStyle} placeholder="e.g. 3.49" />
             </div>
             <div>
               <label style={labelStyle}>Product UPC</label>

@@ -78,7 +78,10 @@ All routes prefixed with `/brand/`:
 | POST | `/brand/register` | Create brand account |
 | POST | `/brand/login` | Sign in |
 | POST | `/brand/logout` | Sign out |
-| GET | `/brand/me` | Current user + balance |
+| GET | `/brand/me` | Current user + balance (`verified`, `verify_email_sent`) |
+| GET, POST | `/brand/verify?token=` | From the verify email: GET shows a "Confirm my email" button, POST confirms |
+| POST | `/brand/verify/resend` | Resend the verify email (signed in; 3 per hour, not within 10 minutes) |
+| GET, POST | `/brand/unsubscribe?b=&s=` | Signed recap unsubscribe, no login: GET shows the button, POST opts out |
 | GET | `/brand/dashboard` | Aggregate metrics (deals, swaps, spend) |
 | GET | `/brand/deals` | List brand's deals with stats |
 | POST | `/brand/deals` | Create a deal |
@@ -94,7 +97,8 @@ All routes prefixed with `/brand/`:
 - Inline styles (same as consumer app — no CSS-in-JS libraries)
 - Functional components with hooks
 - `api<T>()` helper for typed fetch calls
-- Error handling: catch → display in form, `UNAUTHORIZED` → redirect to login
+- Error handling: catch → display in form or in the screen's alert with Try again. A 401 during a signed-in session returns to the login screen (`onAuthLost`); sign-out remounts the app through `Root` so nothing from the old session stays in memory, and the portal stays locked if sign-out fails
+- Dollar inputs are plain text, read with `parseDollarsToCents` (`money.ts`), never `parseFloat`
 
 ### Component Structure
 - Keep App.tsx as the router/layout shell
