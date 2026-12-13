@@ -16,6 +16,10 @@ const BG = '#FAFAFA'
 const ERROR = '#D32F2F'
 const FONT = "'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif"
 
+// The one price, as the ledger charges it (owner decision 2026-12-13). Every pricing line in
+// the portal says exactly this; there are no tiers and no receipt premium.
+const BILLING_TERMS = '$1.50 when a shopper accepts your swap, plus their rebate, held from your funds and paid only after their receipt proves the purchase. Unused holds come back to you.'
+
 // =============================================================================
 // TYPES
 // =============================================================================
@@ -527,13 +531,6 @@ export function App({ signedOutScreen, onSignedOut }: { signedOutScreen: Screen;
               </div>
             </div>
 
-            {/* Social proof strip */}
-            <div style={{ backgroundColor: BRAND_LIGHT, padding: '16px 24px', textAlign: 'center', borderTop: `1px solid ${BORDER}`, borderBottom: `1px solid ${BORDER}` }}>
-              <div style={{ fontFamily: FONT, fontSize: '14px', color: BRAND, fontWeight: 600 }}>
-                Founding brand pricing: <span style={{ textDecoration: 'line-through', opacity: 0.6 }}>$1.50</span> $1.00/swap &mdash; first 10 brands only
-              </div>
-            </div>
-
             {/* Value props */}
             <div style={{ maxWidth: '800px', margin: '0 auto', padding: '48px 24px' }}>
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '24px', textAlign: 'left' }}>
@@ -579,20 +576,9 @@ export function App({ signedOutScreen, onSignedOut }: { signedOutScreen: Screen;
             <div style={{ maxWidth: '800px', margin: '0 auto', padding: '48px 24px', textAlign: 'center' }}>
               <h2 style={{ fontFamily: FONT, fontSize: '28px', fontWeight: 700, color: TEXT, marginBottom: '8px' }}>Simple, Transparent Pricing</h2>
               <p style={{ fontFamily: FONT, fontSize: '16px', color: TEXT_SEC, marginBottom: '32px' }}>No setup fees. No monthly minimums. Pre-fund your account and pay per accepted swap.</p>
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '16px' }}>
-                {[
-                  { tier: 'Economy', price: '$1.00', desc: 'Staples & basics (bread, milk, eggs)', color: BRAND_LIGHT },
-                  { tier: 'Standard', price: '$1.50', desc: 'Condiments, snacks, beverages', color: BRAND_LIGHT },
-                  { tier: 'Premium', price: '$2.50', desc: 'Organic, specialty, health foods', color: BRAND_LIGHT },
-                ].map(t => (
-                  <div key={t.tier} style={{ padding: '24px', backgroundColor: WHITE, borderRadius: '12px', border: `1px solid ${BORDER}` }}>
-                    <div style={{ fontFamily: FONT, fontSize: '13px', fontWeight: 600, color: BRAND, textTransform: 'uppercase', letterSpacing: '0.5px' }}>{t.tier}</div>
-                    <div style={{ fontFamily: FONT, fontSize: '32px', fontWeight: 700, color: TEXT, margin: '8px 0' }}>{t.price}<span style={{ fontSize: '14px', fontWeight: 400, color: TEXT_SEC }}>/swap</span></div>
-                    <div style={{ fontFamily: FONT, fontSize: '13px', color: TEXT_SEC, lineHeight: 1.4 }}>{t.desc}</div>
-                  </div>
-                ))}
+              <div style={{ padding: '24px', backgroundColor: WHITE, borderRadius: '12px', border: `1px solid ${BORDER}`, fontFamily: FONT, fontSize: '16px', color: TEXT, lineHeight: 1.5 }}>
+                You pay {BILLING_TERMS}
               </div>
-              <div style={{ fontFamily: FONT, fontSize: '13px', color: TEXT_SEC, marginTop: '16px' }}>Receipt-verified purchases: +$1.00/swap premium for confirmed attribution</div>
             </div>
 
             {/* CTA */}
@@ -1430,7 +1416,7 @@ function CreateDealForm({ onCreated, onCancel }: { onCreated: () => void; onCanc
           </div>
           </div>
           <div style={{ fontFamily: FONT, fontSize: '12px', color: TEXT_SEC, marginTop: '8px', lineHeight: 1.4 }}>
-            Pricing tier is auto-assigned based on product category. Discount is the amount the shopper saves by accepting your swap.
+            You pay {BILLING_TERMS} Discount is the amount the shopper saves by accepting your swap.
           </div>
         </div>
 
@@ -1664,7 +1650,7 @@ function DepositForm({ user, onDeposited, onCancel }: { user: BrandUser | null; 
           ))}
         </div>
         <input id="field-deposit-amount" type="number" value={amount} onChange={e => setAmount(parseInt(e.target.value) || 0)} min={50} style={{ ...inputStyle, marginTop: '12px' }} />
-        <p style={{ fontFamily: FONT, fontSize: '13px', color: TEXT_SEC, marginTop: '8px' }}>Minimum deposit: $50. Funds are used to pay for accepted swaps at {formatCents(150)}/swap.</p>
+        <p style={{ fontFamily: FONT, fontSize: '13px', color: TEXT_SEC, marginTop: '8px' }}>Minimum deposit: $50. You pay {BILLING_TERMS}</p>
         <button type="submit" disabled={submitting || amount < 50} style={{ ...primaryBtn, marginTop: '16px', width: '100%', padding: '12px', opacity: (submitting || amount < 50) ? 0.7 : 1 }}>
           {submitting ? 'Processing...' : `Deposit ${formatCents(amount * 100)}`}
         </button>
