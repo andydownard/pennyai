@@ -310,6 +310,42 @@ func TestFable_StaleDeviceTripFallsBackInsteadOf404(t *testing.T) {
 	}
 }
 
+// A receipt that arrives more than a day past the deadline proves nothing,
+// once the hold is released: only trip_id IS NULL skips the trip window, and
+// no trip id a device sends can make a new receipt one saved before trips.
+func TestFable_LateReceiptProvesNothing(t *testing.T) {
+	server := newTestServer(t)
+	enhanced := fbStubScan(server)
+	_, brandID := mlFundedBrand(t, server, "late@fb.com", 50000)
+	dealID := mlSkuDeal(t, server, brandID, 200, 100000)
+	s := reb10Shoppers(t, server, dealID, 1)[0]
+	fbAcceptAll(t, server, dealID, []reb10Shopper{s})
+	ev := mlEventID(t, server, dealID, s.id)
+	server.db.Exec("UPDATE list_items SET checked = 1 WHERE id = ?", s.itemID)
+	if rr := doRequest(server.handleListClear, "POST", "/api/list/clear", nil, s.cookies); rr.Code != 200 {
+		t.Fatalf("clear: %d %s", rr.Code, rr.Body.String())
+	}
+	// Ten days pass: the seven-day window ended three days ago.
+	server.db.Exec("UPDATE swap_events SET created_at = NOW() - INTERVAL '10 days' WHERE id = ?", ev)
+	server.db.Exec("UPDATE trip_swaps SET accepted_at = NOW() - INTERVAL '10 days', deadline = NOW() - INTERVAL '3 days' WHERE swap_event_id = ?", ev)
+	server.db.Exec("UPDATE brand_transactions SET hold_expires_at = NOW() - INTERVAL '3 days' WHERE swap_event_id = ? AND type = 'rebate_hold'", ev)
+	if n := server.releaseExpiredLedgerHolds(0); n != 1 {
+		t.Fatalf("expired hold not released: %d", n)
+	}
+	if out := fbScan(server, s.cookies, "late-receipt", 0); out["_code"] != float64(201) {
+		t.Fatalf("scan = %v", out)
+	}
+	r := <-enhanced
+	fbPaperReceipt(t, server, r)
+	server.db.Exec("UPDATE receipts SET transaction_date = to_char(NOW() - INTERVAL '4 days', 'YYYY-MM-DD') WHERE id = ?", r)
+	if n := server.verifySwapPurchases(s.id, r); n != 0 {
+		t.Fatalf("a receipt three days past the deadline proved %d swaps", n)
+	}
+	if paid := fbRebatesPaid(t, server, dealID); paid != 0 {
+		t.Fatalf("a late receipt paid %d rebates", paid)
+	}
+}
+
 func TestFable_TripIDZeroIsNotLegacy(t *testing.T) {
 	f := newReceiptFixture(t)
 	f.accept(t, f.userID, f.deal(t, "Oatly", "Oat Milk", "", "sku_swap", 0))
