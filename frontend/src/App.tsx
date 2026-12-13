@@ -39,6 +39,8 @@ import { PennyBar } from './components/PennyBar'
 import { NPSSurveyModal } from './components/NPSSurveyModal'
 import { track, identify } from './analytics'
 import { TripPlannerSheet, type ShoppingTrip } from './components/TripPlannerSheet'
+import { StoreMode } from './components/StoreMode'
+import { syncStatusText } from './offlineQueue'
 import { DietarySheet } from './components/DietarySheet'
 import { ItemEditSheet } from './components/ItemEditSheet'
 import { SettingsScreen } from './components/SettingsScreen'
@@ -85,7 +87,7 @@ import {
 // =============================================================================
 
 // The screens the app can show
-type Screen = 'login' | 'home' | 'profile' | 'settings' | 'settings-share' | 'admin' | 'shared-list' | 'help' | 'earnings' | 'receipts' | 'saved-lists'
+type Screen = 'login' | 'home' | 'profile' | 'settings' | 'settings-share' | 'admin' | 'shared-list' | 'help' | 'earnings' | 'receipts' | 'saved-lists' | 'store'
 
 // Declare gtag for TypeScript
 declare function gtag(...args: unknown[]): void
@@ -106,6 +108,7 @@ const SCREEN_PATHS: Record<Screen, string> = {
   earnings: '/earnings',
   receipts: '/receipts',
   'saved-lists': '/saved-lists',
+  store: '/store',
 }
 
 // Screens that draw the toast themselves, so withFeedbackFAB must not draw a second one.
@@ -125,6 +128,7 @@ const SCREEN_TITLES: Record<Screen, string> = {
   earnings: 'Earnings — Groflo',
   receipts: 'Receipts — Groflo',
   'saved-lists': 'My Lists — Groflo',
+  store: 'At the store — Groflo',
 }
 
 const PATH_TO_SCREEN: Record<string, Screen> = {
@@ -148,6 +152,7 @@ const PATH_TO_SCREEN: Record<string, Screen> = {
   '/earnings': 'earnings',
   '/receipts': 'receipts',
   '/saved-lists': 'saved-lists',
+  '/store': 'store',
 }
 
 // Screens a signed-out visitor sees. Never a post-sign-in destination.
@@ -395,6 +400,8 @@ function AppInner() {
   const [isAdmin, setIsAdmin] = useState(false)
   const [canSubmitFeedback, setCanSubmitFeedback] = useState(false)
   const [currentUserId, setCurrentUserId] = useState<string | null>(null)
+  // The check-off queue is kept per account and household (Build requirement 7).
+  const [householdId, setHouseholdId] = useState<number | null>(null)
 
   // --- NPS state ---
   const [showNPS, setShowNPS] = useState(false)
@@ -496,7 +503,7 @@ function AppInner() {
     newItemIds, setNewItemIds,
     newItemTimerRef,
     deptRefs,
-    pendingToggleCount,
+    pendingToggleCount, syncWaiting, justSynced, dropOfflineQueue,
     sortItems,
     reloadList, openDetail, openDetailFromReview, closeEditSheet,
     handleEditSave, handleEditDelete,
@@ -505,6 +512,7 @@ function AppInner() {
     handleClearList, handleDeptClick,
   } = useListState({
     currentUserId,
+    householdId,
     showToast: (msg, type) => { if (type === 'error') haptic.error(); _showToast(msg, type) },
     showChimeIn: (...args) => showChimeInRef.current(...args),
     typePennyHome: (...args) => typePennyHomeRef.current(...args),
@@ -981,6 +989,7 @@ function AppInner() {
     if (me.is_admin) setIsAdmin(true)
     if (me.can_submit_feedback) setCanSubmitFeedback(true)
     if (me.user_id) { setCurrentUserId(me.user_id); identify(me.user_id) }
+    if (me.household_id != null) setHouseholdId(me.household_id)
     if (me.login_count != null) setLoginCount(me.login_count)
     if (me.name) {
       const parts = me.name.split(' ')
@@ -1252,6 +1261,9 @@ function AppInner() {
   // old one is read again: the list, who shares it, and the stream that carries their changes
   // (the server binds a stream to the household as of the moment it connects).
   const refreshAfterHouseholdChange = () => {
+    // Check-offs queued for the old household are dropped, never sent; then learn the new one.
+    void dropOfflineQueue()
+    fetchAPI<MeResponse>('/auth/me').then(me => { if (me?.household_id != null) setHouseholdId(me.household_id) }).catch(() => {})
     reloadList().catch(() => {})
     loadSettings()
     setSseEpoch(e => e + 1)
@@ -2049,7 +2061,7 @@ function AppInner() {
 
   const getActiveNav = (s: Screen): NavScreen => {
     switch (s) {
-      case 'home': case 'earnings': case 'receipts': return 'home'
+      case 'home': case 'earnings': case 'receipts': case 'store': return 'home'
       case 'saved-lists': return 'saved-lists'
       case 'settings': return 'settings'
       case 'settings-share': return 'settings-share'
@@ -2463,6 +2475,25 @@ function AppInner() {
   // RECEIPTS SCREEN
   // =========================================================================
 
+  if (screen === 'store') {
+    return (
+      <ScreenTransition style={transitionStyle}>
+        <StoreMode
+          items={items}
+          storeName={activeStore}
+          onToggle={handleToggle}
+          onBack={() => setScreen('home')}
+          onDone={() => setScreen('receipts')}
+          onOpen={() => { reloadList().catch(() => {}) }}
+          pendingCount={pendingToggleCount}
+          syncWaiting={syncWaiting}
+          justSynced={justSynced}
+          isOffline={isOffline}
+        />
+      </ScreenTransition>
+    )
+  }
+
   if (screen === 'receipts') {
     return withFeedbackFAB(
       <ScreenTransition style={transitionStyle}>
@@ -2620,16 +2651,14 @@ function AppInner() {
         </div>
       )}
 
-      {/* Offline indicator */}
-      {isOffline && (
-        <div style={{
-          flexShrink: 0, padding: '6px 16px', backgroundColor: 'var(--warning-bg, #FEF3C7)',
-          textAlign: 'center', fontFamily: FONT, fontSize: FONT_2XS, color: 'var(--warning, #92400E)',
+      {/* Offline / sync line: the same words as Store Mode. "All changes synced." only after the server confirmed. */}
+      {(isOffline || syncWaiting || justSynced) && (
+        <div role="status" aria-live="polite" style={{
+          flexShrink: 0, padding: '6px 16px', backgroundColor: isOffline || syncWaiting ? 'var(--warning-bg, #FEF3C7)' : 'var(--success-bg)',
+          textAlign: 'center', fontFamily: FONT, fontSize: FONT_2XS, color: isOffline || syncWaiting ? 'var(--warning, #92400E)' : 'var(--success)',
           fontWeight: 500,
         }}>
-          {pendingToggleCount > 0
-            ? `You're offline — ${pendingToggleCount} change${pendingToggleCount > 1 ? 's' : ''} will sync when you're back`
-            : "You're offline — changes will sync when you're back"}
+          {syncStatusText({ waiting: isOffline || syncWaiting, justSynced, count: pendingToggleCount })}
         </div>
       )}
 
@@ -3158,6 +3187,23 @@ function AppInner() {
           showToast={showToast}
           onDismiss={() => setPostSwapShare(null)}
         />
+      )}
+
+      {/* Store Mode entry, in the thumb zone just above Penny's bar */}
+      {!keyboardOpen && items.some(i => !i.checked) && (
+        <div style={{ flexShrink: 0, padding: '8px 16px', backgroundColor: 'var(--surface)', borderTop: '1px solid var(--border)' }}>
+          <button
+            onClick={() => setScreen('store')}
+            style={{
+              ...buttons.reset, width: '100%', minHeight: '48px', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '8px',
+              fontFamily: FONT, fontSize: FONT_BASE, fontWeight: 600, color: 'var(--brand)',
+              border: '1.5px solid var(--brand)', borderRadius: '12px',
+            }}
+          >
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M3 9h18l-1.5 10.5a2 2 0 0 1-2 1.5h-11a2 2 0 0 1-2-1.5z" /><path d="M8 9l4-6 4 6" /></svg>
+            I'm at the store
+          </button>
+        </div>
       )}
 
       {/* Penny text + disambiguation + chat input */}
