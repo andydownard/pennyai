@@ -2211,7 +2211,7 @@ const captionStyle: React.CSSProperties = {
 }
 
 const eyebrowStyle: React.CSSProperties = {
-  fontFamily: FONT, fontSize: '12px', fontWeight: 600, color: TEXT_SEC, letterSpacing: '0.5px', textTransform: 'uppercase',
+  fontFamily: FONT, fontSize: '13px', fontWeight: 600, color: TEXT_SEC, letterSpacing: '0.5px', textTransform: 'uppercase',
 }
 
 // The deal page's buttons: 44px tall, the primary filled, the other outlined.
@@ -2225,7 +2225,7 @@ const outlineBtn: React.CSSProperties = {
 }
 
 const statementTh: React.CSSProperties = {
-  textAlign: 'left', padding: '10px 20px', fontSize: '12px', fontWeight: 600, color: TEXT_SEC, letterSpacing: '0.5px', textTransform: 'uppercase',
+  textAlign: 'left', padding: '10px 20px', fontSize: '13px', fontWeight: 600, color: TEXT_SEC, letterSpacing: '0.5px', textTransform: 'uppercase',
 }
 
 const statementTd: React.CSSProperties = {
