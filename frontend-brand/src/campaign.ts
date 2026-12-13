@@ -160,13 +160,27 @@ export interface PreviewDeal {
   competitor_price_cents?: number
 }
 
+// formatReceiptBy writes a receipt deadline as the shopper's card does: "Sat,
+// Dec 19", with the time when it is under two days away; '' when there is no
+// usable date.
+export function formatReceiptBy(iso: string | undefined, now: Date = new Date()): string {
+  if (!iso) return ''
+  const d = new Date(iso)
+  if (isNaN(d.getTime())) return ''
+  const day = d.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' })
+  if (d.getTime() - now.getTime() >= 48 * 3600 * 1000) return day
+  return `${day} at ${d.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })}`
+}
+
 // swapPreview writes the swap card a shopper sees for this deal, in the
 // shopper app's words: the sponsor, the product, what it replaces, the price
-// line and the answer to "Why this?".
-export function swapPreview(d: PreviewDeal, holdCapCents: number) {
+// line (with the deadline a shopper who swaps now is given, receiptBy) and
+// the answer to "Why this?".
+export function swapPreview(d: PreviewDeal, holdCapCents: number, receiptBy?: string, now: Date = new Date()) {
   const list = (parts: (string | false | undefined)[]) => parts.filter(Boolean).join(', ')
   const offerPrice = d.offer_price_cents ?? 0
   const competitorPrice = d.competitor_price_cents ?? 0
+  const by = formatReceiptBy(receiptBy, now)
   return {
     sponsor: `Sponsored · ${d.offer_brand}`,
     name: list([`${d.offer_brand} ${d.offer_product}`, d.offer_size]),
@@ -174,6 +188,7 @@ export function swapPreview(d: PreviewDeal, holdCapCents: number) {
     price: [
       offerPrice > 0 && `Pay ${formatCents(offerPrice)} at the store.`,
       holdCapCents > 0 && `Up to ${formatCents(holdCapCents)} back after Penny checks your receipt.`,
+      holdCapCents > 0 && by && `Add it by ${by}.`,
     ].filter(Boolean).join(' '),
     why: `${d.competitor_product} is on your list. ${d.offer_brand} pays Groflo when you swap. Brands never see your name or your list.`,
   }

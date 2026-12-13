@@ -36,6 +36,7 @@ type campaignStatement struct {
 	Funded             bool           `json:"funded"`
 	PausedForFunds     bool           `json:"paused_for_funds"`
 	OutOfBudget        bool           `json:"out_of_budget"`
+	ReceiptBy          string         `json:"receipt_by"`
 	Accepted           *int           `json:"accepted"`
 	Proven             *int           `json:"proven"`
 	CostPerProvenCents *int           `json:"cost_per_proven_cents"`
@@ -288,6 +289,29 @@ func TestCampaign_OutOfBudgetUntilTheBudgetIsRaised(t *testing.T) {
 	if st, _ := campaignGet(t, server, cookie, dealID); st.OutOfBudget {
 		t.Error("budget raised, still out of budget")
 	}
+}
+
+// The shopper preview's "Add it by" is the deadline a shopper who swaps now
+// would see (swapReceiptBy, the rule the shopper's card uses): the deal's
+// receipt window, never after the deal ends.
+func TestCampaign_PreviewReceiptDeadline(t *testing.T) {
+	server := newTestServer(t)
+	cookie, brandID := mlFundedBrand(t, server, "deadline@camp.com", 0)
+	dealID := mlSkuDeal(t, server, brandID, 200, 0)
+	near := func(got string, want time.Time) {
+		t.Helper()
+		at, err := time.Parse(time.RFC3339, got)
+		if err != nil || at.Sub(want) > time.Minute || want.Sub(at) > time.Minute {
+			t.Errorf("receipt_by %q (%v), want about %s", got, err, want.Format(time.RFC3339))
+		}
+	}
+	st, _ := campaignGet(t, server, cookie, dealID)
+	near(st.ReceiptBy, time.Now().Add(7*24*time.Hour)) // the default 7-day window
+
+	ends := time.Now().UTC().Add(2 * 24 * time.Hour).Truncate(time.Second)
+	server.db.Exec("UPDATE brand_deals SET ends_at = ? WHERE id = ?", ends.Format(time.RFC3339), dealID)
+	st, _ = campaignGet(t, server, cookie, dealID)
+	near(st.ReceiptBy, ends)
 }
 
 // A statement shows one deal of one brand: another deal's money stays off it,

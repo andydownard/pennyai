@@ -892,9 +892,11 @@ func (s *Server) handleBrandStatement(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var funded, hasRoom bool
-	var holdCap int
+	var holdCap, graceDays int
+	var dealType, endsAt string
 	if err := s.db.QueryRow("SELECT "+dealFundedSQL+", "+dealHasRoomSQL("brand_deals")+", "+dealHoldCapSQL("brand_deals")+
-		" FROM brand_deals WHERE id = ? AND brand_user_id = ?", dealID, brandID).Scan(&funded, &hasRoom, &holdCap); err != nil {
+		", deal_type, receipt_grace_days, COALESCE(ends_at, '') FROM brand_deals WHERE id = ? AND brand_user_id = ?",
+		dealID, brandID).Scan(&funded, &hasRoom, &holdCap, &dealType, &graceDays, &endsAt); err != nil {
 		writeNotFound(w, "Deal not found")
 		return
 	}
@@ -953,7 +955,10 @@ func (s *Server) handleBrandStatement(w http.ResponseWriter, r *http.Request) {
 		"hold_cap_cents":     holdCap,
 		"paused_for_funds":   s.config.BrandFundsRequired && !funded,
 		"out_of_budget":      !hasRoom, // the deal's budget has no room for one more swap: it is not offered
-		"lines":              lines,
+		// The receipt deadline a shopper who swaps now is shown, for the
+		// portal's preview of the shopper's card.
+		"receipt_by": swapReceiptBy(time.Now().UTC(), dealType, graceDays, endsAt).Format(time.RFC3339),
+		"lines":      lines,
 		// nil (null) when under minAggregateShoppers: withheld.
 		"accepted":              accepted,
 		"proven":                proven,

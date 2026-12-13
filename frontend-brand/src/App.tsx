@@ -109,6 +109,7 @@ interface Statement extends Results {
   funded: boolean // the brand's funds cover one fee plus one hold
   paused_for_funds: boolean
   out_of_budget: boolean // the deal's budget has no room for one more swap
+  receipt_by: string // RFC 3339: the receipt deadline a shopper who swaps now is given
   lines: StatementLine[]
 }
 
@@ -1700,7 +1701,7 @@ function DealCampaign({ deal, statement, funding, paymentReceived, pausing, onBa
     oneSwapCents: st ? st.swap_fee_cents + st.hold_cap_cents : 0,
   })
   const results = st ? resultFigures(st) : null
-  const preview = st ? swapPreview(deal, st.hold_cap_cents) : null
+  const preview = st ? swapPreview(deal, st.hold_cap_cents, st.receipt_by) : null
   const lines = st ? (allLines ? st.lines : st.lines.slice(0, 10)) : []
 
   const pay = (e: React.FormEvent) => {

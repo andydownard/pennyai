@@ -92,7 +92,7 @@ All routes prefixed with `/brand/`:
 | GET | `/brand/category-intel/:category` | Competitive intel for a category |
 | GET | `/brand/transactions` | Transaction history |
 | GET | `/brand/funding` | The brand's funds, one pool for all its deals: `collected_cents`, `spent_cents` (`fees_cents` + `rebates_paid_cents`), `held_cents`, `owed_cents`, `available_cents` |
-| GET | `/brand/statement?deal_id=N` | One deal's money: `lines` (one per money event, newest first, with `change_cents` to the brand's funds), `swap_fee_cents`, `hold_cap_cents`, `funded`, `paused_for_funds`, `out_of_budget`, and `accepted`, `proven`, `cost_per_proven_cents` (null when under 5 shoppers) |
+| GET | `/brand/statement?deal_id=N` | One deal's money: `lines` (one per money event, newest first, with `change_cents` to the brand's funds), `swap_fee_cents`, `hold_cap_cents`, `funded`, `paused_for_funds`, `out_of_budget`, `receipt_by` (the deadline a shopper who swaps now is given, `swapReceiptBy`), and `accepted`, `proven`, `cost_per_proven_cents` (null when under 5 shoppers) |
 | POST | `/brand/deposit` | Add funds (Stripe Checkout). `Idempotency-Key` header required; optional `deal_id` puts the deposit on that deal's statement, and Checkout then returns to `?deposit=success&deal_id=N` |
 
 ## Coding Standards

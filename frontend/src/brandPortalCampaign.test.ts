@@ -4,7 +4,7 @@
 import { describe, it, expect } from 'vitest'
 import { formatCents, formatChange } from '../../frontend-brand/src/money'
 import {
-  statementRow, formatWhen, billingLine, campaignBanner, resultFigures, swapPreview,
+  statementRow, formatWhen, billingLine, campaignBanner, resultFigures, swapPreview, formatReceiptBy,
   type StatementLine,
 } from '../../frontend-brand/src/campaign'
 
@@ -158,13 +158,23 @@ describe('brand portal swap preview', () => {
   }
 
   it("matches the shopper's card", () => {
-    expect(swapPreview(deal, 400)).toEqual({
+    const now = new Date('2026-12-12T18:00:00Z')
+    expect(swapPreview(deal, 400, '2026-12-19T18:00:00Z', now)).toEqual({
       sponsor: "Sponsored · Sir Kensington's",
       name: "Sir Kensington's Classic Mayonnaise, 12 oz",
       instead: "Instead of Hellmann's, 12 oz, $4.29",
-      price: 'Pay $5.49 at the store. Up to $4.00 back after Penny checks your receipt.',
+      price: 'Pay $5.49 at the store. Up to $4.00 back after Penny checks your receipt. Add it by Sat, Dec 19.',
       why: "Hellmann's is on your list. Sir Kensington's pays Groflo when you swap. Brands never see your name or your list.",
     })
+  })
+
+  it('writes the deadline as the shopper card does', () => {
+    const now = new Date('2026-12-12T18:00:00Z')
+    expect(formatReceiptBy('2026-12-19T18:00:00Z', now)).toBe('Sat, Dec 19')
+    expect(formatReceiptBy('2026-12-13T18:00:00Z', now)).toMatch(/^Sun, Dec 13 at \d{1,2}:\d{2} [AP]M$/)
+    expect(formatReceiptBy('', now)).toBe('')
+    expect(formatReceiptBy('soon', now)).toBe('')
+    expect(swapPreview(deal, 400, 'soon', now).price).toBe('Pay $5.49 at the store. Up to $4.00 back after Penny checks your receipt.')
   })
 
   it('leaves out what the deal does not say', () => {
