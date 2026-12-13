@@ -306,3 +306,53 @@ func TestTestPostgresScript_SummaryCountsBadChunks(t *testing.T) {
 		t.Errorf("a silent death is neither a failing test nor a panic, but it is a bad chunk:\n%s", out)
 	}
 }
+
+// Negative: the script used to `rm -rf` whatever folder it was given. It now makes a fresh
+// child folder inside it and writes only there, so files already in the folder survive.
+func TestTestPostgresScript_NeverDeletesTheCallersFolder(t *testing.T) {
+	opsRequireTools(t, "bash", "xargs", "split", "paste")
+	src := opsRepoFile(t, "scripts/test-postgres.sh")
+	if strings.Contains(src, `rm -rf "$OUT"`) {
+		t.Error("the script still removes a caller-supplied folder")
+	}
+
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "scripts"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	script := filepath.Join(root, "scripts", "test-postgres.sh")
+	if err := os.WriteFile(script, []byte(src), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir()
+	suite := filepath.Join(bin, "suite-src")
+	if err := os.WriteFile(suite, []byte(opsFakeSuite(`echo PASS; exit 0`)), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(bin, "go"), []byte(opsFakeGo), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	callers := t.TempDir()
+	keep := filepath.Join(callers, "precious.txt")
+	if err := os.WriteFile(keep, []byte("keep me"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	cmd := exec.Command("bash", script, callers)
+	cmd.Dir = root
+	cmd.Env = append(os.Environ(), "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"), "FAKE_SUITE_SRC="+suite)
+	out, code := opsRun(cmd)
+	if code != 0 {
+		t.Fatalf("exit %d:\n%s", code, out)
+	}
+	if b, err := os.ReadFile(keep); err != nil || string(b) != "keep me" {
+		t.Fatalf("a file already in the caller's folder was removed or changed: %v", err)
+	}
+	logs, _ := filepath.Glob(filepath.Join(callers, "*", "all.log"))
+	if len(logs) != 1 {
+		t.Errorf("want the logs in one fresh child folder of %s, found %v:\n%s", callers, logs, out)
+	}
+	if _, err := os.Stat(filepath.Join(callers, "all.log")); err == nil {
+		t.Error("the logs were written straight into the caller's folder, not a child")
+	}
+}
