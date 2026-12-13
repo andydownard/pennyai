@@ -62,6 +62,7 @@ func reb11PeanutDeal(t *testing.T, server *Server) {
 func TestREB11_OfferPathUsesFilter(t *testing.T) {
 	server := newTestServer(t)
 	server.db.Exec("INSERT INTO users (id, penny_slider) VALUES ('user-1', 0)")
+	server.db.Exec("UPDATE users SET penny_deals = 1") // Show sponsored deals on (raw test insert skips new-user init)
 	server.db.Exec(`INSERT INTO user_dietary_profiles (user_id, allergens, diets) VALUES ('user-1', '["peanuts"]', '[]')`)
 	reb11PeanutDeal(t, server)
 	server.db.Exec("INSERT INTO list_items (id, user_id, name, department, checked) VALUES (1, 'user-1', 'Granola', 'Pantry & Dry Goods', 0)")
@@ -76,7 +77,9 @@ func TestREB11_HouseholdMemberAllergenBlocks(t *testing.T) {
 	server := newTestServer(t)
 	server.db.Exec("INSERT INTO households (id) VALUES (1)")
 	server.db.Exec("INSERT INTO users (id, penny_slider, household_id) VALUES ('user-1', 0, 1)")
+	server.db.Exec("UPDATE users SET penny_deals = 1") // Show sponsored deals on (raw test insert skips new-user init)
 	server.db.Exec("INSERT INTO users (id, penny_slider, household_id) VALUES ('user-2', 0, 1)")
+	server.db.Exec("UPDATE users SET penny_deals = 1") // Show sponsored deals on (raw test insert skips new-user init)
 	server.db.Exec("INSERT INTO household_members (household_id, user_id, role) VALUES (1, 'user-1', 'owner')")
 	server.db.Exec("INSERT INTO household_members (household_id, user_id, role) VALUES (1, 'user-2', 'member')")
 	// Only the other member declares the allergen.

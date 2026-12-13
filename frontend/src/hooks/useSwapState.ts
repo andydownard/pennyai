@@ -23,6 +23,14 @@ function swapAcceptedLine(swap: SwapOffer | undefined, serverBy: string, serverL
   return `${head} ${how} to get up to ${formatPrice(cents)} back.`
 }
 
+/** The swap offers without the one on itemId (unchanged when it has none). */
+export function withoutSwap(prev: Record<number, SwapOffer>, itemId: number): Record<number, SwapOffer> {
+  if (!(itemId in prev)) return prev
+  const next = { ...prev }
+  delete next[itemId]
+  return next
+}
+
 export type DisambigItem = {
   item_id: number
   product_category: string
@@ -130,7 +138,7 @@ export function useSwapState(options: UseSwapStateOptions) {
       if (res.status === 401) { optRef.current.handleSessionExpired(); return }
       if (res.ok) {
         const data = await res.json()
-        setSwapsByItemId(prev => { const next = { ...prev }; delete next[itemId]; return next })
+        setSwapsByItemId(prev => withoutSwap(prev, itemId))
         const pennyLine: string = typeof data.penny_line === 'string' ? data.penny_line : ''
         const serverBy: string = typeof data.receipt_by === 'string' ? data.receipt_by : ''
         optRef.current.typePennyHome(swapAcceptedLine(swap, serverBy, pennyLine))
@@ -146,6 +154,9 @@ export function useSwapState(options: UseSwapStateOptions) {
         // Already accepted (a double tap, or another device). Say nothing of the server's wording.
         optRef.current.showToast('Something went wrong. Try again.', 'error')
       } else {
+        // 400: the server no longer offers this swap (the item changed, the
+        // deal ended, the setting is off). Drop the card now.
+        if (res.status === 400) setSwapsByItemId(prev => withoutSwap(prev, itemId))
         const err = await res.json().catch(() => null)
         optRef.current.showToast(err?.error || 'Couldn\'t accept the swap', 'error')
       }
@@ -159,7 +170,7 @@ export function useSwapState(options: UseSwapStateOptions) {
   const handleSwapDecline = async (dealId: number, itemId: number) => {
     haptic.double()
     track('swap_declined', { deal_id: dealId })
-    setSwapsByItemId(prev => { const next = { ...prev }; delete next[itemId]; return next })
+    setSwapsByItemId(prev => withoutSwap(prev, itemId))
     try {
       await fetch('/api/list/parse', {
         method: 'POST',

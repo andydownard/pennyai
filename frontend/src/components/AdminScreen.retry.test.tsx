@@ -33,7 +33,7 @@ const LAZY_TABS = [
   },
   {
     tab: 'Churn', path: CHURN, shown: '1 user at risk of churning',
-    data: { count: 1, at_risk_users: [{ user_id: 1, name: 'Ada', composite_risk: 0.8, signals: [{ type: 'inactive', value: 0.9, days_since_active: 20 }] }] },
+    data: { count: 1, at_risk_users: [{ user_id: 'u-1', name: 'Ada', composite_risk: 0.8, signals: [{ type: 'inactive', value: 0.9, days_since_active: 20 }] }] },
     empty: 'No at-risk users detected.',
   },
   {
@@ -48,7 +48,7 @@ const LAZY_TABS = [
   },
   {
     tab: 'Feedback', path: FEEDBACK, shown: 'Add a thing',
-    data: [{ id: 1, user_id: 1, body: 'Add a thing', type: 'idea', urgency: 'low', status: 'done', admin_notes: '', github_issue_url: '', created_at: '2026-11-01T00:00:00Z', updated_at: '2026-11-01T00:00:00Z', user_name: 'Ada' }],
+    data: [{ id: 1, user_id: 'u-1', body: 'Add a thing', type: 'idea', urgency: 'low', status: 'done', admin_notes: '', github_issue_url: '', created_at: '2026-11-01T00:00:00Z', updated_at: '2026-11-01T00:00:00Z', user_name: 'Ada' }],
     empty: 'No feedback yet.',
   },
 ]

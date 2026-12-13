@@ -113,7 +113,7 @@ Strategic direction from founder + CEO panel focused on three gates: First-5-Min
 ### P1 — Ship After Core Gates Validated (cont.)
 
 7. **F1: UX Friction Audit — Fewer Taps, More Automatic** — P1, Size M
-   - [x] Auto-submit: 1.5s debounce auto-sends simple grocery items (1-4 words), circular progress ring on send button
+   - [x] Auto-submit: auto-sends simple grocery items (1-4 words) 3s after the last keystroke (each keystroke restarts the wait; no trailing space needed, so dictation works), only while the caret is at the end with nothing selected; circular progress ring on send button (was 1.5s; FIX_LIST row 43, 2026-12-13)
    - [x] Swipe-to-check: right-swipe on list items toggles checked state (60px threshold, green reveal)
    - [x] Commodity fast-track: 29 common items skip brand disambiguation entirely when auto-assigned
    - [x] Auto-confirm timer reduced from 8s to 4s for non-commodity auto-assigned brands

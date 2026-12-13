@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -242,24 +243,39 @@ func serveWithOGTags(w http.ResponseWriter, r *http.Request) {
 	page := string(data)
 
 	var ogTitle, ogDescription string
-	if strings.HasPrefix(r.URL.Path, "/r/") {
-		ogTitle = "Join me on Groflo!"
-		ogDescription = "I'm using Penny, an AI shopping assistant that helps me save on groceries. Join my household and we can share lists and save together."
-	} else {
+	// Three link kinds, three promises: a referral is not an invite, and a shared list is a
+	// copy of a list whose join, if any, is offered only on the page itself.
+	switch {
+	case strings.HasPrefix(r.URL.Path, "/r/"):
+		ogTitle = "Try Groflo with me"
+		ogDescription = "I use Penny to keep my grocery list and save on groceries. Start your own list on Groflo."
+	case strings.HasPrefix(r.URL.Path, "/shared/"):
+		ogTitle = "A shared grocery list on Groflo"
+		ogDescription = "Someone shared their grocery list with you. Open it to see what's on it."
+	default:
 		ogTitle = "You're invited to a Groflo household!"
 		ogDescription = "Someone wants to share their grocery list with you. Join their household on Groflo and let Penny help you both save."
 	}
 
-	// Replace the default OG tags with dynamic ones (HTML-escaped to prevent injection)
-	page = strings.Replace(page,
-		`<meta property="og:title" content="Groflo — Your AI Shopping Assistant" />`,
-		`<meta property="og:title" content="`+html.EscapeString(ogTitle)+`" />`, 1)
-	page = strings.Replace(page,
-		`<meta property="og:description" content="Penny helps your household save on groceries with smart suggestions and shared lists." />`,
-		`<meta property="og:description" content="`+html.EscapeString(ogDescription)+`" />`, 1)
+	// Replace the default preview tags with dynamic ones (HTML-escaped to prevent injection).
+	page = setMetaContent(page, `property="og:title"`, ogTitle)
+	page = setMetaContent(page, `name="twitter:title"`, ogTitle)
+	page = setMetaContent(page, `property="og:description"`, ogDescription)
+	page = setMetaContent(page, `name="twitter:description"`, ogDescription)
 
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Write([]byte(page))
+}
+
+// setMetaContent sets the content of the first <meta> tag carrying attr (for
+// example property="og:title"), whatever its current content.
+func setMetaContent(page, attr, content string) string {
+	re := regexp.MustCompile(`<meta ` + regexp.QuoteMeta(attr) + ` content="[^"]*"`)
+	loc := re.FindStringIndex(page)
+	if loc == nil {
+		return page
+	}
+	return page[:loc[0]] + `<meta ` + attr + ` content="` + html.EscapeString(content) + `"` + page[loc[1]:]
 }
 
 // requireSavedListAccess checks that listID exists and belongs to a member of

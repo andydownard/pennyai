@@ -20,7 +20,7 @@ export function ChurnRiskTab({ loading, data }: ChurnRiskTabProps) {
       <div style={{
         display: 'grid', gridTemplateColumns: '1fr 70px 80px 70px',
         gap: '8px', padding: '8px 0', borderBottom: '2px solid var(--border)',
-        fontFamily: FONT, fontSize: '11px', fontWeight: 700, color: 'var(--text-secondary)', textTransform: 'uppercase' as const,
+        fontFamily: FONT, fontSize: '13px', fontWeight: 700, color: 'var(--text-secondary)', textTransform: 'uppercase' as const,
       }}>
         <div>Name</div>
         <div style={{ textAlign: 'center' }}>Risk</div>
@@ -53,7 +53,7 @@ export function ChurnRiskTab({ loading, data }: ChurnRiskTabProps) {
                 {(user.composite_risk * 100).toFixed(0)}%
               </span>
             </div>
-            <div style={{ fontFamily: FONT, fontSize: '12px', color: 'var(--text-secondary)', textAlign: 'center', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' as const }}>
+            <div style={{ fontFamily: FONT, fontSize: '13px', color: 'var(--text-secondary)', textAlign: 'center', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' as const }}>
               {topSignal?.type || '-'}
             </div>
             <div style={{ fontFamily: FONT, fontSize: '13px', color: 'var(--text)', textAlign: 'right', fontWeight: 500 }}>

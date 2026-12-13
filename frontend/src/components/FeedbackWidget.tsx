@@ -459,7 +459,7 @@ export function FeedbackWidget({ onSubmit }: FeedbackWidgetProps) {
                           </span>
                           <span style={{
                             fontFamily: FONT,
-                            fontSize: '0.625rem',
+                            fontSize: '0.8125rem',
                             fontWeight: 600,
                             padding: '2px 8px',
                             borderRadius: '100px',
@@ -500,7 +500,7 @@ export function FeedbackWidget({ onSubmit }: FeedbackWidgetProps) {
 
                         {/* Footer: date + github link */}
                         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: '6px' }}>
-                          <span style={{ fontFamily: FONT, fontSize: '0.625rem', color: 'var(--text-tertiary)' }}>
+                          <span style={{ fontFamily: FONT, fontSize: '0.8125rem', color: 'var(--text-tertiary)' }}>
                             {formatDate(item.created_at)}
                           </span>
                           {item.github_issue_url && (
@@ -509,7 +509,7 @@ export function FeedbackWidget({ onSubmit }: FeedbackWidgetProps) {
                               target="_blank"
                               rel="noopener noreferrer"
                               style={{
-                                fontFamily: FONT, fontSize: '0.625rem',
+                                fontFamily: FONT, fontSize: '0.8125rem',
                                 color: 'var(--brand)', textDecoration: 'none',
                               }}
                             >

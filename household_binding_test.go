@@ -22,7 +22,8 @@ func hbInvite(t *testing.T, server *Server, cookie *http.Cookie) string {
 
 func hbJoin(t *testing.T, server *Server, cookie *http.Cookie, code string, want int) {
 	t.Helper()
-	rr := doRequest(server.handleJoin, "POST", "/api/join", map[string]string{"code": code}, []*http.Cookie{cookie})
+	// confirm_leave: a join that leaves a shared household needs the yes.
+	rr := doRequest(server.handleJoin, "POST", "/api/join", map[string]interface{}{"code": code, "confirm_leave": true}, []*http.Cookie{cookie})
 	if rr.Code != want {
 		t.Fatalf("join: want %d, got %d: %s", want, rr.Code, rr.Body.String())
 	}

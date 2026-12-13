@@ -13,7 +13,7 @@ export function MoneyChip({ cents = 0, brand = '', kind, expanded, onToggle }: {
   return (
     <Tag
       {...(onToggle ? { type: 'button' as const, onClick: onToggle, 'aria-expanded': !!expanded, 'aria-label': `Show the sponsored swap from ${brand}` } : {})}
-      style={{ cursor: onToggle ? 'pointer' : undefined, minHeight: onToggle ? '32px' : undefined,
+      style={{ cursor: onToggle ? 'pointer' : undefined, minHeight: onToggle ? '44px' : undefined,
         display: 'inline-flex', alignItems: 'center', gap: '4px',
         padding: taken ? '4px 12px' : '3px 12px', borderRadius: '999px',
         fontFamily: FONT, fontSize: '0.875rem', fontWeight: 600,

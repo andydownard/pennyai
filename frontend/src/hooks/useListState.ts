@@ -5,7 +5,7 @@ import { track } from '../analytics'
 import type { ListItem } from '../components/ItemRow'
 import type { SwapOffer } from '../components/SwapCard'
 import type { ItemModification } from '../types'
-import type { SkippedItem } from './useSwapState'
+import { withoutSwap, type SkippedItem } from './useSwapState'
 import { swapGate } from '../swapGate'
 
 // --- Offline toggle queue types ---
@@ -171,9 +171,11 @@ export function useListState(options: UseListStateOptions) {
         return depts
       })
     }
-    // The server's pending offers replace what is on screen, so an empty answer
-    // clears them too. An answer to a request that started before sponsored
-    // deals were turned off is stale and is dropped (review #6).
+    // Pending swaps come from the server, which drops any it would no longer
+    // show (deals turned off, an allergen, a changed item). A good answer
+    // replaces what the app held (an empty one clears it); a failed read keeps
+    // it. An answer to a request that started before sponsored deals were
+    // turned off here is stale and is dropped (swapGate).
     if (Array.isArray(swaps) && swapGate.isCurrent(offerStamp)) {
       const byItem: Record<number, SwapOffer> = {}
       for (const s of swaps) byItem[(s as SwapOffer).item_id] = s as SwapOffer
@@ -248,6 +250,11 @@ export function useListState(options: UseListStateOptions) {
       if (data) {
         const updated = data as ListItem
         setItems(prev => sortItems(prev.map(item => item.id === updated.id ? updated : item)))
+        // A swap offer is bound to the item's name and brand; the server
+        // refuses it once either changes, so the card goes now.
+        if (updated.name !== oldItem.name || (updated.brand || '') !== (oldItem.brand || '')) {
+          optRef.current.setSwapsByItemId(prev => withoutSwap(prev, updated.id))
+        }
       } else {
         // Rollback
         setItems(prev => sortItems(prev.map(item => item.id === oldItem.id ? oldItem : item)))

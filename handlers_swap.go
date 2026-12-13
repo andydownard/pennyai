@@ -11,12 +11,19 @@ import (
 
 
 // checkDealsForItems finds the first active, un-suppressed, in-budget deal that matches
-// any of the added items. Slider/autotune settings gate whether deals are shown.
+// any of the added items. Nothing is offered unless the shopper turned on
+// "Show sponsored deals" and the deal passes swapEligible, the rule restore
+// and accept share.
 //
-//	slider 0-33 = always show, 34-66 = show if discount > $1, 67-100 = never show
-//	autotune ON: Penny decides based on accept/shown ratio (< 5% = stop showing)
+//	slider 0-33 (convenience) = show only deals worth more than $1, 34-100 (savings) = show all
+//	autotune ("Learn from my choices") ON: Penny decides based on accept/shown ratio (< 5% = stop showing)
 func (s *Server) checkDealsForItems(userID string, addedItems []ListItem) *PendingSwap {
 	if len(addedItems) == 0 {
+		return nil
+	}
+
+	viewer := loadSwapViewer(s.db, userID)
+	if !viewer.ok || !viewer.optedIn {
 		return nil
 	}
 
@@ -31,38 +38,21 @@ func (s *Server) checkDealsForItems(userID string, addedItems []ListItem) *Pendi
 		return nil
 	}
 
-	// Slider gate
-	if autotune == 1 {
-		// Autotune: stop showing if acceptance rate < 5% after 20+ offers
-		if shownCount >= 20 {
-			ratio := float64(acceptCount) / float64(shownCount)
-			if ratio < 0.05 {
-				return nil
-			}
-		}
-	} else {
-		// Manual slider: 67-100 = never show deals
-		if slider >= 67 {
+	// Autotune: stop showing if acceptance rate < 5% after 20+ offers
+	if autotune == 1 && shownCount >= 20 {
+		ratio := float64(acceptCount) / float64(shownCount)
+		if ratio < 0.05 {
 			return nil
 		}
 	}
 
 	// Session-level frequency cap: max 3 pending (offered but not acted on) swaps at a time.
 	// This prevents overwhelming users with too many swap suggestions during a single list-building session.
+	// Only offers the shopper would still see count (livePendingSwaps, the
+	// restore rule), so stale, edited or withheld offers never block new ones.
 	const maxPendingSwaps = 3
-	var pendingCount int
-	s.db.QueryRow(`
-		SELECT COUNT(*) FROM swap_events se
-		WHERE se.user_id = ? AND se.action = 'offered'
-		  AND NOT EXISTS (
-		    SELECT 1 FROM swap_events se2
-		    WHERE se2.user_id = se.user_id AND se2.deal_id = se.deal_id AND se2.item_id = se.item_id
-		      AND se2.action IN ('accepted', 'declined')
-		      AND se2.id > se.id
-		  )
-		  AND se.item_id IN (SELECT id FROM list_items WHERE checked = 0)
-	`, userID).Scan(&pendingCount)
-	if pendingCount >= maxPendingSwaps {
+	pending, err := s.livePendingSwaps(userID, viewer)
+	if err != nil || len(pending) >= maxPendingSwaps {
 		return nil
 	}
 
@@ -162,11 +152,7 @@ func (s *Server) checkDealsForItems(userID string, addedItems []ListItem) *Pendi
 		}
 	}
 
-	// Load household allergens for safety filtering (union of all members' allergens)
-	userAllergens := s.getHouseholdAllergens(userID)
-
 	for _, item := range addedItems {
-		itemKey := strings.ToLower(item.Brand + " " + item.Name)
 
 		// Dynamic auction: collect all eligible deals for this item, then pick the best
 		type auctionCandidate struct {
@@ -177,23 +163,21 @@ func (s *Server) checkDealsForItems(userID string, addedItems []ListItem) *Pendi
 
 		for _, deal := range deals {
 			// Case-insensitive fuzzy match: check if competitor product appears in item
-			competitor := strings.ToLower(deal.CompetitorProduct)
-			if !strings.Contains(itemKey, competitor) && !strings.Contains(strings.ToLower(item.Name), competitor) {
+			if !dealMatchesItem(deal.CompetitorProduct, item.Brand, item.Name) {
 				continue
 			}
 
-			// SAFETY: Allergen hard-filter — never suggest products containing user's allergens
-			if dealBlockedByAllergens(userAllergens, deal.AllergenNotes, deal.OfferProduct, deal.OfferBrand) {
+			// SAFETY: the one eligibility rule (allergens, fully_free gates).
+			if !swapEligible(s.db, userID, viewer, swapDealGate{
+				id: deal.ID, dealType: deal.DealType, allergenNotes: deal.AllergenNotes,
+				offerProduct: deal.OfferProduct, offerBrand: deal.OfferBrand, trialProductName: deal.TrialProductName,
+				requireVerifiedIdentity: deal.RequireVerifiedIdentity,
+			}) {
 				continue
 			}
 
-			// Fully free fraud gates (re-checked at accept by handleSwapAction)
-			if deal.DealType == "fully_free" && fullyFreeBlocked(s.db, userID, deal.ID, deal.RequireVerifiedIdentity) {
-				continue
-			}
-
-			// Manual slider 34-66: only show if discount > $1
-			if autotune == 0 && slider >= 34 && deal.DiscountCents <= 100 && deal.DealType != "fully_free" {
+			// Manual slider at the convenience end (0-33): only deals worth more than $1
+			if autotune == 0 && sliderPrefersConvenience(slider) && deal.DiscountCents <= 100 && deal.DealType != "fully_free" {
 				continue
 			}
 
@@ -255,8 +239,14 @@ func (s *Server) checkDealsForItems(userID string, addedItems []ListItem) *Pendi
 
 		{
 			// Found a match via auction! Log the offer and return it
-			s.db.Exec("INSERT INTO swap_events (user_id, deal_id, item_id, action) VALUES (?, ?, ?, 'offered')",
-				userID, deal.ID, item.ID)
+			// The offer is bound to the item as stored now (offerItemKey).
+			var curName, curBrand string
+			if err := s.db.QueryRow("SELECT name, COALESCE(brand, '') FROM list_items WHERE id = ?", item.ID).Scan(&curName, &curBrand); err != nil {
+				log.Printf("[swaps] item %d vanished before the offer: %v", item.ID, err)
+				return nil
+			}
+			s.db.Exec("INSERT INTO swap_events (user_id, deal_id, item_id, action, item_key) VALUES (?, ?, ?, 'offered', ?)",
+				userID, deal.ID, item.ID, offerItemKey(curName, curBrand))
 			s.db.Exec("UPDATE users SET deal_shown_count = deal_shown_count + 1 WHERE id = ?", userID)
 
 			// Parse why_bullets JSON array

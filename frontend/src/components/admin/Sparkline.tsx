@@ -60,7 +60,7 @@ export function BarChart({ values, labels, width = 280, height = 80, color = 'va
           <g key={i}>
             <rect x={x} y={y} width={barWidth} height={barH} rx={1} fill={color} opacity={0.8} />
             {labels && labels[i] && i % Math.ceil(values.length / 6) === 0 && (
-              <text x={x + barWidth / 2} y={height - 2} textAnchor="middle" fontSize="8" fill="var(--text-secondary)" fontFamily={FONT}>
+              <text x={x + barWidth / 2} y={height - 2} textAnchor="middle" fontSize="13" fill="var(--text-secondary)" fontFamily={FONT}>
                 {labels[i]}
               </text>
             )}
