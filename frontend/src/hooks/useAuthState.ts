@@ -23,7 +23,7 @@ export interface MeResponse {
   name?: string
   login_count?: number
   can_submit_feedback?: boolean
-  household_id?: number
+  household_id?: number | null
 }
 
 export interface UseAuthStateOptions {

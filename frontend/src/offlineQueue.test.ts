@@ -5,7 +5,7 @@ import {
   type CheckOp,
 } from './offlineQueue'
 
-const op = (over: Partial<CheckOp> = {}): CheckOp => ({ opId: 'a', scope: 'u1:7', itemId: 1, checked: true, queuedAt: 1, ...over })
+const op = (over: Partial<CheckOp> = {}): CheckOp => ({ opId: 'a', scope: 'u1:7', userId: 'u1', householdId: 7, itemId: 1, checked: true, queuedAt: 1, ...over })
 
 afterEach(() => { setOpStore(null); vi.unstubAllGlobals() })
 
@@ -20,6 +20,13 @@ describe('memoryOpStore', () => {
     expect((await s.all()).map(o => o.opId)).toEqual(['b'])
     await s.clear()
     expect(await s.all()).toEqual([])
+  })
+
+  it('replace swaps one op for another in one step', async () => {
+    const s = memoryOpStore()
+    await s.put(op({ opId: 'a' }))
+    await s.replace('a', op({ opId: 'b', checked: false }))
+    expect((await s.all()).map(o => [o.opId, o.checked])).toEqual([['b', false]])
   })
 
   it('stores copies, so a caller changing its object does not change the stored op', async () => {
@@ -50,9 +57,10 @@ describe('opStore', () => {
 })
 
 describe('queueScope', () => {
-  it('is account and household; no account means no scope', () => {
+  it('is account and household; until both are confirmed there is no scope', () => {
     expect(queueScope('u1', 7)).toBe('u1:7')
-    expect(queueScope('u1', null)).toBe('u1:')
+    expect(queueScope('u1', null)).toBe('')
+    expect(queueScope('u1', undefined)).toBe('')
     expect(queueScope(null, 7)).toBe('')
   })
 })

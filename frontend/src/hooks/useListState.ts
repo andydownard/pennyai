@@ -6,7 +6,7 @@ import type { ListItem } from '../components/ItemRow'
 import type { SwapOffer } from '../components/SwapCard'
 import type { ItemModification } from '../types'
 import type { SkippedItem } from './useSwapState'
-import { opStore, newOpId, overlayOps, queueScope, queueEpoch, clearOfflineQueue, type CheckOp } from '../offlineQueue'
+import { opStore, newOpId, overlayOps, queueScope, queueEpoch, clearOfflineQueue, STORAGE_FAILED_TEXT, type CheckOp } from '../offlineQueue'
 
 // PATCH /api/list/{id}/urgent with the wanted state ({"urgent": bool}).
 // With no body the server flips whatever it holds, which undoes a repeat or a second household member.
@@ -30,13 +30,16 @@ export const SYNCED_NOTICE_MS = 4_000
 
 type SendOutcome =
   | { kind: 'retry'; timer: boolean } // not acknowledged: keep it (timer: try again on a timer)
-  | { kind: 'item'; item: ListItem } // acknowledged (applied, duplicate or 409): the server's item
-  | { kind: 'gone' } // acknowledged as impossible (404 or another 4xx): drop it, reload the list
+  | { kind: 'item'; item: ListItem; committed?: number } // applied, no-op or a replay: the server's item
+  | { kind: 'conflict'; item: ListItem } // 409 version: someone changed it since; their change stands
+  | { kind: 'gone' } // 404, 409 scope or another 4xx: drop it, reload the list
 
 async function sendCheckOp(op: CheckOp): Promise<SendOutcome> {
   const body: Record<string, unknown> = { checked: op.checked, op_id: op.opId }
   if (op.version !== undefined) body.version = op.version
-  const res = await fetchResult<ListItem | { item?: ListItem }>(`/api/list/${op.itemId}/toggle`, {
+  if (op.userId) body.user_id = op.userId
+  if (typeof op.householdId === 'number') body.household_id = op.householdId
+  const res = await fetchResult<ListItem | { item?: ListItem; reason?: string }>(`/api/list/${op.itemId}/toggle`, {
     method: 'PATCH',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
@@ -45,8 +48,13 @@ async function sendCheckOp(op: CheckOp): Promise<SendOutcome> {
   // timer; a different account signing in drops it (scope).
   if (res.status === 401) return { kind: 'retry', timer: false }
   if (res.status === 0 || res.status === 408 || res.status === 429 || res.status >= 500) return { kind: 'retry', timer: true }
-  if (res.ok && res.data && 'id' in res.data) return { kind: 'item', item: res.data as ListItem }
-  if (res.status === 409 && res.data && 'item' in res.data && res.data.item) return { kind: 'item', item: res.data.item }
+  if (res.ok && res.data && 'id' in res.data) {
+    const item = res.data as ListItem
+    // op_version is the version this op committed at. A replay answers with the item as it is now,
+    // which may hold a housemate's newer change; the next op must not start from that.
+    return { kind: 'item', item, committed: item.op_version ?? item.version }
+  }
+  if (res.status === 409 && res.data && 'item' in res.data && res.data.item) return { kind: 'conflict', item: res.data.item }
   return { kind: 'gone' }
 }
 
@@ -74,7 +82,7 @@ interface PendingSwipeDelete {
 interface UseListStateOptions {
   currentUserId: string | null
   // The shopper's household (from /auth/me). The check-off queue is kept per account and household.
-  householdId?: string | number | null
+  householdId?: number | null
   // Callbacks
   showToast: (msg: string, type?: 'success' | 'error') => void
   showChimeIn: (msg: string, duration?: number) => void
@@ -361,6 +369,7 @@ export function useListState(options: UseListStateOptions) {
 
   // Send queued changes one at a time, oldest first, until the queue is empty or a send fails.
   // Only one flush runs at a time; a change queued meanwhile is picked up by the running one.
+  // A change waits, unsent, while its account and household are not confirmed (scope '').
   const flush = async () => {
     if (flushingRef.current) return
     flushingRef.current = true
@@ -370,8 +379,9 @@ export function useListState(options: UseListStateOptions) {
     try {
       while (opsRef.current.length > 0) {
         if (clearedElsewhere()) break
-        if (!navigator.onLine) { failed = true; break }
         let op = opsRef.current[0]
+        if (!op.scope || op.scope !== scopeRef.current) break // identity not confirmed yet
+        if (!navigator.onLine) { failed = true; break }
         if (!op.sent) {
           // From now on the server may have it: a newer tap queues behind it, never replaces it.
           op = { ...op, sent: true }
@@ -383,12 +393,22 @@ export function useListState(options: UseListStateOptions) {
         if (outcome.kind === 'retry') { failed = true; timer = outcome.timer; break }
         let rest = opsRef.current.filter(o => o.opId !== op.opId)
         if (outcome.kind === 'item') {
-          // Changes queued after this one for the same item were made on top of it.
-          const v = outcome.item.version
+          // Changes queued after this one for the same item were made on top of it: they start
+          // from the version it committed at.
+          const v = outcome.committed
           rest = rest.map(o => (o.itemId === op.itemId && v !== undefined ? { ...o, version: v } : o))
           setOps(rest)
           for (const o of rest) if (o.itemId === op.itemId) void opStore().put(o).catch(warnStore)
           adopt(outcome.item)
+        } else if (outcome.kind === 'conflict') {
+          // Someone changed the item first; their change stands. The later taps for it were made
+          // on top of a state that no longer exists, so they go too, and the shopper is told.
+          const dropped = rest.filter(o => o.itemId === op.itemId)
+          rest = rest.filter(o => o.itemId !== op.itemId)
+          setOps(rest)
+          for (const o of dropped) void opStore().remove(o.opId).catch(warnStore)
+          adopt(outcome.item)
+          optRef.current.typePennyHome(`${outcome.item.name || 'That item'} changed on another phone. Tap again if you still need it.`)
         } else {
           setOps(rest)
           reload = true
@@ -433,17 +453,25 @@ export function useListState(options: UseListStateOptions) {
     const ops = opsRef.current
     const idx = ops.findIndex(o => o.itemId === id && !o.sent)
     const op: CheckOp = {
-      opId: newOpId(), scope: scopeRef.current, itemId: id, checked: want,
+      opId: newOpId(), scope: scopeRef.current,
+      userId: optRef.current.currentUserId, householdId: optRef.current.householdId ?? null,
+      itemId: id, checked: want,
       version: idx >= 0 ? ops[idx].version : item.version, queuedAt: Date.now(),
     }
+    // On the phone before it is sent; a newer tap swaps the unsent one in a single step.
+    let saved: Promise<void>
     if (idx >= 0) {
       const replaced = ops[idx]
       setOps(ops.map((o, i) => (i === idx ? op : o)))
-      void opStore().remove(replaced.opId).catch(warnStore)
+      saved = opStore().replace(replaced.opId, op)
     } else {
       setOps([...ops, op])
+      saved = opStore().put(op)
     }
-    await opStore().put(op).catch(warnStore) // on disk before it is sent
+    await saved.catch(e => {
+      warnStore(e)
+      optRef.current.showToast(STORAGE_FAILED_TEXT, 'error')
+    })
     if (!navigator.onLine) noteWaiting()
     await flush()
   }
@@ -454,22 +482,31 @@ export function useListState(options: UseListStateOptions) {
     resetMemoryQueue()
   }, []) // eslint-disable-line react-hooks/exhaustive-deps
 
-  // A new account or household gets its own queue. Anything stored for another scope is dropped,
-  // never sent; this scope's changes come back from storage (a reload in the store) and are sent.
+  // The queue follows the confirmed account and household. While either is unknown (scope '': not
+  // yet answered, or a failed lookup) nothing is dropped and nothing is sent. Once confirmed: this
+  // scope's changes come back from storage (a reload in the store) and are sent; changes made
+  // before the scope was known are tagged with it; anything stored for another scope is dropped.
   useEffect(() => {
     scopeRef.current = scope
-    resetMemoryQueue()
     if (!scope) return
+    clearedElsewhere()
+    const retag = (o: CheckOp): CheckOp => (o.scope === '' ? { ...o, scope, userId: optRef.current.currentUserId, householdId: optRef.current.householdId ?? null } : o)
+    const kept = opsRef.current.filter(o => o.scope === scope || o.scope === '').map(retag)
+    if (kept.length === 0) resetMemoryQueue()
+    else setOps(kept)
+    for (const o of kept) void opStore().put(o).catch(warnStore)
     let cancelled = false
     opStore().all().then(async stored => {
-      for (const o of stored) if (o.scope !== scope) await opStore().remove(o.opId).catch(warnStore)
+      for (const o of stored) if (o.scope !== scope && o.scope !== '') await opStore().remove(o.opId).catch(warnStore)
       if (cancelled) return
-      const mine = stored.filter(o => o.scope === scope).sort((a, b) => a.queuedAt - b.queuedAt)
-      if (mine.length === 0) return
       const known = new Set(opsRef.current.map(o => o.opId))
-      setOps([...mine.filter(o => !known.has(o.opId)), ...opsRef.current])
+      const mine = stored.filter(o => (o.scope === scope || o.scope === '') && !known.has(o.opId)).map(retag)
+      for (const o of mine) if (o.scope !== stored.find(s => s.opId === o.opId)?.scope) await opStore().put(o).catch(warnStore)
+      const all = [...mine, ...opsRef.current].sort((a, b) => a.queuedAt - b.queuedAt)
+      if (all.length === 0) return
+      setOps(all)
       setItems(prev => overlayOps(prev, opsRef.current))
-      noteWaiting()
+      if (mine.length > 0) noteWaiting()
       void flushRef.current()
     }).catch(warnStore)
     return () => { cancelled = true }

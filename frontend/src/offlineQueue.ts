@@ -11,7 +11,11 @@
 
 export interface CheckOp {
   opId: string
-  scope: string // queueScope(account, household) when it was queued
+  scope: string // queueScope(account, household) when it was queued; '' before /auth/me answered
+  // The account and household it was queued in. Sent with the op; the server refuses it from any
+  // other session (409, reason "scope"). Null until /auth/me has answered.
+  userId: string | null
+  householdId: number | null
   itemId: number
   checked: boolean
   version?: number // the item version the shopper saw; absent for an older server
@@ -22,6 +26,8 @@ export interface CheckOp {
 export interface OpStore {
   all(): Promise<CheckOp[]>
   put(op: CheckOp): Promise<void>
+  // Remove one op and store another in a single transaction (a newer tap replaces an unsent one).
+  replace(oldOpId: string, op: CheckOp): Promise<void>
   remove(opId: string): Promise<void>
   clear(): Promise<void>
 }
@@ -31,6 +37,7 @@ export function memoryOpStore(): OpStore {
   return {
     all: async () => [...ops.values()].map(o => ({ ...o })),
     put: async op => { ops.set(op.opId, { ...op }) },
+    replace: async (oldOpId, op) => { ops.delete(oldOpId); ops.set(op.opId, { ...op }) },
     remove: async opId => { ops.delete(opId) },
     clear: async () => { ops.clear() },
   }
@@ -64,6 +71,8 @@ function indexedDbOpStore(): OpStore {
   return {
     all: () => run('readonly', s => s.getAll() as IDBRequest<CheckOp[]>),
     put: op => run('readwrite', s => s.put(op)).then(() => {}),
+    // Both requests in one transaction: either both commit or neither does.
+    replace: (oldOpId, op) => run('readwrite', s => { s.delete(oldOpId); return s.put(op) }).then(() => {}),
     remove: opId => run('readwrite', s => s.delete(opId)).then(() => {}),
     clear: () => run('readwrite', s => s.clear()).then(() => {}),
   }
@@ -95,10 +104,16 @@ export async function clearOfflineQueue(): Promise<void> {
   await opStore().clear().catch(e => console.warn('[offline-queue] clear failed:', e))
 }
 
-/** The scope a queue belongs to: account and household. No account, no scope. */
-export function queueScope(userId: string | null | undefined, householdId: string | number | null | undefined): string {
-  return userId ? `${userId}:${householdId ?? ''}` : ''
+/**
+ * The scope a queue belongs to: account and household. Until the server has confirmed both there
+ * is no scope (''), and nothing is dropped or sent.
+ */
+export function queueScope(userId: string | null | undefined, householdId: number | null | undefined): string {
+  return userId && typeof householdId === 'number' ? `${userId}:${householdId}` : ''
 }
+
+/** Text for a failed write to the phone's storage. */
+export const STORAGE_FAILED_TEXT = "Couldn't save this change on your phone."
 
 export function newOpId(): string {
   const c = globalThis.crypto

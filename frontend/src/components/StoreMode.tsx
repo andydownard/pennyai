@@ -9,7 +9,8 @@
 // shopping" button leads to the receipt flow.
 // =============================================================================
 import { useEffect, useState } from 'react'
-import { fetchAPI } from '../api'
+import { fetchAPI, fetchAction } from '../api'
+import { PageIcon } from './PageIcon'
 import { FONT, FONT_2XS, FONT_BASE, FONT_LG, FONT_SM, DEPARTMENTS, buttons } from '../styles'
 import { syncStatusText } from '../offlineQueue'
 import { PennyAvatar } from './PennyAvatar'
@@ -27,6 +28,11 @@ export interface StoreModeProps {
   syncWaiting: boolean
   justSynced: boolean
   isOffline: boolean
+}
+
+/** Screens that keep the list live: the stream, the reconnect refresh and the return-to-tab refresh. */
+export function listLiveScreen(screen: string): boolean {
+  return screen === 'home' || screen === 'store'
 }
 
 /** The departments on the list in walking order: learned first, else the usual layout; others A to Z. */
@@ -83,6 +89,17 @@ export function StoreMode({ items, storeName, onToggle, onBack, onDone, onOpen, 
     return () => { live = false }
   }, [storeName]) // eslint-disable-line react-hooks/exhaustive-deps
 
+  // Record the store the household is shopping at, so the trip is saved with it.
+  // Fire-and-forget: Store Mode works the same if this fails.
+  useEffect(() => {
+    if (!storeName) return
+    fetchAction('/api/household/store', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ store_name: storeName }),
+    }).catch(() => {})
+  }, [storeName])
+
   const depts = storeOrder(items, learned)
   const remaining = items.filter(i => !i.checked).length
   const empty = items.length === 0
@@ -97,7 +114,9 @@ export function StoreMode({ items, storeName, onToggle, onBack, onDone, onOpen, 
           <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><polyline points="15 18 9 12 15 6" /></svg>
         </button>
         <div style={{ flex: 1, display: 'flex', flexDirection: 'column', alignItems: 'center', minWidth: 0 }}>
-          <h1 style={{ margin: 0, fontSize: FONT_LG, fontWeight: 700, color: 'var(--text)' }}>At the store</h1>
+          <h1 style={{ margin: 0, display: 'flex', alignItems: 'center', gap: '6px', fontSize: FONT_LG, fontWeight: 700, color: 'var(--text)' }}>
+            <PageIcon name="store" size={20} />At the store
+          </h1>
           {storeName && <span style={{ fontSize: FONT_2XS, color: 'var(--text-secondary)' }}>{storeName}</span>}
         </div>
         <span style={{ width: '44px', flexShrink: 0 }} />
@@ -162,6 +181,7 @@ export function StoreMode({ items, storeName, onToggle, onBack, onDone, onOpen, 
                         color: item.checked ? 'var(--text-secondary)' : 'var(--text)', textDecoration: item.checked ? 'line-through' : 'none',
                       }}>{label}</span>
                       {meta && <span style={{ fontSize: FONT_2XS, color: 'var(--text-secondary)', opacity: item.checked ? 0.7 : 1 }}>{meta}</span>}
+                      {item.sponsored_brand && <span style={{ fontSize: FONT_2XS, color: 'var(--text-secondary)', opacity: item.checked ? 0.7 : 1 }}>Sponsored · {item.sponsored_brand}</span>}
                     </span>
                     <span style={{ width: '56px', alignSelf: 'stretch', display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
                       <span style={{

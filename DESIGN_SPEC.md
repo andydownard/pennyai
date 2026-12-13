@@ -78,7 +78,12 @@ A `/join/<code>` link and a shared-list invite both open the same prompt; nothin
 
 ### Shopping list
 
-- **Check-off and urgent send the wanted state** (FE-8, L29): `{"checked": bool}` or `{"urgent": bool}`, never a bare flip, so a repeat or a housemate's tap cannot undo it. Offline check-offs queue the wanted state, last tap per item wins, and replay it when the connection returns.
+- **Check-off and urgent send the wanted state** (FE-8, L29): `{"checked": bool}` or `{"urgent": bool}`, never a bare flip, so a repeat or a housemate's tap cannot undo it. Every check-off goes through one durable queue (Build req 7, PR 164; `frontend/src/offlineQueue.ts`):
+  - Each op is "set checked to X" with an op id, the item version the shopper saw, and the account and household it was made in. It is saved in IndexedDB before it is sent; a newer tap swaps an unsent op in one transaction. A failed save says "Couldn't save this change on your phone." and the change is still sent.
+  - It queues on any failed request (network, 5xx, 429), not only when the browser says offline, and retries on reconnect, on return to the tab and every 15 seconds. A sent op is never replaced; the next tap for that item waits behind it and starts from the version it committed (`op_version`).
+  - A version conflict keeps the other phone's change and drops the later taps for that item; Penny says "{Item} changed on another phone. Tap again if you still need it." A 404 or a scope refusal drops the op quietly and reloads the list.
+  - A reload keeps the queue. Taps made before `/auth/me` answers wait and go out under the first confirmed account and household. A confirmed change of account or household drops the queue, never sends it; a failed lookup leaves it alone. Sign-out clears it.
+  - The line reads "Offline. N changes waiting to sync." while waiting, and "All changes synced." only after the server has acknowledged every change. No em dash.
 - **A failed load says so** (FE-3, L29). With nothing on screen, the list shows "I couldn't load your list." and a Try again button, not the empty state. A failed refresh keeps the last good list. A load that ended because the session expired is not reported as a failure.
 - **Done message** (FE-10, L30). When every item is checked, the button reads "Clear checked items" and clears checked items only.
 - **Penny's clear buttons clear what she counted** (B-R2, W7, 2026-12-05). "Clear N checked items", "Clear entire list (N items)" and "Yes, clear all N items" send the ids of the items on screen when Penny asked, so an item a housemate added meanwhile stays. Since Y1 (2026-12-05) the done message's "Clear checked items" sends the ids of the items checked when Penny showed it, and save-then-clear and the trip summary (`DoneSummaryModal`) send the ids of the items checked when the shopper tapped, so an item checked later is not deleted unseen.
@@ -87,6 +92,17 @@ A `/join/<code>` link and a shared-list invite both open the same prompt; nothin
 - **Who checked it off** (Y2, owner decision 2026-12-05). The server records the checker in `list_items.checked_by` and `checked_at` (both nullable, no backfill). Toggle, a chat check, a receipt check-off and a restore set them; an uncheck and a re-add clear them; a repeat check keeps the first checker. List JSON adds `checked_by_id` and `checked_by_name`, both null unless the checker is the item's owner or in the owner's household. Nothing shows them yet; a panel will design it.
 - **Ambient chimes wait for answers** (Y1, Y15, 2026-12-05). A check-off chime or a department-done chime is skipped while Penny's bar holds a question (buttons marked with `asQuestion`, `pennyBar.ts`), so the answers never vanish unanswered. The marked questions are: the clear confirmations, the saved-list picker, the name question, the allergy, household and email questions, and the after-shopping receipt question. The store reorder chime and the trip chime are not ambient and always show.
 - **Claimed badge** (G31, W14, panel GO WITH CONDITIONS, 2026-12-05). A claimed, unchecked item shows a badge: the claimer's first name (12 characters, then "…"), "You" for your own claim (matched by user id, never by name), or "Claimed" when there is no name. The badge is `aria-hidden`; the row's Edit label says it instead (CONTENT_GUIDE.md). A checked item shows no badge.
+
+### Store Mode (`/store`)
+
+Replaces Trip Planner (owner decision). Design: `StoreMode.dc.html`. `frontend/src/components/StoreMode.tsx`.
+- Entry: "I'm at the store" on Home, full width just above Penny's bar (thumb zone), shown while something is unchecked. The button and the Store Mode title use the `store` icon from `PageIcon.tsx`.
+- The list sorted by the department order learned for the store (`GET /api/list/department-order?store=`), else the usual layout; other departments follow A to Z. Each department header shows how many are left.
+- Rows are at least 56 px. A tap anywhere checks an item off or back on; the check circle is on the right edge. A checked row stays in place, dimmed and struck through. A row with an accepted paid swap says "Sponsored · {Brand}".
+- The quiet sync line (see Shopping list). Live updates, the reconnect refresh and the return-to-tab refresh run here as on Home.
+- Screen Wake Lock while the page is open, asked for again when the tab comes back; nothing happens where the browser has none.
+- On open it records the chosen store (`PUT /api/household/store`) so the trip can be saved with it.
+- One "Done shopping" button (filled once everything is checked) goes to the receipt flow. Empty list: "Your list is empty" with "Go to my list". All checked: "Everything is checked off", and Penny's line says "That's everything."
 
 ### Trip summary
 

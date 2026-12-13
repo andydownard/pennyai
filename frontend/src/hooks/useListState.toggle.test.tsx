@@ -391,6 +391,106 @@ describe('the queue is durable and scoped to account and household', () => {
   })
 })
 
+describe('PR 164 review', () => {
+  it('#1 every op names the account and household it was queued in', async () => {
+    const r = setup()
+    await load(r, [mk(1, 'Milk')])
+    serverSets()
+    await act(async () => { await r.result.current.handleToggle(1) })
+    expect(sent()[0]).toMatchObject({ user_id: 'u7', household_id: 70 })
+  })
+
+  it('#1 a scope refusal drops the change quietly and takes the server list', async () => {
+    const r = setup()
+    await load(r, [mk(1, 'Milk')])
+    result.mockResolvedValue({ ok: false, status: 409, data: { error: 'x', reason: 'scope' } } as never)
+    await act(async () => { await r.result.current.handleToggle(1) })
+    await waitFor(() => expect(r.result.current.items[0].checked).toBe(false))
+    expect(r.result.current.pendingToggleCount).toBe(0)
+    expect(r.opts.showToast).not.toHaveBeenCalled()
+  })
+
+  it('(a) a version conflict tells the shopper, and drops the later changes for that item', async () => {
+    const r = setup()
+    await load(r, [mk(1, 'Milk')])
+    result.mockResolvedValueOnce({ ok: false, status: 0, data: null } as never)
+    await act(async () => { await r.result.current.handleToggle(1) })
+    setOnline(false)
+    await act(async () => { await r.result.current.handleToggle(1) })
+    expect(r.result.current.pendingToggleCount).toBe(2)
+    result.mockResolvedValue({ ok: false, status: 409, data: { reason: 'version', item: mk(1, 'Milk', { checked: true, version: 5 }) } } as never)
+    await goOnline()
+    await waitFor(() => expect(r.result.current.pendingToggleCount).toBe(0))
+    expect(sent()).toHaveLength(2) // the retry of the first; the second was dropped, not sent
+    expect(r.result.current.items[0]).toMatchObject({ checked: true, version: 5 })
+    expect(r.opts.typePennyHome).toHaveBeenCalledWith('Milk changed on another phone. Tap again if you still need it.')
+  })
+
+  it('#4 the next change for an item starts from the version the last one committed, not a newer one', async () => {
+    const r = setup()
+    await load(r, [mk(1, 'Milk', { version: 3 })])
+    result.mockResolvedValueOnce({ ok: false, status: 0, data: null } as never)
+    await act(async () => { await r.result.current.handleToggle(1) })
+    setOnline(false)
+    await act(async () => { await r.result.current.handleToggle(1) }) // the undo, queued behind
+    // The retry is a replay: it committed at 4, though a housemate has since made it 9.
+    result.mockResolvedValueOnce(ok(mk(1, 'Milk', { checked: true, version: 9, op_version: 4 } as Partial<ListItem>)) as never)
+    result.mockResolvedValueOnce({ ok: false, status: 409, data: { reason: 'version', item: mk(1, 'Milk', { checked: true, version: 9 }) } } as never)
+    await goOnline()
+    await waitFor(() => expect(r.result.current.pendingToggleCount).toBe(0))
+    expect(sent()[2]).toMatchObject({ checked: false, version: 4 })
+  })
+
+  it('#6 a newer tap replaces an unsent change in one storage step', async () => {
+    setOnline(false)
+    const r = setup()
+    await load(r, [mk(1, 'Milk')])
+    const replace = vi.spyOn(store, 'replace')
+    await act(async () => { await r.result.current.handleToggle(1) })
+    await act(async () => { await r.result.current.handleToggle(1) })
+    expect(replace).toHaveBeenCalledTimes(1)
+    expect(await store.all()).toHaveLength(1)
+  })
+
+  it('#6 a failed save on the phone is shown, and the change is still sent', async () => {
+    const r = setup()
+    await load(r, [mk(1, 'Milk')])
+    vi.spyOn(store, 'put').mockRejectedValue(new Error('quota'))
+    serverSets()
+    await act(async () => { await r.result.current.handleToggle(1) })
+    expect(r.opts.showToast).toHaveBeenCalledWith("Couldn't save this change on your phone.", 'error')
+    expect(sent()).toHaveLength(1)
+  })
+
+  it('(d) a tap before the household is known waits, then goes out under the first confirmed scope', async () => {
+    const r = setup({ householdId: null })
+    await load(r, [mk(1, 'Milk')])
+    serverSets()
+    await act(async () => { await r.result.current.handleToggle(1) })
+    expect(result).not.toHaveBeenCalled()
+    expect(r.result.current.pendingToggleCount).toBe(1)
+    r.rerender({ ...r.opts, householdId: 70 })
+    await waitFor(() => expect(r.result.current.pendingToggleCount).toBe(0))
+    expect(sent()[0]).toMatchObject({ checked: true, user_id: 'u7', household_id: 70 })
+  })
+
+  it('#5 losing the household (a failed lookup) keeps the queue; only a confirmed change drops it', async () => {
+    setOnline(false)
+    const r = setup()
+    await load(r, [mk(1, 'Milk')])
+    await act(async () => { await r.result.current.handleToggle(1) })
+    r.rerender({ ...r.opts, householdId: null })
+    await act(async () => { await Promise.resolve() })
+    expect(r.result.current.pendingToggleCount).toBe(1)
+    expect(await store.all()).toHaveLength(1)
+    r.rerender({ ...r.opts, householdId: 70 })
+    serverSets()
+    await goOnline()
+    await waitFor(() => expect(r.result.current.pendingToggleCount).toBe(0))
+    expect(sent()).toHaveLength(1)
+  })
+})
+
 describe('urgent sends the wanted state too', () => {
   it('marking urgent asks for {urgent: true}, and back to normal asks for {urgent: false}', async () => {
     const r = setup()

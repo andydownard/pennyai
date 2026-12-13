@@ -39,7 +39,7 @@ import { PennyBar } from './components/PennyBar'
 import { NPSSurveyModal } from './components/NPSSurveyModal'
 import { track, identify } from './analytics'
 import { TripPlannerSheet, type ShoppingTrip } from './components/TripPlannerSheet'
-import { StoreMode } from './components/StoreMode'
+import { StoreMode, listLiveScreen } from './components/StoreMode'
 import { syncStatusText } from './offlineQueue'
 import { DietarySheet } from './components/DietarySheet'
 import { ItemEditSheet } from './components/ItemEditSheet'
@@ -503,7 +503,7 @@ function AppInner() {
     newItemIds, setNewItemIds,
     newItemTimerRef,
     deptRefs,
-    pendingToggleCount, syncWaiting, justSynced, dropOfflineQueue,
+    pendingToggleCount, syncWaiting, justSynced,
     sortItems,
     reloadList, openDetail, openDetailFromReview, closeEditSheet,
     handleEditSave, handleEditDelete,
@@ -989,7 +989,7 @@ function AppInner() {
     if (me.is_admin) setIsAdmin(true)
     if (me.can_submit_feedback) setCanSubmitFeedback(true)
     if (me.user_id) { setCurrentUserId(me.user_id); identify(me.user_id) }
-    if (me.household_id != null) setHouseholdId(me.household_id)
+    if (typeof me.household_id === 'number') setHouseholdId(me.household_id)
     if (me.login_count != null) setLoginCount(me.login_count)
     if (me.name) {
       const parts = me.name.split(' ')
@@ -1206,7 +1206,7 @@ function AppInner() {
   // Auto-refresh list when coming back online (delayed slightly to let toggle replay finish first):
   useEffect(() => {
     const goOnline = () => {
-      if (screen === 'home') {
+      if (listLiveScreen(screen)) {
         // Delay reload to give the offline toggle queue time to replay first.
         // The replay effect fires on the React state transition (isOffline -> online),
         // which runs after this event handler. A 2s delay is enough for typical queues.
@@ -1238,7 +1238,7 @@ function AppInner() {
   // Refresh list when user returns to the app (handles household changes while away)
   useEffect(() => {
     const onVisible = () => {
-      if (document.visibilityState === 'visible' && screen === 'home') {
+      if (document.visibilityState === 'visible' && listLiveScreen(screen)) {
         reloadList().catch(() => {})
       }
     }
@@ -1246,12 +1246,12 @@ function AppInner() {
     return () => document.removeEventListener('visibilitychange', onVisible)
   }, [screen])
 
-  // SSE — Real-time list synchronization via Server-Sent Events, while on the home screen.
+  // SSE — Real-time list synchronization via Server-Sent Events, on Home and in Store Mode.
   // It reconnects after an error and reloads the list when it comes back (useListStream).
   // Bumping the epoch closes the stream and opens a fresh one, as a change of household needs.
   const [sseEpoch, setSseEpoch] = useState(0)
   useListStream({
-    enabled: screen === 'home',
+    enabled: listLiveScreen(screen),
     epoch: sseEpoch,
     onListUpdate: () => { reloadList().catch(() => {}) },
     onCommandResult: processParseResult,
@@ -1261,9 +1261,10 @@ function AppInner() {
   // old one is read again: the list, who shares it, and the stream that carries their changes
   // (the server binds a stream to the household as of the moment it connects).
   const refreshAfterHouseholdChange = () => {
-    // Check-offs queued for the old household are dropped, never sent; then learn the new one.
-    void dropOfflineQueue()
-    fetchAPI<MeResponse>('/auth/me').then(me => { if (me?.household_id != null) setHouseholdId(me.household_id) }).catch(() => {})
+    // Learn the new household. Only once the server has confirmed it does the queue move: the
+    // check-offs queued for the old one are dropped then (by the scope change), never sent.
+    // A failed lookup leaves the queue alone; the server also refuses an op from another household.
+    fetchAPI<MeResponse>('/auth/me').then(me => { if (typeof me?.household_id === 'number') setHouseholdId(me.household_id) }).catch(() => {})
     reloadList().catch(() => {})
     loadSettings()
     setSseEpoch(e => e + 1)
@@ -3200,7 +3201,7 @@ function AppInner() {
               border: '1.5px solid var(--brand)', borderRadius: '12px',
             }}
           >
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M3 9h18l-1.5 10.5a2 2 0 0 1-2 1.5h-11a2 2 0 0 1-2-1.5z" /><path d="M8 9l4-6 4 6" /></svg>
+            <PageIcon name="store" size={20} />
             I'm at the store
           </button>
         </div>

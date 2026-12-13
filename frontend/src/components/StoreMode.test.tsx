@@ -1,10 +1,11 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { render, screen, fireEvent, act, waitFor } from '@testing-library/react'
 
-vi.mock('../api', () => ({ fetchAPI: vi.fn() }))
+vi.mock('../api', () => ({ fetchAPI: vi.fn(), fetchAction: vi.fn() }))
 
-import { fetchAPI } from '../api'
-import { StoreMode, storeOrder } from './StoreMode'
+import { fetchAPI, fetchAction } from '../api'
+import { PageIcon } from './PageIcon'
+import { StoreMode, storeOrder, listLiveScreen } from './StoreMode'
 import type { ListItem } from './ItemRow'
 
 // Store Mode (replaces Trip Planner): the list in the aisle order Penny learned, big rows, tap
@@ -12,6 +13,7 @@ import type { ListItem } from './ItemRow'
 // and one "Done shopping" button that leads to the receipt flow.
 
 const api = vi.mocked(fetchAPI)
+const action = vi.mocked(fetchAction)
 
 function mk(id: number, name: string, department: string, extra: Partial<ListItem> = {}): ListItem {
   return { id, name, brand: '', department, quantity: 1, size: '', notes: '', source: 'app', checked: false, urgent: false, created_at: '', added_by_name: '', claimed_by_id: null, claimed_by_name: '', swap_savings_cents: 0, emoji: '', ...extra }
@@ -38,7 +40,7 @@ let sentinels: WakeSentinel[]
 let request: ReturnType<typeof vi.fn>
 
 beforeEach(() => {
-  api.mockReset()
+  api.mockReset(); action.mockReset(); action.mockResolvedValue({ ok: true, status: 200 })
   api.mockResolvedValue({ departments: ['Produce', 'Bakery', 'Dairy & Eggs'], learned: true } as never)
   sentinels = []
   request = vi.fn(async () => {
@@ -160,6 +162,38 @@ describe('StoreMode', () => {
     api.mockResolvedValue(null as never)
     render(<StoreMode {...props()} />)
     expect(await screen.findByText('Hot sauce')).toBeInTheDocument()
+  })
+
+  it('a row with an accepted paid swap says "Sponsored · Brand"', async () => {
+    render(<StoreMode {...props({ items: [mk(1, 'Peanut butter', 'Pantry', { sponsored_brand: "Justin's" }), mk(2, 'Milk', 'Dairy & Eggs')] })} />)
+    expect(await screen.findByText("Sponsored · Justin's")).toBeInTheDocument()
+    expect(screen.getAllByText(/Sponsored/)).toHaveLength(1)
+  })
+
+  it('tells the server which store the household is shopping at, once on open', async () => {
+    const { rerender } = render(<StoreMode {...props()} />)
+    await waitFor(() => expect(action).toHaveBeenCalledTimes(1))
+    expect(action).toHaveBeenCalledWith('/api/household/store', expect.objectContaining({ method: 'PUT', body: JSON.stringify({ store_name: 'Kroger' }) }))
+    rerender(<StoreMode {...props({ items: [] })} />)
+    expect(action).toHaveBeenCalledTimes(1)
+  })
+
+  it('sends no store when none is chosen', async () => {
+    render(<StoreMode {...props({ storeName: null })} />)
+    await screen.findByText('Bananas')
+    expect(action).not.toHaveBeenCalled()
+  })
+
+  it('the title uses the shared store icon (no hand-drawn icon)', () => {
+    const { container } = render(<StoreMode {...props()} />)
+    const icon = render(<PageIcon name="store" size={20} />).container.innerHTML
+    expect(container.querySelector('header')!.innerHTML).toContain(icon)
+  })
+
+  it('live updates and refreshes run on Home and in Store Mode', () => {
+    expect(listLiveScreen('home')).toBe(true)
+    expect(listLiveScreen('store')).toBe(true)
+    expect(listLiveScreen('settings')).toBe(false)
   })
 
   it('uses no em dash and none of the banned words', async () => {

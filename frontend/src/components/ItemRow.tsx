@@ -28,6 +28,10 @@ export type ListItem = {
   checked_by_name?: string | null
   // Counts changes to checked; the offline queue sends it back (Build requirement 7).
   version?: number
+  // On a check-off answer: the version that op committed at (a replay may show a newer version).
+  op_version?: number
+  // The brand of the paid swap accepted for this item, '' when none ("Sponsored · Brand").
+  sponsored_brand?: string
 }
 
 interface ItemRowProps {
