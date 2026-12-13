@@ -28,7 +28,7 @@ export function OverviewTab({
   onDealsChange, onPayoutsChange, onDeepDive, showToast,
 }: OverviewTabProps) {
   const [showDealForm, setShowDealForm] = useState(false)
-  const [paying, setPaying] = useState<Set<number>>(new Set())
+  const [paying, setPaying] = useState<Set<string>>(new Set())
   const [confirmDelId, setConfirmDelId] = useState<number | null>(null)
   const [deletingId, setDeletingId] = useState<number | null>(null)
   const [dealForm, setDealForm] = useState(EMPTY_FORM)

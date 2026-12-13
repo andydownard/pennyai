@@ -23,7 +23,7 @@ export interface Deal {
 }
 
 export interface Payout {
-  user_id: number; name: string; email: string;
+  user_id: string; name: string; email: string;
   total_cents: number; swap_count: number; oldest_swap: string;
 }
 
@@ -52,7 +52,7 @@ export interface BusinessMetricsData {
 }
 
 export interface ChurnRiskUser {
-  user_id: number;
+  user_id: string;
   name: string;
   composite_risk: number;
   signals: { type: string; value: number; days_since_active?: number }[];
@@ -87,7 +87,7 @@ export interface MarketplaceHealthData {
 }
 
 export interface FeedbackItem {
-  id: number; user_id: number; body: string; type: string; urgency: string;
+  id: number; user_id: string; body: string; type: string; urgency: string;
   status: string; admin_notes: string; github_issue_url: string;
   created_at: string; updated_at: string; user_name: string;
 }
