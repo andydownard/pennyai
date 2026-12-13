@@ -37,6 +37,35 @@ func TestBuildIntegrity_IndexReferencesExist(t *testing.T) {
 	}
 }
 
+// Regression: QA pass 2026-12-13. The brand portal builds into static-brand/,
+// which .gitignore did not list (it listed frontend-brand/dist/, where nothing is
+// built), so a routine `git add -A` after a build would commit it. Each
+// frontend's Vite outDir must be ignored.
+func TestBuildIntegrity_BuildOutputIsIgnored(t *testing.T) {
+	gitignore, err := os.ReadFile(".gitignore")
+	if err != nil {
+		t.Fatalf("read .gitignore: %v", err)
+	}
+	ignored := map[string]bool{}
+	for _, line := range strings.Split(string(gitignore), "\n") {
+		ignored[strings.TrimSpace(line)] = true
+	}
+	outDir := regexp.MustCompile(`outDir:\s*'\.\./([^']+)'`)
+	for _, config := range []string{"frontend/vite.config.ts", "frontend-brand/vite.config.ts"} {
+		data, err := os.ReadFile(config)
+		if err != nil {
+			t.Fatalf("read %s: %v", config, err)
+		}
+		m := outDir.FindStringSubmatch(string(data))
+		if m == nil {
+			t.Fatalf("%s: no outDir outside the app folder found", config)
+		}
+		if !ignored[m[1]+"/"] {
+			t.Errorf("%s builds into %s/, which .gitignore does not list", config, m[1])
+		}
+	}
+}
+
 // TestBuildIntegrity_CriticalAssetsExist ensures the minimum viable set of
 // static files are present for the app to function.
 func TestBuildIntegrity_CriticalAssetsExist(t *testing.T) {
