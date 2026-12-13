@@ -80,7 +80,7 @@ describe('PennySettings: Household nudges row', () => {
     vi.mocked(fetchAPI).mockResolvedValue({ public_key: 'BEl6', on: false })
     Object.defineProperty(navigator, 'serviceWorker', {
       configurable: true,
-      value: { getRegistration: () => Promise.resolve({ pushManager: { getSubscription: () => Promise.resolve(null) } }) },
+      value: { ready: Promise.resolve({ pushManager: { getSubscription: () => Promise.resolve(null) } }) },
     })
     Object.assign(window, { PushManager: function PushManager() {}, Notification: { permission: 'default' } })
     try {

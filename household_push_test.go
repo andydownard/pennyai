@@ -11,16 +11,20 @@ import (
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/ecdh"
+	"crypto/ecdsa"
+	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"io"
+	"math/big"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -31,6 +35,7 @@ import (
 // hnSend is one push the fake sender saw.
 type hnSend struct {
 	Endpoint string
+	Kind     string
 	Title    string
 }
 
@@ -64,7 +69,7 @@ func hnEnable(t *testing.T, server *Server) *hnRecorder {
 	}
 	server.config.VAPID = vapidConfig{PublicKey: pub, PrivateKey: priv, Subject: "mailto:nudges@groflo.test"}
 	rec := &hnRecorder{status: map[string]int{}}
-	server.pushSend = func(dev pushDevice, payload []byte) (int, error) {
+	server.pushSend = func(dev pushDevice, kind string, payload []byte) (int, error) {
 		var p struct {
 			Title string `json:"title"`
 		}
@@ -73,7 +78,7 @@ func hnEnable(t *testing.T, server *Server) *hnRecorder {
 		}
 		rec.mu.Lock()
 		defer rec.mu.Unlock()
-		rec.sends = append(rec.sends, hnSend{Endpoint: dev.Endpoint, Title: p.Title})
+		rec.sends = append(rec.sends, hnSend{Endpoint: dev.Endpoint, Kind: kind, Title: p.Title})
 		if st, ok := rec.status[dev.Endpoint]; ok {
 			return st, nil
 		}
@@ -126,7 +131,7 @@ func hnAtStore(server *Server, cookie *http.Cookie) *httptest.ResponseRecorder {
 	if cookie != nil {
 		cookies = []*http.Cookie{cookie}
 	}
-	return doRequest(server.handleAtStore, http.MethodPost, "/api/household/at-store", nil, cookies)
+	return doRequest(server.handleAtStore, http.MethodPost, "/api/household/at-store", map[string]string{}, cookies)
 }
 
 // hnPair signs in Alex and Bea and puts Bea in Alex's household.
@@ -158,6 +163,16 @@ func hnAdd(t *testing.T, server *Server, userID, name string, at time.Time) {
 	); err != nil {
 		t.Fatalf("record add: %v", err)
 	}
+}
+
+// hnSettled is a time a member's last add can have and still count as a
+// settled burst at now.
+func hnSettled(now time.Time) time.Time { return now.Add(-addedNudgeQuiet - time.Minute) }
+
+// hnHash is how the app names a device to the server: SHA-256 of its endpoint, hex.
+func hnHash(endpoint string) string {
+	sum := sha256.Sum256([]byte(endpoint))
+	return hex.EncodeToString(sum[:])
 }
 
 func hnWantTitles(t *testing.T, got []hnSend, want ...string) {
@@ -205,7 +220,7 @@ func TestNudgeText_TheTwoNudges(t *testing.T) {
 func TestNudges_KeysUnset_EverythingIsANoOp(t *testing.T) {
 	server := newTestServer(t)
 	alex, alexID, _, beaID := hnPair(t, server)
-	server.pushSend = func(pushDevice, []byte) (int, error) {
+	server.pushSend = func(pushDevice, string, []byte) (int, error) {
 		t.Error("a push was sent with VAPID keys unset")
 		return http.StatusCreated, nil
 	}
@@ -223,7 +238,7 @@ func TestNudges_KeysUnset_EverythingIsANoOp(t *testing.T) {
 	if rr := hnAtStore(server, alex); rr.Code != http.StatusOK {
 		t.Errorf("at-store with keys unset: got %d, want 200 (Store Mode must not see an error): %s", rr.Code, rr.Body.String())
 	}
-	hnAdd(t, server, alexID, "Milk", time.Now().Add(-2*time.Minute))
+	hnAdd(t, server, alexID, "Milk", hnSettled(time.Now()))
 	server.sendAddedNudges(time.Now())
 
 	var claims int
@@ -266,13 +281,28 @@ func TestVAPIDFromEnv(t *testing.T) {
 			t.Errorf("problem: %q", v.problem)
 		}
 	})
+	t.Run("padded keys and an upper-case MAILTO are made canonical", func(t *testing.T) {
+		padded := func(k string) string {
+			b, _ := base64.RawURLEncoding.DecodeString(k)
+			return base64.URLEncoding.EncodeToString(b)
+		}
+		v := vapidFromEnv(env(map[string]string{"VAPID_PUBLIC_KEY": padded(pub), "VAPID_PRIVATE_KEY": padded(priv), "VAPID_SUBJECT": "MAILTO:ops@groflo.test"}))
+		if v.problem != "" || v.PublicKey != pub || v.PrivateKey != priv || v.Subject != "mailto:ops@groflo.test" {
+			t.Errorf("got %+v, want unpadded keys and a lower-case mailto:", v)
+		}
+	})
 	bad := map[string]map[string]string{
-		"only the public key":     {"VAPID_PUBLIC_KEY": pub},
-		"no subject":              {"VAPID_PUBLIC_KEY": pub, "VAPID_PRIVATE_KEY": priv},
-		"public key not base64":   {"VAPID_PUBLIC_KEY": "not a key!", "VAPID_PRIVATE_KEY": priv, "VAPID_SUBJECT": "mailto:ops@groflo.test"},
-		"private key too short":   {"VAPID_PUBLIC_KEY": pub, "VAPID_PRIVATE_KEY": "AAAA", "VAPID_SUBJECT": "mailto:ops@groflo.test"},
-		"keys from two key pairs": {"VAPID_PUBLIC_KEY": pub, "VAPID_PRIVATE_KEY": otherPriv, "VAPID_SUBJECT": "mailto:ops@groflo.test"},
-		"subject not an address":  {"VAPID_PUBLIC_KEY": pub, "VAPID_PRIVATE_KEY": priv, "VAPID_SUBJECT": "groflo"},
+		"only the public key":        {"VAPID_PUBLIC_KEY": pub},
+		"no subject":                 {"VAPID_PUBLIC_KEY": pub, "VAPID_PRIVATE_KEY": priv},
+		"public key not base64":      {"VAPID_PUBLIC_KEY": "not a key!", "VAPID_PRIVATE_KEY": priv, "VAPID_SUBJECT": "mailto:ops@groflo.test"},
+		"private key too short":      {"VAPID_PUBLIC_KEY": pub, "VAPID_PRIVATE_KEY": "AAAA", "VAPID_SUBJECT": "mailto:ops@groflo.test"},
+		"keys from two key pairs":    {"VAPID_PUBLIC_KEY": pub, "VAPID_PRIVATE_KEY": otherPriv, "VAPID_SUBJECT": "mailto:ops@groflo.test"},
+		"subject not an address":     {"VAPID_PUBLIC_KEY": pub, "VAPID_PRIVATE_KEY": priv, "VAPID_SUBJECT": "groflo"},
+		"subject with no mailto:":    {"VAPID_PUBLIC_KEY": pub, "VAPID_PRIVATE_KEY": priv, "VAPID_SUBJECT": "ops@groflo.test"},
+		"https subject with no host": {"VAPID_PUBLIC_KEY": pub, "VAPID_PRIVATE_KEY": priv, "VAPID_SUBJECT": "https://"},
+		"http subject":               {"VAPID_PUBLIC_KEY": pub, "VAPID_PRIVATE_KEY": priv, "VAPID_SUBJECT": "http://groflo.test"},
+		"mailto: of a URL":           {"VAPID_PUBLIC_KEY": pub, "VAPID_PRIVATE_KEY": priv, "VAPID_SUBJECT": "mailto:https://groflo.test"},
+		"mailto: with a name":        {"VAPID_PUBLIC_KEY": pub, "VAPID_PRIVATE_KEY": priv, "VAPID_SUBJECT": "mailto:Ops <ops@groflo.test>"},
 	}
 	for name, kv := range bad {
 		t.Run(name, func(t *testing.T) {
@@ -321,7 +351,9 @@ func TestNudges_OffByDefault_OptInRegistersThisDevice(t *testing.T) {
 	hnEnable(t, server)
 	alex, alexID := loginPhonelessUser(t, server, "Alex")
 	dev := hnDevice(t, "alex-phone")
-	path := "/api/household/nudges?endpoint=" + url.QueryEscape(hnEndpoint(dev))
+	// The device is named by the SHA-256 of its endpoint: the endpoint is a
+	// capability URL and never travels in a URL.
+	path := "/api/household/nudges?device=" + hnHash(hnEndpoint(dev))
 
 	rr := doRequest(server.handleHouseholdNudges, http.MethodGet, path, nil, []*http.Cookie{alex})
 	if rr.Code != http.StatusOK {
@@ -345,9 +377,108 @@ func TestNudges_OffByDefault_OptInRegistersThisDevice(t *testing.T) {
 		t.Errorf("after opting in: on = %v, want true", parseJSON(rr)["on"])
 	}
 	// Another device of the same user is still off.
-	other := "/api/household/nudges?endpoint=" + url.QueryEscape(hnEndpoint(hnDevice(t, "alex-laptop")))
+	other := "/api/household/nudges?device=" + hnHash(hnEndpoint(hnDevice(t, "alex-laptop")))
 	if rr := doRequest(server.handleHouseholdNudges, http.MethodGet, other, nil, []*http.Cookie{alex}); parseJSON(rr)["on"] != false {
 		t.Errorf("a device that never opted in: on = true")
+	}
+	// Another user asking about Alex's device learns nothing.
+	bea, _ := loginPhonelessUser(t, server, "Bea")
+	if rr := doRequest(server.handleHouseholdNudges, http.MethodGet, path, nil, []*http.Cookie{bea}); parseJSON(rr)["on"] != false {
+		t.Errorf("Bea sees Alex's device as hers")
+	}
+}
+
+// A device registered to one account cannot be moved to another by sending
+// its endpoint: the server answers 409 and the browser must subscribe anew.
+func TestNudges_AnotherAccountCannotTakeADevice(t *testing.T) {
+	server := newTestServer(t)
+	rec := hnEnable(t, server)
+	alex, alexID, bea, _ := hnPair(t, server)
+	dev := hnDevice(t, "alex-phone")
+	hnOptIn(t, server, alex, dev)
+
+	stolen := hnDevice(t, "alex-phone") // same endpoint, Bea's own keys
+	if rr := hnNudges(server, http.MethodPut, stolen, bea); rr.Code != http.StatusConflict {
+		t.Fatalf("PUT of another account's endpoint: got %d, want 409: %s", rr.Code, rr.Body.String())
+	}
+	var owner, key string
+	server.db.QueryRow("SELECT user_id, p256dh FROM push_subscriptions WHERE endpoint = ?", hnEndpoint(dev)).Scan(&owner, &key)
+	if owner != alexID || key != dev["keys"].(map[string]string)["p256dh"] {
+		t.Errorf("the device changed hands: owner %s", owner)
+	}
+	hnAtStore(server, bea)
+	if got := rec.all(); len(got) != 1 || got[0].Endpoint != hnEndpoint(dev) {
+		t.Errorf("Alex's device should still get Bea's nudge as Alex's: %v", got)
+	}
+}
+
+func TestNudges_ConcurrentOptInsKeepTheCap(t *testing.T) {
+	server := newTestServer(t)
+	hnEnable(t, server)
+	alex, alexID := loginPhonelessUser(t, server, "Alex")
+	for i := 0; i < maxNudgeDevicesPerUser-1; i++ {
+		hnOptIn(t, server, alex, hnDevice(t, "old-"+string(rune('a'+i))))
+	}
+	devices := make([]map[string]interface{}, 6)
+	for i := range devices {
+		devices[i] = hnDevice(t, "new-"+string(rune('a'+i)))
+	}
+	hammer(t, len(devices), func(i int) { hnNudges(server, http.MethodPut, devices[i], alex) })
+	if n := hnDeviceCount(t, server, alexID); n != maxNudgeDevicesPerUser {
+		t.Errorf("devices after concurrent opt-ins: %d, want %d", n, maxNudgeDevicesPerUser)
+	}
+}
+
+// Turning nudges off is never blocked by the limit on turning them on.
+func TestNudges_OptOutHasItsOwnLimit(t *testing.T) {
+	server := newTestServer(t)
+	hnEnable(t, server)
+	alex, alexID := loginPhonelessUser(t, server, "Alex")
+	dev := hnDevice(t, "alex-phone")
+	for i := 0; i < socialActionsPerUserPerHour; i++ {
+		hnOptIn(t, server, alex, dev)
+	}
+	if rr := hnNudges(server, http.MethodDelete, map[string]string{"endpoint": hnEndpoint(dev)}, alex); rr.Code != http.StatusOK {
+		t.Fatalf("opt out after 20 opt-ins: got %d, want 200", rr.Code)
+	}
+	if n := hnDeviceCount(t, server, alexID); n != 0 {
+		t.Errorf("devices after opting out: %d", n)
+	}
+}
+
+// If the devices cannot be removed, sign-out fails and keeps the session, so
+// the person can try again; it never reports success with devices left behind.
+func TestNudges_SignOutFailsClosedWhenDevicesCannotBeRemoved(t *testing.T) {
+	server := newTestServer(t)
+	hnEnable(t, server)
+	alex, _ := loginPhonelessUser(t, server, "Alex")
+	hnOptIn(t, server, alex, hnDevice(t, "alex-phone"))
+	failDBAfterSignIn(t, server)
+
+	rr := doRequest(server.handleLogout, http.MethodPost, "/auth/logout", nil, []*http.Cookie{alex})
+	wantDBFaultStatus(t, rr, http.StatusInternalServerError)
+	if _, ok := server.sessions.GetSession(alex.Value); !ok {
+		t.Error("the session was ended though the devices were not removed")
+	}
+}
+
+// at-store takes a JSON body, so a page on another site cannot fire it with a
+// plain form post (a JSON content type needs a CORS preflight).
+func TestNudges_AtStore_NeedsAJSONBody(t *testing.T) {
+	server := newTestServer(t)
+	rec := hnEnable(t, server)
+	alex, _, bea, _ := hnPair(t, server)
+	hnOptIn(t, server, bea, hnDevice(t, "bea-phone"))
+	req := httptest.NewRequest(http.MethodPost, "/api/household/at-store", strings.NewReader("x=1"))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.AddCookie(alex)
+	rr := httptest.NewRecorder()
+	server.handleAtStore(rr, req)
+	if rr.Code != http.StatusUnsupportedMediaType {
+		t.Errorf("form post: got %d, want 415", rr.Code)
+	}
+	if got := rec.all(); len(got) != 0 {
+		t.Errorf("a form post sent a nudge: %v", got)
 	}
 }
 
@@ -454,6 +585,12 @@ func TestNudges_RejectsSubscriptionsThatAreNotAPushService(t *testing.T) {
 		"key the wrong length":  with(hnEndpoint(good), base64.RawURLEncoding.EncodeToString(make([]byte, 33)), keys["auth"]),
 		"auth the wrong length": with(hnEndpoint(good), keys["p256dh"], base64.RawURLEncoding.EncodeToString(make([]byte, 8))),
 		"keys not base64":       with(hnEndpoint(good), "%%%", "%%%"),
+		// A fragment never reaches the push service, so two rows could name
+		// one subscription and it would get the nudge twice.
+		"fragment":                 with(hnEndpoint(good)+"#again", keys["p256dh"], keys["auth"]),
+		"empty Windows host label": with("https://.notify.windows.com/w/?token=abc", keys["p256dh"], keys["auth"]),
+		"no path":                  with("https://fcm.googleapis.com/", keys["p256dh"], keys["auth"]),
+		"legacy GCM":               with("https://android.googleapis.com/gcm/send/x", keys["p256dh"], keys["auth"]),
 	}
 	for name, body := range bad {
 		t.Run(name, func(t *testing.T) {
@@ -475,6 +612,20 @@ func TestNudges_RejectsSubscriptionsThatAreNotAPushService(t *testing.T) {
 		if rr := hnNudges(server, http.MethodPut, with(endpoint, keys["p256dh"], keys["auth"]), alex); rr.Code != http.StatusOK {
 			t.Errorf("%s: want 200, got %d: %s", endpoint, rr.Code, rr.Body.String())
 		}
+	}
+	// Padded keys are stored in the unpadded form the push library expects.
+	padded := func(k string) string {
+		b, _ := base64.RawURLEncoding.DecodeString(k)
+		return base64.URLEncoding.EncodeToString(b)
+	}
+	endpoint := "https://fcm.googleapis.com/wp/padded"
+	if rr := hnNudges(server, http.MethodPut, with(endpoint, padded(keys["p256dh"]), padded(keys["auth"])), alex); rr.Code != http.StatusOK {
+		t.Fatalf("padded keys: want 200, got %d", rr.Code)
+	}
+	var p256dh, auth string
+	server.db.QueryRow("SELECT p256dh, auth FROM push_subscriptions WHERE endpoint = ?", endpoint).Scan(&p256dh, &auth)
+	if p256dh != keys["p256dh"] || auth != keys["auth"] {
+		t.Errorf("stored keys %q %q, want the unpadded form", p256dh, auth)
 	}
 }
 
@@ -573,7 +724,7 @@ func TestNudges_AtStore_DedupedPerEventAndPersisted(t *testing.T) {
 	}
 
 	// Once the window has passed, a new trip nudges again.
-	server.db.Exec("UPDATE household_nudges SET sent_at = ? WHERE kind = ?", time.Now().Add(-nudgeWindow[nudgeAtStore]-time.Minute), nudgeAtStore)
+	server.db.Exec("UPDATE household_nudges SET sent_at = ? WHERE kind = ?", time.Now().Add(-nudgeKinds[nudgeAtStore].window-time.Minute), nudgeAtStore)
 	hnAtStore(server, alex)
 	if got := rec.all(); len(got) != 2 {
 		t.Errorf("a trip after the window: %d nudges in all, want 2", len(got))
@@ -619,10 +770,21 @@ func TestNudges_HouseholdCheckedBeforeEverySend(t *testing.T) {
 	hnOptIn(t, server, bea, hnDevice(t, "bea-phone"))
 	carl, carlID := loginPhonelessUser(t, server, "Carl")
 	hnOptIn(t, server, carl, hnDevice(t, "carl-phone"))
+	beaPhone := hnEndpoint(hnDevice(t, "bea-phone"))
 
 	// Not the same household: no claim, even for a recipient who opts in.
 	if server.claimNudge(nudgeAtStore, alexID, carlID, time.Now()) {
 		t.Error("claimed a nudge across households")
+	}
+	// Right before each device's push the check runs again.
+	if !server.stillNudgeable(alexID, beaID, beaPhone) {
+		t.Fatal("Bea's phone is not nudgeable while she shares Alex's household")
+	}
+	if server.stillNudgeable(alexID, carlID, hnEndpoint(hnDevice(t, "carl-phone"))) {
+		t.Error("Carl's phone is nudgeable from another household")
+	}
+	if server.stillNudgeable(alexID, beaID, hnEndpoint(hnDevice(t, "carl-phone"))) {
+		t.Error("a device that is not Bea's counts as hers")
 	}
 	// Bea leaves (Alex's household keeps a third member, so the leave is real).
 	dan, _ := loginPhonelessUser(t, server, "Dan")
@@ -630,6 +792,9 @@ func TestNudges_HouseholdCheckedBeforeEverySend(t *testing.T) {
 	hbLeave(t, server, bea)
 	if server.claimNudge(nudgeAtStore, alexID, beaID, time.Now()) {
 		t.Error("claimed a nudge for someone who left the household")
+	}
+	if server.stillNudgeable(alexID, beaID, beaPhone) {
+		t.Error("Bea's phone is still nudgeable after she left")
 	}
 	hnAtStore(server, alex)
 	if got := rec.all(); len(got) != 0 {
@@ -691,13 +856,17 @@ func TestNudges_Added_GroupedIntoOneNudgeWithTheCount(t *testing.T) {
 	_, alexID, bea, _ := hnPair(t, server)
 	hnOptIn(t, server, bea, hnDevice(t, "bea-phone"))
 	now := time.Now()
-	hnAdd(t, server, alexID, "Milk", now.Add(-4*time.Minute))
-	hnAdd(t, server, alexID, "Eggs", now.Add(-3*time.Minute))
-	hnAdd(t, server, alexID, "Bread", now.Add(-2*time.Minute))
+	last := hnSettled(now)
+	hnAdd(t, server, alexID, "Milk", last.Add(-2*time.Minute))
+	hnAdd(t, server, alexID, "Eggs", last.Add(-time.Minute))
+	hnAdd(t, server, alexID, "Bread", last)
 
 	server.sendAddedNudges(now)
 	server.sendAddedNudges(now.Add(time.Minute)) // the next tick sends nothing more
 	hnWantTitles(t, rec.all(), "Someone in your household added 3 items")
+	if got := rec.all()[0].Kind; got != nudgeAdded {
+		t.Errorf("kind %q, want %q", got, nudgeAdded)
+	}
 }
 
 func TestNudges_Added_WaitsForTheBurstToSettle(t *testing.T) {
@@ -706,7 +875,7 @@ func TestNudges_Added_WaitsForTheBurstToSettle(t *testing.T) {
 	_, alexID, bea, _ := hnPair(t, server)
 	hnOptIn(t, server, bea, hnDevice(t, "bea-phone"))
 	now := time.Now()
-	hnAdd(t, server, alexID, "Milk", now.Add(-2*time.Minute))
+	hnAdd(t, server, alexID, "Milk", now.Add(-addedNudgeQuiet-time.Minute))
 	hnAdd(t, server, alexID, "Eggs", now.Add(-20*time.Second)) // still adding
 
 	server.sendAddedNudges(now)
@@ -725,21 +894,22 @@ func TestNudges_Added_OneNudgePerMemberPer30Minutes(t *testing.T) {
 	hbJoin(t, server, carl, hbInvite(t, server, alex), http.StatusOK)
 	hnOptIn(t, server, bea, hnDevice(t, "bea-phone"))
 	start := time.Now()
+	settle := addedNudgeQuiet + time.Minute
 
-	hnAdd(t, server, alexID, "Milk", start.Add(-2*time.Minute))
+	hnAdd(t, server, alexID, "Milk", hnSettled(start))
 	server.sendAddedNudges(start)
-	// Alex adds again ten minutes later: inside the 30 minutes, no second nudge.
+	// Alex adds again nine minutes later: inside the 30 minutes, no second nudge.
 	hnAdd(t, server, alexID, "Eggs", start.Add(9*time.Minute))
-	server.sendAddedNudges(start.Add(11 * time.Minute))
+	server.sendAddedNudges(start.Add(9*time.Minute + settle))
 	// Carl is another member: his adds are his own nudge.
 	hnAdd(t, server, carlID, "Rice", start.Add(9*time.Minute))
-	server.sendAddedNudges(start.Add(12 * time.Minute))
+	server.sendAddedNudges(start.Add(10*time.Minute + settle))
 	hnWantTitles(t, rec.all(), "Someone in your household added 1 item", "Someone in your household added 1 item")
 
 	// After 30 minutes Alex's next burst nudges again, counting what the
-	// quiet window held back (Eggs) with the new adds.
+	// 30 minutes held back (Eggs) with the new adds.
 	hnAdd(t, server, alexID, "Bread", start.Add(32*time.Minute))
-	server.sendAddedNudges(start.Add(34 * time.Minute))
+	server.sendAddedNudges(start.Add(32*time.Minute + settle))
 	got := rec.all()
 	if len(got) != 3 || got[2].Title != "Someone in your household added 2 items" {
 		t.Errorf("after 30 minutes: got %v, want a third nudge for 2 items", got)
@@ -754,7 +924,7 @@ func TestNudges_Added_HeldBackAddsGoOutWhenTheWindowOpens(t *testing.T) {
 	_, alexID, bea, _ := hnPair(t, server)
 	hnOptIn(t, server, bea, hnDevice(t, "bea-phone"))
 	start := time.Now()
-	hnAdd(t, server, alexID, "Milk", start.Add(-2*time.Minute))
+	hnAdd(t, server, alexID, "Milk", hnSettled(start))
 	server.sendAddedNudges(start)
 	for i, name := range []string{"Rice", "Beans", "Salsa", "Tortillas", "Cheese"} {
 		hnAdd(t, server, alexID, name, start.Add(5*time.Minute+time.Duration(i)*time.Second))
@@ -768,13 +938,54 @@ func TestNudges_Added_HeldBackAddsGoOutWhenTheWindowOpens(t *testing.T) {
 	hnWantTitles(t, rec.all(), "Someone in your household added 1 item", "Someone in your household added 5 items")
 }
 
+// The 30 minutes end in the middle of a burst: the nudge that follows still
+// counts the add made just after the previous nudge (no blind spot at the
+// boundary).
+func TestNudges_Added_NoAddLostAtTheWindowBoundary(t *testing.T) {
+	server := newTestServer(t)
+	rec := hnEnable(t, server)
+	_, alexID, bea, _ := hnPair(t, server)
+	hnOptIn(t, server, bea, hnDevice(t, "bea-phone"))
+	start := time.Now()
+	hnAdd(t, server, alexID, "Milk", hnSettled(start))
+	server.sendAddedNudges(start)
+	hnAdd(t, server, alexID, "Eggs", start.Add(10*time.Second))
+	hnAdd(t, server, alexID, "Bread", start.Add(29*time.Minute+40*time.Second))
+	for m := 30; m <= 40; m++ {
+		server.sendAddedNudges(start.Add(time.Duration(m) * time.Minute))
+	}
+	hnWantTitles(t, rec.all(), "Someone in your household added 1 item", "Someone in your household added 2 items")
+}
+
+// A member who re-added another member's item and then moved to a new
+// household: that item stayed on the old list, so the new household is not
+// told about it.
+func TestNudges_Added_OnlyItemsOnTheSendersHouseholdList(t *testing.T) {
+	server := newTestServer(t)
+	rec := hnEnable(t, server)
+	alex, alexID, _, beaID := hnPair(t, server)
+	beasMilk := createListItem(t, server.db, beaID, "Milk", "Dairy & Eggs")
+	now := time.Now()
+	server.db.Exec("INSERT INTO item_modifications (item_id, user_id, action, detail, source, created_at) VALUES (?, ?, 're-added', '', 'app', ?)", beasMilk, alexID, hnSettled(now))
+
+	carl, _ := loginPhonelessUser(t, server, "Carl")
+	hnOptIn(t, server, carl, hnDevice(t, "carl-phone"))
+	hbJoin(t, server, alex, hbInvite(t, server, carl), http.StatusOK)
+
+	server.sendAddedNudges(now)
+	if got := rec.all(); len(got) != 0 {
+		t.Errorf("Carl's household was told about an item on Alex's old list: %v", got)
+	}
+}
+
 // The job looks only at members with someone in their household to nudge.
 func TestNudges_Added_NoOneOptedIn_NoClaims(t *testing.T) {
 	server := newTestServer(t)
 	rec := hnEnable(t, server)
 	_, alexID, _, _ := hnPair(t, server)
-	hnAdd(t, server, alexID, "Milk", time.Now().Add(-2*time.Minute))
-	server.sendAddedNudges(time.Now())
+	now := time.Now()
+	hnAdd(t, server, alexID, "Milk", hnSettled(now))
+	server.sendAddedNudges(now)
 	var claims int
 	server.db.QueryRow("SELECT COUNT(*) FROM household_nudges").Scan(&claims)
 	if len(rec.all()) != 0 || claims != 0 {
@@ -790,20 +1001,20 @@ func TestNudges_Added_OnlyNewItemsCount(t *testing.T) {
 	now := time.Now()
 	itemID := createListItem(t, server.db, alexID, "Milk", "Dairy & Eggs")
 	for _, action := range []string{"checked", "quantity_changed", "updated"} {
-		server.db.Exec("INSERT INTO item_modifications (item_id, user_id, action, detail, source, created_at) VALUES (?, ?, ?, '', 'app', ?)", itemID, alexID, action, now.Add(-2*time.Minute))
+		server.db.Exec("INSERT INTO item_modifications (item_id, user_id, action, detail, source, created_at) VALUES (?, ?, ?, '', 'app', ?)", itemID, alexID, action, hnSettled(now))
 	}
 	server.sendAddedNudges(now)
 	if got := rec.all(); len(got) != 0 {
 		t.Errorf("edits and check-offs were nudged as adds: %v", got)
 	}
 	// A checked item put back on the list is an add.
-	server.db.Exec("INSERT INTO item_modifications (item_id, user_id, action, detail, source, created_at) VALUES (?, ?, 're-added', '', 'app', ?)", itemID, alexID, now.Add(-2*time.Minute))
+	server.db.Exec("INSERT INTO item_modifications (item_id, user_id, action, detail, source, created_at) VALUES (?, ?, 're-added', '', 'app', ?)", itemID, alexID, hnSettled(now))
 	server.sendAddedNudges(now)
 	hnWantTitles(t, rec.all(), "Someone in your household added 1 item")
 }
 
 // End to end through the real add handler: an item added with POST /api/list
-// becomes a nudge on the next tick.
+// becomes a nudge once the burst settles.
 func TestNudges_Added_ThroughTheListAddHandler(t *testing.T) {
 	server := newTestServer(t)
 	rec := hnEnable(t, server)
@@ -815,7 +1026,7 @@ func TestNudges_Added_ThroughTheListAddHandler(t *testing.T) {
 			t.Fatalf("add %s: %d %s", name, rr.Code, rr.Body.String())
 		}
 	}
-	server.sendAddedNudges(time.Now().Add(addedNudgeQuiet + time.Second))
+	server.sendAddedNudges(server.dbNow().Add(addedNudgeQuiet + time.Second))
 	hnWantTitles(t, rec.all(), "Someone in your household added 2 items")
 }
 
@@ -824,10 +1035,14 @@ func TestNudges_Added_NotToTheMemberWhoAdded(t *testing.T) {
 	rec := hnEnable(t, server)
 	alex, alexID, _, _ := hnPair(t, server)
 	hnOptIn(t, server, alex, hnDevice(t, "alex-phone"))
-	hnAdd(t, server, alexID, "Milk", time.Now().Add(-2*time.Minute))
-	server.sendAddedNudges(time.Now())
+	now := time.Now()
+	hnAdd(t, server, alexID, "Milk", hnSettled(now))
+	server.sendAddedNudges(now)
 	if got := rec.all(); len(got) != 0 {
 		t.Errorf("Alex was nudged about Alex's own adds: %v", got)
+	}
+	if server.claimNudge(nudgeAdded, alexID, alexID, now) {
+		t.Error("claimed a nudge from Alex to Alex")
 	}
 }
 
@@ -916,17 +1131,15 @@ func TestNudges_RealWebPush_SignedEncryptedAndGoneDeviceRemoved(t *testing.T) {
 	if ce := got.Header.Get("Content-Encoding"); ce != "aes128gcm" {
 		t.Errorf("Content-Encoding = %q", ce)
 	}
-	if ttl := got.Header.Get("TTL"); ttl != "3600" {
-		t.Errorf("TTL = %q, want 3600", ttl)
+	// "At the store" matters only during the trip: urgent, and dropped after 30 minutes.
+	if ttl, urgency := got.Header.Get("TTL"), got.Header.Get("Urgency"); ttl != "1800" || urgency != "high" {
+		t.Errorf("TTL %q Urgency %q, want 1800 and high", ttl, urgency)
 	}
 	// Every push service must take 4096 bytes; Apple answers 413 above that.
 	if len(body) > 4096 {
 		t.Errorf("encrypted body is %d bytes, over the 4096 every push service accepts", len(body))
 	}
-	authz := got.Header.Get("Authorization")
-	if !strings.HasPrefix(authz, "vapid t=") || !strings.Contains(authz, ", k="+server.config.VAPID.PublicKey) {
-		t.Errorf("Authorization = %q, want a VAPID header with our public key", authz)
-	}
+	hnCheckVAPID(t, got.Header.Get("Authorization"), server.config.VAPID.PublicKey, push.URL, "mailto:nudges@groflo.test")
 	var payload struct {
 		Title string `json:"title"`
 	}
@@ -940,9 +1153,96 @@ func TestNudges_RealWebPush_SignedEncryptedAndGoneDeviceRemoved(t *testing.T) {
 	mu.Unlock()
 
 	// A nudge of the other kind finds the device gone and removes it.
-	hnAdd(t, server, alexID, "Milk", time.Now().Add(-2*time.Minute))
+	hnAdd(t, server, alexID, "Milk", hnSettled(time.Now()))
 	server.sendAddedNudges(time.Now())
+	mu.Lock()
+	if ttl, urgency := got.Header.Get("TTL"), got.Header.Get("Urgency"); ttl != "3600" || urgency != "" {
+		t.Errorf("added: TTL %q Urgency %q, want 3600 and none", ttl, urgency)
+	}
+	mu.Unlock()
 	if n := hnDeviceCount(t, server, beaID); n != 0 {
 		t.Errorf("a device the push service called gone (410) is still stored")
+	}
+}
+
+// hnCheckVAPID checks a VAPID Authorization header (RFC 8292): an ES256 JWT
+// for the push service's origin with our contact as its subject, signed by
+// the key it names, and that key is ours.
+func hnCheckVAPID(t *testing.T, header, publicKey, audience, subject string) {
+	t.Helper()
+	token, key, ok := strings.Cut(strings.TrimPrefix(header, "vapid t="), ", k=")
+	if !ok || !strings.HasPrefix(header, "vapid t=") || key != publicKey {
+		t.Fatalf("Authorization = %q, want vapid t=<jwt>, k=<our public key>", header)
+	}
+	parts := strings.Split(token, ".")
+	if len(parts) != 3 {
+		t.Fatalf("not a JWT: %q", token)
+	}
+	var head struct {
+		Alg string `json:"alg"`
+	}
+	var claims struct {
+		Aud string `json:"aud"`
+		Sub string `json:"sub"`
+		Exp int64  `json:"exp"`
+	}
+	for i, v := range []interface{}{&head, &claims} {
+		raw, err := base64.RawURLEncoding.DecodeString(parts[i])
+		if err != nil || json.Unmarshal(raw, v) != nil {
+			t.Fatalf("JWT part %d does not decode", i)
+		}
+	}
+	if head.Alg != "ES256" || claims.Aud != audience || claims.Sub != subject {
+		t.Errorf("JWT alg %q aud %q sub %q, want ES256, %q, %q", head.Alg, claims.Aud, claims.Sub, audience, subject)
+	}
+	if exp := time.Unix(claims.Exp, 0); exp.Before(time.Now()) || exp.After(time.Now().Add(24*time.Hour)) {
+		t.Errorf("JWT exp %v, want within the next 24 hours", exp)
+	}
+	raw, _ := base64.RawURLEncoding.DecodeString(publicKey)
+	pub, err := ecdsa.ParseUncompressedPublicKey(elliptic.P256(), raw)
+	if err != nil {
+		t.Fatalf("public key: %v", err)
+	}
+	sig, err := base64.RawURLEncoding.DecodeString(parts[2])
+	if err != nil || len(sig) != 64 {
+		t.Fatalf("signature is not 64 raw bytes")
+	}
+	digest := sha256.Sum256([]byte(parts[0] + "." + parts[1]))
+	if !ecdsa.Verify(pub, digest[:], new(big.Int).SetBytes(sig[:32]), new(big.Int).SetBytes(sig[32:])) {
+		t.Error("the VAPID JWT is not signed by our key")
+	}
+}
+
+// A push service that redirects is not followed: the server posts only to
+// the push service host the subscription named.
+func TestNudges_RealWebPush_RedirectsAreNotFollowed(t *testing.T) {
+	server := newTestServer(t)
+	hnEnable(t, server)
+	server.pushSend = nil
+	alex, _, _, beaID := hnPair(t, server)
+
+	var followed int32
+	elsewhere := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&followed, 1)
+	}))
+	defer elsewhere.Close()
+	push := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, elsewhere.URL+"/internal", http.StatusTemporaryRedirect)
+	}))
+	defer push.Close()
+
+	device, _ := ecdh.P256().GenerateKey(rand.Reader)
+	auth := make([]byte, 16)
+	rand.Read(auth)
+	if _, err := server.db.Exec("INSERT INTO push_subscriptions (endpoint, user_id, p256dh, auth) VALUES (?, ?, ?, ?)",
+		push.URL+"/push/bea-phone", beaID, base64.RawURLEncoding.EncodeToString(device.PublicKey().Bytes()), base64.RawURLEncoding.EncodeToString(auth)); err != nil {
+		t.Fatalf("seed device: %v", err)
+	}
+	hnAtStore(server, alex)
+	if n := atomic.LoadInt32(&followed); n != 0 {
+		t.Errorf("the redirect was followed %d times", n)
+	}
+	if n := hnDeviceCount(t, server, beaID); n != 1 {
+		t.Errorf("a redirect removed the device: %d left", n)
 	}
 }

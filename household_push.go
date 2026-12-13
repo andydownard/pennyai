@@ -19,21 +19,26 @@ package main
 // household_nudges in the same statement that checks the sender and the
 // recipient still share a household and the recipient still has a device:
 // one send per event per recipient, held in the database, so a retry, a
-// restart or a second server cannot send it again.
+// restart or a second server cannot send it again. Right before each push to
+// one device, stillNudgeable checks the household and that device again.
 
 import (
 	"bytes"
 	"crypto/ecdh"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log"
 	"net/http"
+	"net/mail"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	webpush "github.com/SherClockHolmes/webpush-go"
@@ -50,23 +55,27 @@ const (
 
 	// A burst of adds becomes one nudge once the member has added nothing
 	// for addedNudgeQuiet.
-	addedNudgeQuiet = time.Minute
-
-	// A push service drops a nudge the device has not collected in an hour.
-	nudgeTTLSeconds = 3600
+	addedNudgeQuiet = 3 * time.Minute
 
 	// A user keeps at most this many devices; a new one past the cap
 	// replaces the oldest.
 	maxNudgeDevicesPerUser = 10
 )
 
-// nudgeWindow is how long a sent nudge of each kind holds back the next one
-// of that kind from the same member to the same recipient. "added" is the
-// owner's 30 minutes. "at_store" is two hours, so leaving and reopening
-// Store Mode on one trip does not nudge twice.
-var nudgeWindow = map[string]time.Duration{
-	nudgeAtStore: 2 * time.Hour,
-	nudgeAdded:   30 * time.Minute,
+// nudgeKind is how one kind of nudge is paced and delivered.
+type nudgeKind struct {
+	window  time.Duration   // at most one per member per recipient per window
+	ttl     int             // seconds a push service keeps it for a phone that is off
+	urgency webpush.Urgency // empty: the push service's normal
+}
+
+var nudgeKinds = map[string]nudgeKind{
+	// Two hours, so leaving and reopening Store Mode on one trip does not
+	// nudge twice. It matters only during the trip: urgent, and dropped
+	// after 30 minutes.
+	nudgeAtStore: {window: 2 * time.Hour, ttl: 30 * 60, urgency: webpush.UrgencyHigh},
+	// The owner's 30 minutes.
+	nudgeAdded: {window: 30 * time.Minute, ttl: 60 * 60},
 }
 
 // nudgeText is the whole nudge: it is the notification's title.
@@ -86,7 +95,7 @@ func nudgeText(kind string, n int) string {
 type vapidConfig struct {
 	PublicKey  string // base64url P-256 public key; browsers subscribe with it
 	PrivateKey string // base64url P-256 private key; signs each push. Never logged.
-	Subject    string // mailto: address or https URL the push services can reach
+	Subject    string // "mailto:" address or https URL the push services can reach
 	// problem says why nudges are off when the settings are partly set or
 	// invalid. Empty when all three are unset: that is how nudges stay off.
 	problem string
@@ -98,29 +107,28 @@ func (c Config) pushOn() bool {
 }
 
 // vapidFromEnv reads the VAPID settings. It keeps them only when all three
-// are set, the keys are one P-256 key pair in base64url, and the subject is
-// a mailto: address or an https URL. Otherwise it keeps none, so nudges stay
+// are set, the keys are one P-256 key pair in base64url, and the subject is a
+// mailto: address or an https URL; keys come back unpadded and the subject
+// in the form push services expect. Otherwise it keeps none, so nudges stay
 // off, and problem says why (never quoting a key).
 func vapidFromEnv(getenv func(string) string) vapidConfig {
-	v := vapidConfig{
-		PublicKey:  strings.TrimSpace(getenv("VAPID_PUBLIC_KEY")),
-		PrivateKey: strings.TrimSpace(getenv("VAPID_PRIVATE_KEY")),
-		Subject:    strings.TrimSpace(getenv("VAPID_SUBJECT")),
-	}
+	pubText := strings.TrimSpace(getenv("VAPID_PUBLIC_KEY"))
+	privText := strings.TrimSpace(getenv("VAPID_PRIVATE_KEY"))
+	subjectText := strings.TrimSpace(getenv("VAPID_SUBJECT"))
 	off := func(why string) vapidConfig {
 		return vapidConfig{problem: "Household nudges are off: " + why}
 	}
 	switch {
-	case v.PublicKey == "" && v.PrivateKey == "" && v.Subject == "":
+	case pubText == "" && privText == "" && subjectText == "":
 		return vapidConfig{}
-	case v.PublicKey == "" || v.PrivateKey == "" || v.Subject == "":
+	case pubText == "" || privText == "" || subjectText == "":
 		return off("set all three of VAPID_PUBLIC_KEY, VAPID_PRIVATE_KEY and VAPID_SUBJECT, or none.")
 	}
-	pub, err := decodeB64URL(v.PublicKey)
+	pub, err := decodeB64URL(pubText)
 	if err != nil {
 		return off("VAPID_PUBLIC_KEY is not base64url.")
 	}
-	raw, err := decodeB64URL(v.PrivateKey)
+	raw, err := decodeB64URL(privText)
 	if err != nil {
 		return off("VAPID_PRIVATE_KEY is not base64url.")
 	}
@@ -131,10 +139,33 @@ func vapidFromEnv(getenv func(string) string) vapidConfig {
 	if !bytes.Equal(priv.PublicKey().Bytes(), pub) {
 		return off("VAPID_PUBLIC_KEY is not the public half of VAPID_PRIVATE_KEY.")
 	}
-	if s := strings.TrimPrefix(v.Subject, "mailto:"); !strings.HasPrefix(s, "https://") && !strings.Contains(s, "@") {
-		return off("VAPID_SUBJECT must be a mailto: address or an https URL.")
+	subject, ok := vapidSubject(subjectText)
+	if !ok {
+		return off("VAPID_SUBJECT must be mailto: and one address, or an https URL.")
 	}
-	return v
+	return vapidConfig{
+		PublicKey:  base64.RawURLEncoding.EncodeToString(pub),
+		PrivateKey: base64.RawURLEncoding.EncodeToString(raw),
+		Subject:    subject,
+	}
+}
+
+// vapidSubject returns s as push services want it: a lower-case "mailto:"
+// with one bare address, or an https URL with a host.
+func vapidSubject(s string) (string, bool) {
+	if len(s) > len("mailto:") && strings.EqualFold(s[:len("mailto:")], "mailto:") {
+		addr := s[len("mailto:"):]
+		parsed, err := mail.ParseAddress(addr)
+		if err != nil || parsed.Address != addr {
+			return "", false
+		}
+		return "mailto:" + addr, true
+	}
+	u, err := url.Parse(s)
+	if err != nil || u.Scheme != "https" || u.Host == "" {
+		return "", false
+	}
+	return s, true
 }
 
 // decodeB64URL decodes base64url with or without "=" padding, the form
@@ -164,53 +195,83 @@ type pushDevice struct {
 // a subscription cannot point the server at an internal host.
 var pushServiceHosts = map[string]bool{
 	"fcm.googleapis.com":                true,
-	"android.googleapis.com":            true,
 	"updates.push.services.mozilla.com": true,
 	"web.push.apple.com":                true,
 }
 
-// valid reports whether d is a subscription the server will send to: an
-// https endpoint on a known push service, a P-256 public key on the curve
-// and a 16-byte auth secret.
-func (d pushDevice) valid() bool {
-	if len(d.Endpoint) > 2048 {
-		return false
+// canonical returns d in the one form the server stores, and whether it is
+// a subscription the server will send to: an https URL on a known push
+// service with a path and no fragment (a fragment never reaches the service,
+// so two rows could name one subscription), a P-256 public key on the curve
+// and a 16-byte auth secret, both base64url without padding.
+func (d pushDevice) canonical() (pushDevice, bool) {
+	if len(d.Endpoint) > 2048 || strings.Contains(d.Endpoint, "#") {
+		return d, false
 	}
 	u, err := url.Parse(d.Endpoint)
-	if err != nil || u.Scheme != "https" || u.User != nil || u.Port() != "" {
-		return false
+	if err != nil || u.Scheme != "https" || u.User != nil || u.Port() != "" || strings.Trim(u.Path, "/") == "" {
+		return d, false
 	}
 	host := strings.ToLower(u.Hostname())
-	if !pushServiceHosts[host] && !strings.HasSuffix(host, ".notify.windows.com") {
-		return false
+	wns := strings.HasSuffix(host, ".notify.windows.com") && !strings.HasPrefix(host, ".")
+	if !pushServiceHosts[host] && !wns {
+		return d, false
 	}
 	key, err := decodeB64URL(d.Keys.P256dh)
 	if err != nil {
-		return false
+		return d, false
 	}
 	if _, err := ecdh.P256().NewPublicKey(key); err != nil {
-		return false
+		return d, false
 	}
 	auth, err := decodeB64URL(d.Keys.Auth)
-	return err == nil && len(auth) == 16
+	if err != nil || len(auth) != 16 {
+		return d, false
+	}
+	d.Keys.P256dh = base64.RawURLEncoding.EncodeToString(key)
+	d.Keys.Auth = base64.RawURLEncoding.EncodeToString(auth)
+	return d, true
 }
 
-// registerNudgeDevice stores dev for userID in one transaction: the device,
-// moved to userID if another account registered this browser before, then
-// the cap, which drops the user's oldest devices past maxNudgeDevicesPerUser.
+// deviceHash names a device by the SHA-256 of its endpoint, hex. The app
+// asks about its device this way, so the endpoint, a capability URL, never
+// travels in a URL (and so never in a log or a browser trace).
+func deviceHash(endpoint string) string {
+	sum := sha256.Sum256([]byte(endpoint))
+	return hex.EncodeToString(sum[:])
+}
+
+// errNudgeDeviceTaken: the endpoint is registered to another account. The
+// browser must make a fresh subscription; a device never changes hands.
+var errNudgeDeviceTaken = errors.New("push subscription belongs to another account")
+
+// registerNudgeDevice stores dev for userID in one transaction, under a
+// per-user lock so concurrent registrations cannot pass the cap: the device,
+// then the cap, which drops the user's oldest devices past
+// maxNudgeDevicesPerUser. A device registered to another account is left
+// alone (errNudgeDeviceTaken).
 func (s *Server) registerNudgeDevice(userID string, dev pushDevice) error {
 	tx, err := s.db.Begin()
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	if _, err := tx.Exec(
-		`INSERT INTO push_subscriptions (endpoint, user_id, p256dh, auth, registered_at) VALUES (?, ?, ?, ?, NOW())
-		 ON CONFLICT (endpoint) DO UPDATE SET user_id = EXCLUDED.user_id, p256dh = EXCLUDED.p256dh,
-		   auth = EXCLUDED.auth, registered_at = EXCLUDED.registered_at`,
-		dev.Endpoint, userID, dev.Keys.P256dh, dev.Keys.Auth,
-	); err != nil {
+	if _, err := tx.Exec("SELECT pg_advisory_xact_lock(hashtext(?))", "push_subscriptions:"+userID); err != nil {
 		return err
+	}
+	res, err := tx.Exec(
+		`INSERT INTO push_subscriptions (endpoint, user_id, p256dh, auth, registered_at) VALUES (?, ?, ?, ?, NOW())
+		 ON CONFLICT (endpoint) DO UPDATE SET p256dh = EXCLUDED.p256dh, auth = EXCLUDED.auth, registered_at = EXCLUDED.registered_at
+		 WHERE push_subscriptions.user_id = EXCLUDED.user_id`,
+		dev.Endpoint, userID, dev.Keys.P256dh, dev.Keys.Auth,
+	)
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return err
+	} else if n == 0 {
+		return errNudgeDeviceTaken
 	}
 	if _, err := tx.Exec(
 		`DELETE FROM push_subscriptions WHERE user_id = ? AND endpoint NOT IN (
@@ -242,10 +303,9 @@ func (s *Server) nudgeDevices(userID string) []pushDevice {
 
 // forgetNudgeDevices removes every device userID registered. Sign-out calls
 // it, so a signed-out phone gets no household nudges.
-func (s *Server) forgetNudgeDevices(userID string) {
-	if _, err := s.db.Exec("DELETE FROM push_subscriptions WHERE user_id = ?", userID); err != nil {
-		log.Printf("[nudge] removing devices at sign-out failed: %v", err)
-	}
+func (s *Server) forgetNudgeDevices(userID string) error {
+	_, err := s.db.Exec("DELETE FROM push_subscriptions WHERE user_id = ?", userID)
+	return err
 }
 
 // =============================================================================
@@ -255,11 +315,13 @@ func (s *Server) forgetNudgeDevices(userID string) {
 // handleHouseholdNudges serves /api/household/nudges, the Household nudges
 // switch for this device:
 //
-//	GET ?endpoint=  {"public_key", "on"}: the VAPID public key the browser
-//	                subscribes with, and whether this device is registered
-//	PUT             the subscription (PushSubscription.toJSON()): register
-//	                this device. The same body again changes nothing.
-//	DELETE          {"endpoint"}: remove this device. Twice is fine.
+//	GET ?device=  {"public_key", "on"}: the VAPID public key the browser
+//	              subscribes with, and whether the device whose endpoint has
+//	              this SHA-256 (deviceHash) is registered to the caller
+//	PUT           the subscription (PushSubscription.toJSON()): register this
+//	              device. The same body again changes nothing; an endpoint
+//	              registered to another account answers 409.
+//	DELETE        {"endpoint"}: remove this device. Twice is fine.
 //
 // With push off every method answers 404, and the switch stays hidden.
 func (s *Server) handleHouseholdNudges(w http.ResponseWriter, r *http.Request) {
@@ -279,20 +341,21 @@ func (s *Server) handleHouseholdNudges(w http.ResponseWriter, r *http.Request) {
 	}
 	if r.Method == http.MethodGet {
 		on := false
-		if endpoint := r.URL.Query().Get("endpoint"); endpoint != "" {
-			if err := s.db.QueryRow(
-				"SELECT EXISTS (SELECT 1 FROM push_subscriptions WHERE user_id = ? AND endpoint = ?)",
-				session.UserID, endpoint,
-			).Scan(&on); err != nil {
-				dbError(w, err, "Failed to load household nudges")
-				return
+		if device := r.URL.Query().Get("device"); device != "" {
+			for _, d := range s.nudgeDevices(session.UserID) {
+				on = on || deviceHash(d.Endpoint) == device
 			}
 		}
 		writeJSON(w, http.StatusOK, map[string]interface{}{"public_key": s.config.VAPID.PublicKey, "on": on})
 		return
 	}
 
-	if s.socialRateLimited(w, "nudges", session.UserID) {
+	// Turning off has its own allowance, so turning on can never block it.
+	limit := "nudges"
+	if r.Method == http.MethodDelete {
+		limit = "nudges-off"
+	}
+	if s.socialRateLimited(w, limit, session.UserID) {
 		return
 	}
 	var dev pushDevice
@@ -307,21 +370,27 @@ func (s *Server) handleHouseholdNudges(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]bool{"on": false})
 		return
 	}
-	if !dev.valid() {
+	dev, ok = dev.canonical()
+	if !ok {
 		writeBadRequest(w, "Invalid push subscription")
 		return
 	}
-	if err := s.registerNudgeDevice(session.UserID, dev); err != nil {
+	if err := s.registerNudgeDevice(session.UserID, dev); errors.Is(err, errNudgeDeviceTaken) {
+		writeConflict(w, "This browser's push subscription belongs to another account")
+		return
+	} else if err != nil {
 		dbError(w, err, "Failed to turn on household nudges")
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]bool{"on": true})
 }
 
-// handleAtStore handles POST /api/household/at-store. Store Mode calls it when
-// it opens: the caller's household gets "Someone in your household is at the
-// store", at most once per member per two hours. It answers 200 with push
-// off too, so Store Mode never sees an error.
+// handleAtStore handles POST /api/household/at-store with a JSON body ({}).
+// Store Mode calls it when it opens: the caller's household gets "Someone in
+// your household is at the store", at most once per member per two hours.
+// The JSON body keeps other sites from firing it with a plain form post (a
+// JSON content type needs a CORS preflight). It answers 200 with push off
+// too, so Store Mode never sees an error.
 func (s *Server) handleAtStore(w http.ResponseWriter, r *http.Request) {
 	if !requireMethod(w, r, http.MethodPost) {
 		return
@@ -330,11 +399,15 @@ func (s *Server) handleAtStore(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	var body struct{}
+	if !decodeJSON(w, r, &body) {
+		return
+	}
 	if s.config.pushOn() {
 		if s.socialRateLimited(w, "atstore", session.UserID) {
 			return
 		}
-		s.sendNudge(nudgeAtStore, session.UserID, 0, time.Now())
+		s.sendNudge(nudgeAtStore, session.UserID, s.dbNow())
 	}
 	writeJSON(w, http.StatusOK, map[string]bool{"success": true})
 }
@@ -343,55 +416,97 @@ func (s *Server) handleAtStore(w http.ResponseWriter, r *http.Request) {
 // Sending
 // =============================================================================
 
-// sendAddedNudges sends "added N items" for every member who added items in
-// the last 30 minutes and has added nothing for addedNudgeQuiet, when someone
-// in their household opts in. N counts the items added in those 30 minutes.
-// claimNudge allows one such nudge per member per recipient per 30 minutes,
-// so adds made inside the 30 minutes go out together once they are up, and
-// none is counted twice. Every list add records "added" or "re-added" in
-// item_modifications (upsertListItemTx), so no add handler needs a hook.
-// main runs it every minute while push is on.
+// sharesHousehold is true while the members in its two parameters, sender
+// then recipient, are two different people in one household.
+const sharesHousehold = `EXISTS (SELECT 1 FROM household_members me
+	JOIN household_members them ON them.household_id = me.household_id AND them.user_id <> me.user_id
+	WHERE me.user_id = ? AND them.user_id = ?)`
+
+// memberAdds is the FROM and WHERE of a member's list adds (new items, and
+// checked items put back) of items now on that member's household list, the
+// member being im.user_id. An item left behind in a household the member has
+// since left does not count. Every list add is recorded this way
+// (upsertListItemTx), so no add handler needs a hook.
+const memberAdds = ` FROM item_modifications im
+	JOIN list_items li ON li.id = im.item_id
+	JOIN household_members owner ON owner.user_id = li.user_id
+	JOIN household_members adder ON adder.user_id = im.user_id AND adder.household_id = owner.household_id
+	WHERE im.action IN ('added', 're-added')`
+
+// dbNow is the database's clock, the one item_modifications.created_at uses,
+// so the quiet wait and the windows are measured on one clock.
+func (s *Server) dbNow() time.Time {
+	var now time.Time
+	if err := s.db.QueryRow("SELECT NOW()").Scan(&now); err != nil {
+		return time.Now()
+	}
+	return now
+}
+
+// sendAddedNudges looks for members who added items in the last hour, have
+// added nothing for addedNudgeQuiet, and have someone in their household who
+// opts in, and nudges each of them (sendNudge decides who hears and what N
+// is). main runs it every minute while push is on.
 func (s *Server) sendAddedNudges(now time.Time) {
 	if !s.config.pushOn() {
 		return
 	}
 	rows, err := s.db.Query(
-		`SELECT im.user_id, COUNT(DISTINCT im.item_id) FROM item_modifications im
-		 WHERE im.action IN ('added', 're-added') AND im.created_at > ?
-		   AND EXISTS (SELECT 1 FROM household_members me
-		               JOIN household_members them ON them.household_id = me.household_id AND them.user_id <> me.user_id
-		               JOIN push_subscriptions d ON d.user_id = them.user_id
-		               WHERE me.user_id = im.user_id)
+		`SELECT im.user_id`+memberAdds+` AND im.created_at > ?
+		   AND EXISTS (SELECT 1 FROM household_members them JOIN push_subscriptions d ON d.user_id = them.user_id
+		               WHERE them.household_id = adder.household_id AND them.user_id <> im.user_id)
 		 GROUP BY im.user_id
 		 HAVING MAX(im.created_at) <= ?`,
-		now.Add(-nudgeWindow[nudgeAdded]), now.Add(-addedNudgeQuiet),
+		now.Add(-2*nudgeKinds[nudgeAdded].window), now.Add(-addedNudgeQuiet),
 	)
 	if err != nil {
 		log.Printf("[nudge] reading list adds failed: %v", err)
 		return
 	}
-	type burst struct {
-		userID string
-		n      int
-	}
-	var bursts []burst
+	var senders []string
 	for rows.Next() {
-		var b burst
-		if err := rows.Scan(&b.userID, &b.n); err == nil {
-			bursts = append(bursts, b)
+		var id string
+		if err := rows.Scan(&id); err == nil {
+			senders = append(senders, id)
 		}
 	}
 	rows.Close()
-	for _, b := range bursts {
-		s.sendNudge(nudgeAdded, b.userID, b.n, now)
+	for _, id := range senders {
+		s.sendNudge(nudgeAdded, id, now)
 	}
 }
 
+// unreportedAdds counts the items senderID added that recipientID has not
+// been told about: since the last "added" nudge from senderID reached them,
+// or over the last 30 minutes when that was more than an hour ago or never.
+func (s *Server) unreportedAdds(senderID, recipientID string, now time.Time) int {
+	window := nudgeKinds[nudgeAdded].window
+	since := now.Add(-window)
+	var last time.Time
+	if err := s.db.QueryRow(
+		"SELECT sent_at FROM household_nudges WHERE kind = ? AND sender_id = ? AND recipient_id = ?",
+		nudgeAdded, senderID, recipientID,
+	).Scan(&last); err == nil && last.After(now.Add(-2*window)) {
+		since = last
+	}
+	var n int
+	if err := s.db.QueryRow(
+		"SELECT COUNT(DISTINCT im.item_id)"+memberAdds+" AND im.user_id = ? AND im.created_at > ? AND im.created_at <= ?",
+		senderID, since, now,
+	).Scan(&n); err != nil {
+		log.Printf("[nudge] counting list adds failed: %v", err)
+		return 0
+	}
+	return n
+}
+
 // sendNudge sends a nudge of kind from senderID to every other member of the
-// sender's household who has a device registered. Each recipient is claimed
-// first (claimNudge), then gets the nudge once on each device. Nothing is
-// retried: a lost nudge is better than a repeated one.
-func (s *Server) sendNudge(kind, senderID string, n int, now time.Time) {
+// sender's household who has a device registered. An "added" nudge skips a
+// recipient with nothing new to hear. Each recipient is claimed first
+// (claimNudge), then gets the nudge on each device at once, each push
+// checked again right before it goes (stillNudgeable). Nothing is retried:
+// a lost nudge is better than a repeated one.
+func (s *Server) sendNudge(kind, senderID string, now time.Time) {
 	if !s.config.pushOn() {
 		return
 	}
@@ -415,31 +530,44 @@ func (s *Server) sendNudge(kind, senderID string, n int, now time.Time) {
 	}
 	rows.Close()
 
-	payload, _ := json.Marshal(map[string]string{"title": nudgeText(kind, n)})
 	for _, recipientID := range recipients {
+		n := 0
+		if kind == nudgeAdded {
+			if n = s.unreportedAdds(senderID, recipientID, now); n == 0 {
+				continue
+			}
+		}
 		if !s.claimNudge(kind, senderID, recipientID, now) {
 			continue
 		}
+		payload, _ := json.Marshal(map[string]string{"title": nudgeText(kind, n)})
+		var wg sync.WaitGroup
 		for _, dev := range s.nudgeDevices(recipientID) {
-			s.pushTo(dev, payload)
+			wg.Add(1)
+			go func(dev pushDevice) {
+				defer wg.Done()
+				defer recoverBackground("nudge push")
+				if s.stillNudgeable(senderID, recipientID, dev.Endpoint) {
+					s.pushTo(kind, dev, payload)
+				}
+			}(dev)
 		}
+		wg.Wait()
 	}
 }
 
 // claimNudge records that a nudge of kind from senderID reaches recipientID
 // at now, and reports whether the caller may send it. One statement does it
 // all, so two requests or two servers cannot both win. It claims only while
-// the sender and the recipient share a household and the recipient still has
-// a device, and only when no nudge of this kind from this sender reached the
-// recipient within nudgeWindow.
+// the sender and the recipient are two members of one household and the
+// recipient still has a device, and only when no nudge of this kind from
+// this sender reached the recipient within the kind's window.
 func (s *Server) claimNudge(kind, senderID, recipientID string, now time.Time) bool {
 	var sentAt time.Time
 	err := s.db.QueryRow(
 		`INSERT INTO household_nudges (kind, sender_id, recipient_id, sent_at)
 		 SELECT ?::TEXT, ?::TEXT, ?::TEXT, ?::TIMESTAMPTZ
-		 WHERE EXISTS (SELECT 1 FROM household_members me
-		               JOIN household_members them ON them.household_id = me.household_id
-		               WHERE me.user_id = ? AND them.user_id = ?)
+		 WHERE `+sharesHousehold+`
 		   AND EXISTS (SELECT 1 FROM push_subscriptions WHERE user_id = ?)
 		 ON CONFLICT (kind, sender_id, recipient_id) DO UPDATE SET sent_at = EXCLUDED.sent_at
 		 WHERE household_nudges.sent_at <= ?
@@ -447,7 +575,7 @@ func (s *Server) claimNudge(kind, senderID, recipientID string, now time.Time) b
 		kind, senderID, recipientID, now,
 		senderID, recipientID,
 		recipientID,
-		now.Add(-nudgeWindow[kind]),
+		now.Add(-nudgeKinds[kind].window),
 	).Scan(&sentAt)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		log.Printf("[nudge] claim failed: %v", err)
@@ -455,19 +583,36 @@ func (s *Server) claimNudge(kind, senderID, recipientID string, now time.Time) b
 	return err == nil
 }
 
+// stillNudgeable checks, right before a push goes to one device, that the
+// sender and the recipient still share a household and that the device is
+// still registered to the recipient.
+func (s *Server) stillNudgeable(senderID, recipientID, endpoint string) bool {
+	var ok bool
+	err := s.db.QueryRow(
+		"SELECT "+sharesHousehold+" AND EXISTS (SELECT 1 FROM push_subscriptions WHERE user_id = ? AND endpoint = ?)",
+		senderID, recipientID, recipientID, endpoint,
+	).Scan(&ok)
+	return err == nil && ok
+}
+
 // pushHTTPClient posts to the push services. Transport stays nil so requests
-// go through http.DefaultTransport (and the test suite's egress guard).
-var pushHTTPClient = &http.Client{Timeout: 10 * time.Second}
+// go through http.DefaultTransport (and the test suite's egress guard). It
+// never follows a redirect: the server posts only to the push service host
+// the subscription named.
+var pushHTTPClient = &http.Client{
+	Timeout:       10 * time.Second,
+	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+}
 
 // pushTo sends payload to one device. A device the push service no longer
 // knows (404 or 410) is removed. Only the status is logged: an endpoint is a
 // capability URL and never goes to the log.
-func (s *Server) pushTo(dev pushDevice, payload []byte) {
+func (s *Server) pushTo(kind string, dev pushDevice, payload []byte) {
 	send := s.pushSend
 	if send == nil {
 		send = s.sendWebPush
 	}
-	status, err := send(dev, payload)
+	status, err := send(dev, kind, payload)
 	switch {
 	case err != nil:
 		log.Printf("[nudge] push failed: %v", stripURLFromError(err))
@@ -481,8 +626,9 @@ func (s *Server) pushTo(dev pushDevice, payload []byte) {
 }
 
 // sendWebPush encrypts payload for dev (RFC 8291), signs it with the VAPID key
-// (RFC 8292), posts it to the push service and returns the service's status.
-func (s *Server) sendWebPush(dev pushDevice, payload []byte) (int, error) {
+// (RFC 8292), posts it to the push service with the kind's TTL and urgency,
+// and returns the service's status.
+func (s *Server) sendWebPush(dev pushDevice, kind string, payload []byte) (int, error) {
 	resp, err := webpush.SendNotification(payload, &webpush.Subscription{
 		Endpoint: dev.Endpoint,
 		Keys:     webpush.Keys{P256dh: dev.Keys.P256dh, Auth: dev.Keys.Auth},
@@ -492,7 +638,8 @@ func (s *Server) sendWebPush(dev pushDevice, payload []byte) (int, error) {
 		Subscriber:      strings.TrimPrefix(s.config.VAPID.Subject, "mailto:"),
 		VAPIDPublicKey:  s.config.VAPID.PublicKey,
 		VAPIDPrivateKey: s.config.VAPID.PrivateKey,
-		TTL:             nudgeTTLSeconds,
+		TTL:             nudgeKinds[kind].ttl,
+		Urgency:         nudgeKinds[kind].urgency,
 	})
 	if err != nil {
 		return 0, err

@@ -4,43 +4,24 @@
 // your household is at the store" and "Someone in your household added N
 // items" (household_push.go). The browser is asked for permission only when the
 // switch is turned on. The server holds the state: this device is on when the
-// server has its subscription (GET /api/household/nudges?endpoint=).
+// server has its subscription (GET /api/household/nudges?device=, a hash of the
+// endpoint) and the subscription was made with the server's current key.
 //
 // The row shows once the server answers that nudges are on. It is not shown
 // where the browser has no web push (Safari on iPhone outside a Home Screen
-// app, for one) or while the server has nudges off, so it never appears and
-// then vanishes.
+// app, for one), before the service worker is active, or while the server has
+// nudges off, so it never appears and then vanishes.
 // =============================================================================
 import { useEffect, useRef, useState } from 'react'
 import { ToggleSwitch } from './ToggleSwitch'
 import { fetchAPI, fetchAction } from '../api'
 import { FONT, FONT_SM, FONT_XS, pageStyles } from '../styles'
+import { deviceHash, keyBytes, pushSupported, sameKey } from '../householdPush'
 
 type NudgeState = 'hidden' | 'off' | 'on' | 'blocked'
 
 const API = '/api/household/nudges'
 const JSON_HEADERS = { 'Content-Type': 'application/json' }
-
-function pushSupported(): boolean {
-  return 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window
-}
-
-/** The server's VAPID public key (base64url) as the bytes PushManager.subscribe takes. */
-export function keyBytes(base64url: string): Uint8Array<ArrayBuffer> {
-  const b64 = base64url.replace(/-/g, '+').replace(/_/g, '/')
-  return Uint8Array.from(atob(b64 + '='.repeat((4 - (b64.length % 4)) % 4)), c => c.charCodeAt(0))
-}
-
-function sameKey(a: ArrayBuffer | null | undefined, b: Uint8Array): boolean {
-  const x = a ? new Uint8Array(a) : new Uint8Array()
-  return x.length === b.length && x.every((v, i) => v === b[i])
-}
-
-/** This browser's service worker registration and its push subscription, if any. */
-async function thisDevice() {
-  const reg = await navigator.serviceWorker.getRegistration()
-  return reg ? { reg, sub: await reg.pushManager.getSubscription() } : null
-}
 
 export function HouseholdNudges({ showToast }: { showToast?: (msg: string, type?: 'success' | 'error') => void }) {
   const [state, setState] = useState<NudgeState>('hidden')
@@ -50,14 +31,18 @@ export function HouseholdNudges({ showToast }: { showToast?: (msg: string, type?
   useEffect(() => {
     if (!pushSupported()) return
     let live = true
-    thisDevice().catch(() => null).then(async device => {
-      const endpoint = device?.sub?.endpoint
-      const status = device && await fetchAPI<{ public_key: string; on: boolean }>(
-        endpoint ? `${API}?endpoint=${encodeURIComponent(endpoint)}` : API)
+    ;(async () => {
+      // Waits for an active service worker (there is none in development).
+      const reg = await navigator.serviceWorker.ready
+      const sub = await reg.pushManager.getSubscription()
+      const status = await fetchAPI<{ public_key: string; on: boolean }>(
+        sub ? `${API}?device=${await deviceHash(sub.endpoint)}` : API)
       if (!live || !status) return
       publicKey.current = status.public_key
-      setState(Notification.permission === 'denied' ? 'blocked' : status.on ? 'on' : 'off')
-    })
+      // A subscription made with an older key gets no nudges: show off, and the next tap replaces it.
+      const on = status.on && sameKey(sub?.options.applicationServerKey, keyBytes(status.public_key))
+      setState(Notification.permission === 'denied' ? 'blocked' : on ? 'on' : 'off')
+    })().catch(() => { /* the row stays hidden */ })
     return () => { live = false }
   }, [])
 
@@ -68,27 +53,36 @@ export function HouseholdNudges({ showToast }: { showToast?: (msg: string, type?
     const permission = await Notification.requestPermission()
     if (permission === 'denied') { setState('blocked'); return }
     if (permission !== 'granted') return
-    const device = await thisDevice()
-    if (!device) { failed(); return }
+    const reg = await navigator.serviceWorker.ready
     const key = keyBytes(publicKey.current)
-    let sub = device.sub
+    const subscribe = () => reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key })
+    const register = (sub: PushSubscription) =>
+      fetchAction(API, { method: 'PUT', headers: JSON_HEADERS, body: JSON.stringify(sub.toJSON()) })
+    let sub = await reg.pushManager.getSubscription()
     if (sub && !sameKey(sub.options.applicationServerKey, key)) { await sub.unsubscribe(); sub = null }
-    sub = sub ?? await device.reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key })
-    const res = await fetchAction(API, { method: 'PUT', headers: JSON_HEADERS, body: JSON.stringify(sub.toJSON()) })
+    if (!sub) sub = await subscribe()
+    let res = await register(sub)
+    if (res.status === 409) {
+      // Another account holds this browser's subscription: start a fresh one.
+      await sub.unsubscribe()
+      res = await register(await subscribe())
+    }
     if (res.ok) setState('on')
     else if (res.status !== 401) failed()
   }
 
+  // The browser drops its subscription first, so this device is off even if
+  // the server cannot be reached (the server then drops it on the next push).
   const turnOff = async () => {
-    const device = await thisDevice()
-    const res = await fetchAction(API, { method: 'DELETE', headers: JSON_HEADERS, body: JSON.stringify({ endpoint: device?.sub?.endpoint ?? '' }) })
-    if (!res.ok) { if (res.status !== 401) failed(); return }
-    setState('off')
-    await device?.sub?.unsubscribe().catch(() => false)
+    const reg = await navigator.serviceWorker.ready
+    const sub = await reg.pushManager.getSubscription()
+    const dropped = sub ? await sub.unsubscribe().catch(() => false) : true
+    const res = await fetchAction(API, { method: 'DELETE', headers: JSON_HEADERS, body: JSON.stringify({ endpoint: sub?.endpoint ?? '' }) })
+    if (res.ok || dropped) setState('off')
+    else if (res.status !== 401) failed()
   }
 
-  // One change at a time: a second tap (or the switch's click reaching the row)
-  // while one is running does nothing.
+  // One change at a time: a second tap while one is running does nothing.
   const toggle = async () => {
     if (busy.current) return
     busy.current = true

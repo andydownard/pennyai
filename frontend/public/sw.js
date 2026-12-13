@@ -47,13 +47,18 @@ self.addEventListener('push', (event) => {
   )
 })
 
-// A tap on a nudge opens the app: the open Groflo window if there is one.
+// A tap on a nudge opens the shopping app: its open window if there is one
+// (not the brand portal or an embed on the same origin), else a new one.
 self.addEventListener('notificationclick', (event) => {
   event.notification.close()
+  const open = () => self.clients.openWindow('/')
   event.waitUntil(
     self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((windows) => {
-      const app = windows.find((w) => new URL(w.url).origin === self.location.origin)
-      return app ? app.focus() : self.clients.openWindow('/')
+      const app = windows.find((w) => {
+        const url = new URL(w.url)
+        return url.origin === self.location.origin && !/^\/(brand|embed)(\/|$)/.test(url.pathname)
+      })
+      return app ? app.focus().catch(open) : open()
     })
   )
 })

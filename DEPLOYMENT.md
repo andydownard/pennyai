@@ -103,9 +103,10 @@ Money, swap and payout endpoints: [TECH_DESIGN_PENNY_SWAPS.md](./TECH_DESIGN_PEN
 
 FIX_LIST build requirement 8; owner decision: household only, opt-in, off by default, two nudges and nothing else (`household_push.go`).
 
-- **"Someone in your household is at the store"**: sent when a member opens Store Mode. At most one per member per recipient per 2 hours, so reopening Store Mode on one trip does not nudge twice.
-- **"Someone in your household added N items"**: list adds, grouped. A one-minute job reads `item_modifications` (`added` and `re-added`, which every add path records), waits until the member has added nothing for a minute, and sends one nudge counting the items they added in the last 30 minutes. At most one per member per recipient per 30 minutes: adds made inside those 30 minutes go out together when they are up, and none is counted twice. Check-offs, edits and quantity changes do not count. The job looks only at members with someone in their household who opts in.
+- **"Someone in your household is at the store"**: sent when a member opens Store Mode. At most one per member per recipient per 2 hours, so reopening Store Mode on one trip does not nudge twice. Sent urgent, and a push service drops it after 30 minutes.
+- **"Someone in your household added N items"**: list adds, grouped. A one-minute job reads `item_modifications` (`added` and `re-added`, which every add path records) on the database clock, waits until the member has added nothing for 3 minutes, and nudges each opted-in member once per 30 minutes. N is what that person has not been told yet: the items added since the last such nudge reached them (over the last 30 minutes for the first one), so adds held back by the 30 minutes go out together and none is counted twice. Only items now on the member's household list count; check-offs, edits and quantity changes do not. The job looks only at members with someone in their household who opts in.
 - A nudge names no one (it shows on a lock screen) and never guesses "partner": Groflo stores no relationships.
+- Each person gets a nudge once on each device that has the switch on. Right before each push, the server checks again that both still share the household and that device is still registered.
 
 | Table | Columns | Purpose |
 |---|---|---|
@@ -114,9 +115,10 @@ FIX_LIST build requirement 8; owner decision: household only, opt-in, off by def
 
 API:
 
-- **`GET /api/household/nudges?endpoint=`** → `{public_key, on}`: the VAPID public key, and whether this device's subscription is registered to the caller. **`PUT`** with the browser's `PushSubscription.toJSON()` registers this device (idempotent); the endpoint must be https on a known push service (FCM, Mozilla, Apple, Windows), else 400. **`DELETE`** `{endpoint}` removes it (idempotent; another user's device is never touched). PUT and DELETE: 20 per user per hour. All three answer 404 while push is off.
-- **`POST /api/household/at-store`** sends the at-store nudge. 200 always, including while push is off; 20 per user per hour.
-- **Store Mode hook (PR 164):** Store Mode should call `POST /api/household/at-store` once when it opens, fire-and-forget, next to its `PUT /api/household/store`. The server does the deduping.
+- **`GET /api/household/nudges?device=`** → `{public_key, on}`: the VAPID public key, and whether the caller has a device whose endpoint has this SHA-256 (hex). The endpoint itself never travels in a URL. **`PUT`** with the browser's `PushSubscription.toJSON()` registers this device (idempotent). The endpoint must be https on a known push service (FCM, Mozilla, Apple, Windows), with a path and no fragment, else 400; keys are stored unpadded. An endpoint registered to another account answers 409, and the app then makes a fresh subscription: a device never changes hands. **`DELETE`** `{endpoint}` removes it (idempotent; another user's device is never touched). PUT and DELETE have separate allowances of 20 per user per hour, so turning on never blocks turning off. All three answer 404 while push is off.
+- **`POST /api/household/at-store`** with a JSON body `{}` sends the at-store nudge. The JSON body means another site cannot fire it with a plain form post. 200 always, including while push is off; 20 per user per hour.
+- **Store Mode hook (PR 164):** when Store Mode opens it should send, once and fire-and-forget, next to its `PUT /api/household/store`: `fetchAction('/api/household/at-store', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })`. The server does the deduping.
+- **Sign-out** (`POST /auth/logout`) removes all of the user's devices before it ends the session; if that fails it answers 500 and keeps the session, and the app says it could not sign out. After a sign-out the app also drops this browser's push subscription.
 
 **Turning it on.** Set all three variables on the `pennyai` service (see Required Environment Variables). Unset means fully off: no job, no sends, the endpoints above answer 404 (at-store answers 200 and does nothing), and the switch is hidden. A partial or invalid set logs one boot warning ("Household nudges are off: ...") and stays off. Generate the key pair once, on your own machine:
 

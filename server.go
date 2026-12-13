@@ -363,7 +363,7 @@ func main() {
 	// Household nudges: "added N items" once a member's burst of adds settles.
 	// Off (no goroutine) unless the VAPID settings are set and valid.
 	if server.config.pushOn() {
-		go tickLoop("householdNudges", time.Tick(time.Minute), func() { server.sendAddedNudges(time.Now()) })
+		go tickLoop("householdNudges", time.Tick(time.Minute), func() { server.sendAddedNudges(server.dbNow()) })
 	}
 
 	http.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {

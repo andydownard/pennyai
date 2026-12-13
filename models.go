@@ -187,9 +187,9 @@ type Server struct {
 	// receiptEnhancer runs a stored receipt's structured extraction and swap
 	// verification; nil means processReceiptEnhanced. Tests stub it.
 	receiptEnhancer func(userID string, receiptID int, matchedNames []string, images []string)
-	// pushSend sends one household nudge to one device and returns the push
-	// service's status; nil means sendWebPush. Tests stub it.
-	pushSend func(dev pushDevice, payload []byte) (int, error)
+	// pushSend sends one household nudge of a kind to one device and returns
+	// the push service's status; nil means sendWebPush. Tests stub it.
+	pushSend func(dev pushDevice, kind string, payload []byte) (int, error)
 	// moneyIndexesMissing lists money-critical unique indexes absent at boot.
 	// While non-empty, accepts, settlements and deposits answer 503.
 	moneyIndexesMissing []string

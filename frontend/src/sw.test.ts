@@ -263,6 +263,27 @@ describe('service worker: household nudges', () => {
     expect(w.self.clients.openWindow).not.toHaveBeenCalled()
   })
 
+  it('a tap opens the shopping app rather than focus a brand portal or embed window', async () => {
+    const brand = { url: `${ORIGIN}/brand/dashboard`, focus: vi.fn(() => Promise.resolve()) }
+    const embed = { url: `${ORIGIN}/embed/list`, focus: vi.fn(() => Promise.resolve()) }
+    const w = loadWorker([], [brand, embed])
+    const e = clickEvent()
+    w.handlers.notificationclick(e)
+    await e.waitUntil.mock.calls[0][0]
+    expect(brand.focus).not.toHaveBeenCalled()
+    expect(embed.focus).not.toHaveBeenCalled()
+    expect(w.self.clients.openWindow).toHaveBeenCalledWith('/')
+  })
+
+  it('a tap opens the app when the open window cannot be focused', async () => {
+    const app = { url: `${ORIGIN}/`, focus: vi.fn(() => Promise.reject(new Error('not allowed'))) }
+    const w = loadWorker([], [app])
+    const e = clickEvent()
+    w.handlers.notificationclick(e)
+    await e.waitUntil.mock.calls[0][0]
+    expect(w.self.clients.openWindow).toHaveBeenCalledWith('/')
+  })
+
   it('a tap opens the app when it is not open', async () => {
     const w = loadWorker()
     const e = clickEvent()
