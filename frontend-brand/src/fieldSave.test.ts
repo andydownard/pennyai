@@ -1,8 +1,7 @@
-// The brand portal (frontend-brand) has no test runner of its own, so its
-// deal-field save is tested from here. PANEL-C B7: the server's refusal text
-// reaches the brand as given, and a refusal is never an unhandled rejection.
+// The deal-field save. PANEL-C B7: the server's refusal text reaches the brand
+// as given, and a refusal is never an unhandled rejection.
 import { describe, it, expect, vi } from 'vitest'
-import { saveFieldError } from '../../frontend-brand/src/fieldSave'
+import { saveFieldError } from './fieldSave'
 
 const FLOOR = 'Budget must be at least $40.00: $34.00 already spent plus $6.00 held for swaps awaiting a receipt.'
 
