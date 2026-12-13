@@ -38,16 +38,16 @@ func setSessionCookie(w http.ResponseWriter, cfg Config, token string) {
 
 // getClientIP extracts the client IP from the request.
 // Only trusts X-Forwarded-For when running behind a reverse proxy (Railway),
-// detected by the presence of RAILWAY_ENVIRONMENT_NAME. This prevents attackers
-// from spoofing their IP to bypass rate limiting.
+// detected by the presence of RAILWAY_ENVIRONMENT_NAME. Railway's proxy
+// appends the address it saw to whatever X-Forwarded-For the client sent, so
+// only the rightmost entry is trusted; anything left of it is client-written
+// and would let an attacker pick a fresh rate-limit key per request.
 func getClientIP(r *http.Request) string {
-	// Only trust X-Forwarded-For when behind Railway's proxy
 	if os.Getenv("RAILWAY_ENVIRONMENT_NAME") != "" {
-		if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
-			// Use the first (leftmost) IP — the client IP added by Railway's proxy
-			clientIP := strings.TrimSpace(strings.Split(xff, ",")[0])
-			if clientIP != "" {
-				return clientIP
+		hops := strings.Split(r.Header.Get("X-Forwarded-For"), ",")
+		for i := len(hops) - 1; i >= 0; i-- {
+			if ip := strings.TrimSpace(hops[i]); ip != "" {
+				return ip
 			}
 		}
 	}
