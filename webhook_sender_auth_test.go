@@ -259,3 +259,34 @@ func TestExtractEmail_StrictParsing(t *testing.T) {
 		}
 	}
 }
+
+// A display name ParseAddress cannot read (an RFC 2047 charset it does not
+// know, or an unquoted comma) must not drop the mail: the address in the
+// final <...> is still taken, while lists and stray brackets still fail.
+func TestExtractEmail_UnparseableDisplayNameFallsBackToAngleAddr(t *testing.T) {
+	cases := []struct{ in, want string }{
+		{"=?windows-1252?q?M=FCller_Hans?= <hans@example.com>", "hans@example.com"},
+		{"=?iso-2022-jp?B?GyRCJUYlOSVIGyhC?= <Taro@Example.jp>", "taro@example.jp"},
+		{"Müller, Hans <h@x.com>", "h@x.com"},
+		{"Müller, Hans <not an address>", ""},
+		{"Bob <bob@example.com>, Eve <eve@example.com>", ""},
+		{"Müller, Hans <h@x.com> trailing", ""},
+		{"Müller, Hans <<h@x.com>", ""},
+		// Only a display-name failure is recovered: malformed headers stay "".
+		{`"Bob <bob@example.com>`, ""},
+		{`"Bob, Jr <bob@example.com>`, ""},
+		{"Bob (comment <bob@example.com>", ""},
+		{"Bob; <bob@example.com>", ""},
+		{`Bob\ <bob@example.com>`, ""},
+		{"Bob: <bob@example.com>", ""},
+		{"Bob\x00 <bob@example.com>", ""},
+		{"Bob <bob@example.com>>", ""},
+		{"Bob <bob@@example.com>", ""},
+		{", <bob@example.com>", "bob@example.com"},
+	}
+	for _, c := range cases {
+		if got := extractEmail(c.in); got != c.want {
+			t.Errorf("extractEmail(%q) = %q want %q", c.in, got, c.want)
+		}
+	}
+}

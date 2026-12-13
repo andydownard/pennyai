@@ -182,6 +182,22 @@ func TestUpdateDeal_MergedMoneyValidation(t *testing.T) {
 	}
 }
 
+// A legacy deal stored with total_budget_cents = 0 has an unlimited budget,
+// so a discount-only edit is not "over the budget".
+func TestUpdateDeal_DiscountOnlyOnUnlimitedLegacyBudget(t *testing.T) {
+	server := newTestServer(t)
+	cookie := brn9Brand(t, server, "LegacyCo")
+	dealID := createTestDeal(t, server, cookie)
+	server.db.Exec("UPDATE brand_deals SET total_budget_cents = 0 WHERE id = ?", dealID)
+
+	if code, body := brn9Put(server, cookie, dealID, map[string]interface{}{"discount_cents": 300}); code != http.StatusOK {
+		t.Fatalf("discount edit on unlimited budget: got %d %v, want 200", code, body)
+	}
+	if r := brn9Load(t, server, dealID); r.discount != 300 || r.budget != 0 {
+		t.Errorf("row %+v, want discount 300 with budget still 0 (unlimited)", r)
+	}
+}
+
 func TestUpdateDeal_AllergenEditOnApprovedDealGoesBackToReview(t *testing.T) {
 	server := newTestServer(t)
 	cookie := brn9Brand(t, server, "AllergenCo")

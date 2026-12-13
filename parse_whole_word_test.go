@@ -196,6 +196,10 @@ func TestIsSimpleAddInput_InflectedCommandsAndMeals(t *testing.T) {
 		"removed the milk",
 		"deleting the bread",
 		"unchecked milk",
+		"dropping the eggs",
+		"dropped the eggs",
+		"cancelled the bread",
+		"cancelling the bread",
 	} {
 		if isSimpleAddInput(input) {
 			t.Errorf("isSimpleAddInput(%q) = true, want false: it holds an inflected command or meal word", input)
@@ -254,6 +258,13 @@ func TestContainsPhrase_Inflections(t *testing.T) {
 		{"marketside salad", "mark", false},
 		{"house salad", "use", false},
 		{"cookd", "cook", false},
+		// Doubled final consonant before +ed / +ing, British double l included.
+		{"dropping the eggs", "drop", true},
+		{"dropped the eggs", "drop", true},
+		{"cancelled that", "cancel", true},
+		{"cancelling that", "cancel", true},
+		{"dropps", "drop", false},
+		{"cookked", "cook", false},
 		// Only the last word of a phrase inflects.
 		{"takes off", "take off", false},
 		{"recipes", "recipes", true},

@@ -33,6 +33,64 @@ const (
 	maxEmailLen         = 254
 )
 
+// Account-wide login backoff (PR 166 review). Failures against one account,
+// from any address, slow every next attempt on it: the first
+// brandLoginFreeFails are free, then each attempt must come at least 1s, 2s,
+// 4s ... up to brandLoginMaxDelay after the last failure. It is never a hard
+// lock: once the wait has passed the correct password works, and a success
+// clears it. Failures older than brandLoginWindow are forgotten.
+const (
+	brandLoginBackoffPrefix = "brand-login-backoff:"
+	brandLoginFreeFails     = 3
+	brandLoginMaxDelay      = 30 * time.Second
+)
+
+// brandLoginNow is the backoff's clock; tests replace it.
+var brandLoginNow = time.Now
+
+// brandLoginDelay is the wait owed after n recent failures.
+func brandLoginDelay(n int) time.Duration {
+	if n < brandLoginFreeFails {
+		return 0
+	}
+	if shift := n - brandLoginFreeFails; shift < 5 {
+		if d := time.Second << shift; d < brandLoginMaxDelay {
+			return d
+		}
+	}
+	return brandLoginMaxDelay
+}
+
+// brandLoginBackoffReserve decides, under the account's lock, whether an
+// attempt may test a password now. If not it returns the wait left. If so it
+// records the attempt as a failure up front (so a parallel burst cannot all
+// pass one check); brandLoginBackoffClear forgets them all on success.
+func brandLoginBackoffReserve(store *sync.Map, email string) time.Duration {
+	val, _ := store.LoadOrStore(brandLoginBackoffPrefix+email, &rateBucket{})
+	b := val.(*rateBucket)
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	now := brandLoginNow()
+	recent := b.times[:0]
+	for _, t := range b.times {
+		if now.Sub(t) < brandLoginWindow {
+			recent = append(recent, t)
+		}
+	}
+	b.times = recent
+	if n := len(recent); n > 0 {
+		if wait := recent[n-1].Add(brandLoginDelay(n)).Sub(now); wait > 0 {
+			return wait
+		}
+	}
+	b.times = append(b.times, now)
+	return 0
+}
+
+func brandLoginBackoffClear(store *sync.Map, email string) {
+	store.Delete(brandLoginBackoffPrefix + email)
+}
+
 // brandLogoMimes is the set of logo types the portal accepts and serves:
 // raster images only, never SVG or anything a browser could run.
 var brandLogoMimes = map[string]bool{
@@ -421,11 +479,21 @@ func (s *Server) handleBrandLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Per-account limit, whatever address the attempt comes from. The
-	// attempt is reserved before the password check so a burst of parallel
-	// guesses cannot all pass a count taken first; a success gives it back.
-	accountKey := "brand-login:" + req.Email
+	// Per-account limit, counted per (account, client IP) so failures from
+	// one address never refuse the correct password from another (no
+	// stranger can lock a brand out). The attempt is reserved before the
+	// password check so a burst of parallel guesses cannot all pass a count
+	// taken first; a success gives it back.
+	accountKey := "brand-login:" + req.Email + "|" + clientIP
 	if checkRateLimitBucket(&s.parseLimiter, accountKey, brandLoginWindow, brandLoginMaxFails) {
+		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "Too many login attempts"})
+		return
+	}
+	// Account-wide backoff, from every address: slows distributed guessing
+	// without ever locking the owner out for more than brandLoginMaxDelay.
+	if wait := brandLoginBackoffReserve(&s.parseLimiter, req.Email); wait > 0 {
+		rateBucketUndo(&s.parseLimiter, accountKey) // no password was tested
+		w.Header().Set("Retry-After", strconv.Itoa(int((wait+time.Second-1)/time.Second)))
 		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "Too many login attempts"})
 		return
 	}
@@ -448,6 +516,7 @@ func (s *Server) handleBrandLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	rateBucketUndo(&s.parseLimiter, accountKey) // successful logins do not count
+	brandLoginBackoffClear(&s.parseLimiter, req.Email)
 
 	token, err := s.createBrandSession(brandUserID)
 	if err != nil {
