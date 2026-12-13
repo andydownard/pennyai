@@ -686,7 +686,8 @@ func main() {
 func pruneLimiters(server *Server) {
 	pruneBucketLimiter(&server.clerkExchangeIPLimiter, clerkExchangeWindow)
 	pruneBucketLimiter(&server.parseLimiter, time.Hour)
-	pruneBucketLimiter(&server.earningsUploadLimiter, time.Hour)
+	// Holds the 24-hour fully free verification limit ("ff_" keys) too.
+	pruneBucketLimiter(&server.earningsUploadLimiter, 24*time.Hour)
 	pruneBucketLimiter(&server.npsSubmitLimiter, time.Hour)
 	pruneBucketLimiter(&server.placesLimiter, 24*time.Hour)
 	pruneBucketLimiter(&server.inviteLimiter, inviteLinkWindow)

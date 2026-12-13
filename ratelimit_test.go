@@ -133,6 +133,28 @@ func TestRateLimits_TripAtSameCountKeyAndWindow(t *testing.T) {
 	}
 }
 
+// The fully free verification limit is five a day. Its hits live in
+// earningsUploadLimiter, so the prune loop must keep them for the whole day:
+// an idle hour must not hand the user five more verifications.
+func TestRateLimit_FullyFreeVerifyLimitSurvivesThePrune(t *testing.T) {
+	server := newTestServer(t)
+	_, rebateID, cookies := acceptedFullyFreeRebate(t, server, 500, 50000)
+	verify := func() int {
+		code, _ := reb5Verify(server, map[string]interface{}{"rebate_id": rebateID}, cookies)
+		return code
+	}
+	for i := 1; i <= 5; i++ {
+		if code := verify(); code == http.StatusTooManyRequests {
+			t.Fatalf("verification %d: got 429 early", i)
+		}
+	}
+	setHitsAge(t, &server.earningsUploadLimiter, "ff_user-1", 2*time.Hour)
+	pruneLimiters(server)
+	if code := verify(); code != http.StatusTooManyRequests {
+		t.Fatalf("sixth verification two hours later, after a prune: got %d, want 429", code)
+	}
+}
+
 // Receipt slots are capped at receiptSlotsPerWeek a week as well as
 // receiptSlotsPerDay a day.
 func TestReceiptSlot_WeeklySlotCap(t *testing.T) {

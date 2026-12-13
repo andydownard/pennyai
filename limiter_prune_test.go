@@ -60,7 +60,7 @@ func TestPruneLimiters_PrunesEveryStoreAtItsAge(t *testing.T) {
 	}{
 		{"clerkExchangeIPLimiter", &server.clerkExchangeIPLimiter, clerkExchangeWindow},
 		{"parseLimiter", &server.parseLimiter, time.Hour},
-		{"earningsUploadLimiter", &server.earningsUploadLimiter, time.Hour},
+		{"earningsUploadLimiter", &server.earningsUploadLimiter, 24 * time.Hour},
 		{"npsSubmitLimiter", &server.npsSubmitLimiter, time.Hour},
 		{"placesLimiter", &server.placesLimiter, 24 * time.Hour},
 		{"inviteLimiter", &server.inviteLimiter, inviteLinkWindow},
