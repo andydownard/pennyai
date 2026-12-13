@@ -12,9 +12,9 @@ import (
 // static-brand/):
 //
 //   - a real regular file inside dir is served, with the cache headers below;
-//   - a path with a segment starting with "." (/.env, /.git/config) or whose last
-//     segment has a file extension but is not a real built file (/config.json,
-//     /backup.zip) gets 404, so scanner probes no longer receive index.html with a 200;
+//   - a path with a segment starting with "." (/.env, /.git/config), a missing file under
+//     /assets/, or a path ending in a scanner extension (/config.json, /backup.zip) that is
+//     not a real built file gets 404, so probes no longer receive index.html with a 200;
 //   - anything else is an app route and goes to index.
 //
 // Nothing outside dir is served: the cleaned path cannot climb out, and a symlink that
@@ -42,11 +42,20 @@ func serveSPA(w http.ResponseWriter, r *http.Request, dir string, index func(htt
 		http.ServeFile(w, r, file)
 		return
 	}
-	if path.Ext(clean) != "" {
+	if strings.HasPrefix(clean, "/assets/") || scannerExtensions[strings.ToLower(path.Ext(clean))] {
 		http.NotFound(w, r)
 		return
 	}
 	index(w, r)
+}
+
+// scannerExtensions are the file types scanners probe for (secrets, backups, configs,
+// server scripts). A path ending in one, with no real built file behind it, is a probe,
+// not an app route. Any other dot (a pasted "/r/ABC.") still reaches the app.
+var scannerExtensions = map[string]bool{
+	".env": true, ".php": true, ".zip": true, ".tar": true, ".gz": true, ".sql": true,
+	".bak": true, ".json": true, ".yml": true, ".yaml": true, ".toml": true, ".ini": true,
+	".log": true, ".pem": true, ".key": true, ".git": true,
 }
 
 // builtFile returns the file a cleaned URL path names inside dir, when it is a regular

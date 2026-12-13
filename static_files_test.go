@@ -62,7 +62,9 @@ func TestServeSPA_ScannerProbesAre404(t *testing.T) {
 	for _, p := range []string{
 		"/.env", "/.git/config", "/.git/HEAD", "/config.json", "/backup.zip",
 		"/wp-login.php", "/.aws/credentials", "/.DS_Store", "/db.sql", "/app/.env",
-		"/assets/missing-xyz.js", "/server.go", "/static/../secret.env",
+		"/assets/missing-xyz.js", "/static/../secret.env", "/site.tar.gz", "/dump.BAK",
+		"/docker-compose.yml", "/settings.ini", "/error.log", "/server.key", "/repo.git",
+		"/cert.pem", "/config.toml", "/app.yaml",
 	} {
 		code, body, _ := staticGet(t, dist, p)
 		if code != http.StatusNotFound {
@@ -74,10 +76,12 @@ func TestServeSPA_ScannerProbesAre404(t *testing.T) {
 	}
 }
 
-// Positive: app routes (no extension) still get index.html for SPA routing.
+// Positive: app routes still get index.html for SPA routing. A dot that is not a scanner
+// extension is still an app route: a pasted "/r/ABC." (a sentence's full stop) gets the page.
 func TestServeSPA_AppRoutesGetIndex(t *testing.T) {
 	dist := staticTestDist(t)
-	for _, p := range []string{"/", "/list", "/settings", "/join/ABC123", "/shared/9f8e7d", "/r/xyz"} {
+	for _, p := range []string{"/", "/list", "/settings", "/join/ABC123", "/shared/9f8e7d", "/r/xyz",
+		"/r/ABC.", "/join/abc.def", "/shared/x.y"} {
 		code, body, _ := staticGet(t, dist, p)
 		if code != http.StatusOK || !strings.Contains(body, "INDEX") {
 			t.Errorf("GET %s = %d %q, want 200 index.html", p, code, body)
@@ -115,8 +119,10 @@ func TestServeSPA_RealFilesAreServed(t *testing.T) {
 func TestServeSPA_NeverServesOutsideDistOrListsDirectories(t *testing.T) {
 	dist := staticTestDist(t)
 	code, body, _ := staticGet(t, dist, "/leak.txt")
-	if code != http.StatusNotFound || strings.Contains(body, "SECRET") {
-		t.Errorf("symlink out of the dist: %d %q, want 404", code, body)
+	// .txt is not a scanner extension, so it falls to the app's index; what matters is that
+	// the file behind the symlink is never sent.
+	if strings.Contains(body, "SECRET") {
+		t.Errorf("symlink out of the dist served the outside file: %d %q", code, body)
 	}
 	code, body, _ = staticGet(t, dist, "/assets/")
 	if strings.Contains(body, "index-abc12.js") {
