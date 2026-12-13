@@ -132,8 +132,20 @@ describe('ItemRow taps and keyboard', () => {
     expect(props.onTap).toHaveBeenCalledTimes(2)
   })
 
-  it('renders the swap card for an unchecked item and forwards accept/decline', () => {
-    const { props } = setup({}, { swap: { deal_id: 9 } })
+  // FIX_LIST 13: "Sponsored · Brand" shows before any tap; the card opens on tap.
+  it('shows Sponsored · Brand first and opens the swap card on tap', () => {
+    setup({}, { swap: { deal_id: 9, offer_brand: 'Hunts' } })
+    expect(screen.queryByTestId('swap')).not.toBeInTheDocument()
+    const chip = screen.getByRole('button', { name: 'Show the sponsored swap from Hunts' })
+    expect(chip).toHaveTextContent('Sponsored · Hunts')
+    fireEvent.click(chip)
+    expect(screen.getByTestId('swap')).toBeInTheDocument()
+    expect(chip).toHaveAttribute('aria-expanded', 'true')
+  })
+
+  it('forwards accept/decline from the opened swap card', () => {
+    const { props } = setup({}, { swap: { deal_id: 9, offer_brand: 'Hunts' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Show the sponsored swap from Hunts' }))
     fireEvent.click(screen.getByText('mock-accept'))
     fireEvent.click(screen.getByText('mock-decline'))
     expect(props.onSwapAccept).toHaveBeenCalledTimes(1)

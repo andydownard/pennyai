@@ -4,7 +4,24 @@ import { track } from '../analytics'
 import { trackEvent } from '../ab'
 import { haptic } from '../haptics'
 import type { ListItem } from '../components/ItemRow'
-import type { SwapOffer } from '../components/SwapCard'
+import { type SwapOffer, rebateCents, formatReceiptBy, formatPrice } from '../components/SwapCard'
+import { swapGate } from '../swapGate'
+
+// What Penny says after a swap: the deadline and the most that can come back.
+// Nothing is celebrated here; money is celebrated only once it is paid.
+// The deadline is the server's, set at accept time (serverBy); the offer's own
+// is only a fallback.
+function swapAcceptedLine(swap: SwapOffer | undefined, serverBy: string, serverLine: string): string {
+  if (!swap) return serverLine || 'Swapped.'
+  // fully_free: the server's own line names its reservation window (PANEL-C).
+  if (swap.deal_type === 'fully_free' && serverLine) return serverLine
+  const head = swap.deal_type === 'trial' ? `Added a free trial of ${swap.offer_brand}.` : `Swapped to ${swap.offer_brand}.`
+  const cents = rebateCents(swap)
+  if (cents <= 0) return head
+  const by = formatReceiptBy(serverBy || swap.receipt_by)
+  const how = by ? `Add your receipt by ${by}` : 'Take a photo of your receipt'
+  return `${head} ${how} to get up to ${formatPrice(cents)} back.`
+}
 
 /** The swap offers without the one on itemId (unchanged when it has none). */
 export function withoutSwap(prev: Record<number, SwapOffer>, itemId: number): Record<number, SwapOffer> {
@@ -35,8 +52,8 @@ interface UseSwapStateOptions {
   typePennyHome: (msg: string, btns?: { label: string; onClick: () => void }[]) => void
   showToast: (msg: string, type?: 'success' | 'error') => void
   handleSessionExpired: () => void
-  setEarningsTotalCents: React.Dispatch<React.SetStateAction<number>>
-  setShowFireworks: React.Dispatch<React.SetStateAction<boolean>>
+  /** After a successful accept: reload the server's claim state (what needs a receipt). */
+  onAccepted?: () => void
 }
 
 export function useSwapState(options: UseSwapStateOptions) {
@@ -56,9 +73,6 @@ export function useSwapState(options: UseSwapStateOptions) {
   // --- Brand disambiguation ---
   const [pennyDisambig, setPennyDisambig] = useState<DisambigItem[]>([])
   const [pennyDisambigIndex, setPennyDisambigIndex] = useState(0)
-
-  // --- Post-swap share prompt ---
-  const [postSwapShare, setPostSwapShare] = useState<{ brand: string; savings: number } | null>(null)
 
   const advanceDisambig = () => {
     const next = pennyDisambigIndex + 1
@@ -113,8 +127,6 @@ export function useSwapState(options: UseSwapStateOptions) {
     acceptingRef.current.add(itemId)
     haptic.success()
     const swap = swapsByItemId[itemId]
-    const offerBrand = swap?.offer_brand || ''
-    const discountCents = swap?.discount_cents || 0
     // The card stays (spinning, inactive) until the server answers; it is
     // removed on success and simply tappable again on failure.
     try {
@@ -127,34 +139,16 @@ export function useSwapState(options: UseSwapStateOptions) {
       if (res.ok) {
         const data = await res.json()
         setSwapsByItemId(prev => withoutSwap(prev, itemId))
-        // The server sends penny_line on a fully_free accept (the receipt
-        // window); every other accept types "Nice swap!".
-        const pennyLine: string = typeof data.penny_line === 'string' && data.penny_line ? data.penny_line : ''
-        optRef.current.typePennyHome(pennyLine || 'Nice swap!')
+        const pennyLine: string = typeof data.penny_line === 'string' ? data.penny_line : ''
+        const serverBy: string = typeof data.receipt_by === 'string' ? data.receipt_by : ''
+        optRef.current.typePennyHome(swapAcceptedLine(swap, serverBy, pennyLine))
+        optRef.current.onAccepted?.()
         if (data.updated?.length > 0) {
           optRef.current.setItems(prev => {
             const map = new Map(prev.map(i => [i.id, i]))
             for (const item of data.updated) map.set(item.id, item)
             return optRef.current.sortItems(Array.from(map.values()))
           })
-        }
-        if (data.swap_credits_cents != null) {
-          optRef.current.setEarningsTotalCents(data.swap_credits_cents)
-        }
-        // Backwards-compat: read both legacy and new keys during cutover
-        const firstSwapKey = 'groflo_first_swap'
-        const legacyFirstSwapKey = 'thriftly_first_swap'
-        if (!localStorage.getItem(firstSwapKey) && !localStorage.getItem(legacyFirstSwapKey)) {
-          localStorage.setItem(firstSwapKey, '1')
-          optRef.current.setShowFireworks(true)
-          // The penny_line stays the last line typed: it carries the deadline.
-          if (!pennyLine) optRef.current.typePennyHome('Your first swap — nice save!')
-          track('first_swap_celebration', { deal_id: dealId, offer_brand: offerBrand })
-        }
-        if (discountCents > 0) {
-          setPostSwapShare({ brand: offerBrand, savings: discountCents })
-          track('post_swap_share_shown', { deal_id: dealId, offer_brand: offerBrand })
-          setTimeout(() => setPostSwapShare(null), 8000)
         }
       } else if (res.status === 409) {
         // Already accepted (a double tap, or another device). Say nothing of the server's wording.
@@ -186,6 +180,24 @@ export function useSwapState(options: UseSwapStateOptions) {
     } catch { /* silent — optimistic removal already done */ }
   }
 
+  // "Turn off sponsored deals" from the Why this? sheet. The server owns the
+  // setting; the offers on screen go once it is saved.
+  const turnOffSponsored = async () => {
+    // Requests already in flight must not bring offers back (review #6).
+    swapGate.bump()
+    const r = await fetchAction('/api/settings', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ penny_deals: false }),
+    })
+    if (r.ok) {
+      setSwapsByItemId({})
+      optRef.current.typePennyHome('Sponsored deals are off.')
+    } else if (r.status !== 401) {
+      optRef.current.showToast("Couldn't turn off sponsored deals. Try again.", 'error')
+    }
+  }
+
   return {
     // Swap offers
     swapsByItemId,
@@ -203,12 +215,10 @@ export function useSwapState(options: UseSwapStateOptions) {
     setPennyDisambig,
     pennyDisambigIndex,
     setPennyDisambigIndex,
-    // Post-swap share
-    postSwapShare,
-    setPostSwapShare,
     // Handlers
     handleSwapAccept,
     handleSwapDecline,
+    turnOffSponsored,
     handleBrandPick,
     advanceDisambig,
   }

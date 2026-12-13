@@ -150,9 +150,9 @@ test.describe('Swap accept/decline API contract', () => {
 
     // Without a matching deal in the DB, no swap card should appear
     // This verifies that swap cards are NOT shown spuriously
-    const brandPartner = page.getByText('Brand Partner')
+    const sponsored = page.getByText(/^Sponsored · /)
     await page.waitForTimeout(1_000)
-    await expect(brandPartner).not.toBeVisible()
+    await expect(sponsored).not.toBeVisible()
   })
 })
 
