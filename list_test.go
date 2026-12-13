@@ -1571,36 +1571,30 @@ func TestListAdd_InvalidJSON(t *testing.T) {
 func TestListGet_DBError(t *testing.T) {
 	server := newTestServer(t)
 	cookie, _ := loginUser(t, server, "5551234567")
-	server.db.Close()
+	failDBAfterSignIn(t, server)
 
 	rr := doRequest(server.handleList, "GET", "/api/list", nil, []*http.Cookie{cookie})
-	if rr.Code == http.StatusOK {
-		t.Error("Expected error status when DB is closed")
-	}
+	wantDBFaultStatus(t, rr, http.StatusInternalServerError)
 }
 
 func TestListAdd_DBError(t *testing.T) {
 	server := newTestServer(t)
 	cookie, _ := loginUser(t, server, "5551234567")
-	server.db.Close()
+	failDBAfterSignIn(t, server)
 
 	rr := doRequest(server.handleList, "POST", "/api/list",
 		map[string]string{"name": "Milk"},
 		[]*http.Cookie{cookie})
-	if rr.Code == http.StatusOK || rr.Code == http.StatusCreated {
-		t.Error("Expected error status when DB is closed")
-	}
+	wantDBFaultStatus(t, rr, http.StatusInternalServerError)
 }
 
 func TestListClear_DBError(t *testing.T) {
 	server := newTestServer(t)
 	cookie, _ := loginUser(t, server, "5551234567")
-	server.db.Close()
+	failDBAfterSignIn(t, server)
 
 	rr := doRequest(server.handleListClear, "POST", "/api/list/clear", nil, []*http.Cookie{cookie})
-	if rr.Code == http.StatusOK {
-		t.Error("Expected error status when DB is closed")
-	}
+	wantDBFaultStatus(t, rr, http.StatusInternalServerError)
 }
 
 func TestListToggle_DBError(t *testing.T) {
@@ -1608,13 +1602,11 @@ func TestListToggle_DBError(t *testing.T) {
 	cookie, userID := loginUser(t, server, "5551234567")
 	result, _ := server.db.Exec("INSERT INTO list_items (user_id, name, department, quantity) VALUES (?, 'Milk', 'Dairy', 1)", userID)
 	itemID, _ := result.LastInsertId()
-	server.db.Close()
+	failDBAfterSignIn(t, server)
 
 	rr := doRequest(server.handleList, "PATCH", fmt.Sprintf("/api/list/%d/toggle", itemID),
 		nil, []*http.Cookie{cookie})
-	if rr.Code == http.StatusOK {
-		t.Error("Expected error status when DB is closed")
-	}
+	wantDBFaultStatus(t, rr, http.StatusInternalServerError)
 }
 
 func TestListEdit_DBError(t *testing.T) {
@@ -1622,14 +1614,12 @@ func TestListEdit_DBError(t *testing.T) {
 	cookie, userID := loginUser(t, server, "5551234567")
 	result, _ := server.db.Exec("INSERT INTO list_items (user_id, name, department, quantity) VALUES (?, 'Milk', 'Dairy', 1)", userID)
 	itemID, _ := result.LastInsertId()
-	server.db.Close()
+	failDBAfterSignIn(t, server)
 
 	rr := doRequest(server.handleList, "PATCH", fmt.Sprintf("/api/list/%d", itemID),
 		map[string]string{"name": "Eggs"},
 		[]*http.Cookie{cookie})
-	if rr.Code != http.StatusInternalServerError || rr.Code == http.StatusNotFound {
-		// Either 500 or 404 is acceptable depending on which query fails first
-	}
+	wantDBFaultStatus(t, rr, http.StatusInternalServerError)
 }
 
 func TestListDelete_DBError(t *testing.T) {
@@ -1637,14 +1627,11 @@ func TestListDelete_DBError(t *testing.T) {
 	cookie, userID := loginUser(t, server, "5551234567")
 	result, _ := server.db.Exec("INSERT INTO list_items (user_id, name, department, quantity) VALUES (?, 'Milk', 'Dairy', 1)", userID)
 	itemID, _ := result.LastInsertId()
-	server.db.Close()
+	failDBAfterSignIn(t, server)
 
 	rr := doRequest(server.handleList, "DELETE", fmt.Sprintf("/api/list/%d", itemID),
 		nil, []*http.Cookie{cookie})
-	// Should be an error since DB is closed
-	if rr.Code == http.StatusOK {
-		t.Error("Expected error status when DB is closed")
-	}
+	wantDBFaultStatus(t, rr, http.StatusInternalServerError)
 }
 
 // --- upsertListItem with existing checked item ---

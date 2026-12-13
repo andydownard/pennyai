@@ -1420,6 +1420,13 @@ func initDB(db *sql.DB) error {
 	db.Exec("CREATE INDEX IF NOT EXISTS idx_brand_feedback_status ON brand_feedback_requests(status)")
 	db.Exec("CREATE INDEX IF NOT EXISTS idx_brand_feedback_user ON brand_feedback_requests(brand_user_id)")
 
+	// One row per piece of feedback: the same text, type and urgency from the same sender is
+	// a replay (double tap, retried request), not a new item. Additive; old rows stay NULL.
+	addColumnIfNotExists(db, "feedback_requests", "dedupe_key", "TEXT")
+	addColumnIfNotExists(db, "brand_feedback_requests", "dedupe_key", "TEXT")
+	db.Exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_feedback_requests_dedupe ON feedback_requests(dedupe_key) WHERE dedupe_key IS NOT NULL")
+	db.Exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_brand_feedback_dedupe ON brand_feedback_requests(dedupe_key) WHERE dedupe_key IS NOT NULL")
+
 	// F3: Auto-Learn Store Department Order
 	_, err = db.Exec(`
 		CREATE TABLE IF NOT EXISTS department_order_events (

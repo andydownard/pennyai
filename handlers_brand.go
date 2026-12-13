@@ -1805,16 +1805,20 @@ func (s *Server) handleBrandFeedbackSubmit(w http.ResponseWriter, r *http.Reques
 		req.Urgency = "normal"
 	}
 
-	result, err := s.db.Exec(
-		"INSERT INTO brand_feedback_requests (brand_user_id, body, type, urgency) VALUES (?, ?, ?, ?)",
-		bs.BrandUserID, req.Body, req.Type, req.Urgency,
-	)
+	id, isNew, err := insertFeedbackOnce(s.db, "brand_feedback_requests", "brand_user_id", bs.BrandUserID, req.Body, req.Type, req.Urgency)
 	if err != nil {
 		dbError(w, err, "Failed to save feedback")
 		return
 	}
-
-	id, _ := result.LastInsertId()
+	if !isNew {
+		// A replay of feedback already saved: same row, no second issue.
+		writeJSON(w, http.StatusOK, map[string]interface{}{
+			"id":      id,
+			"success": true,
+			"message": fmt.Sprintf("Feedback #%d submitted.", id),
+		})
+		return
+	}
 	log.Printf("[brand-feedback] brand_user %s submitted %s (%s): %.60s...", bs.BrandUserID, req.Type, req.Urgency, req.Body)
 
 	// Create GitHub issue asynchronously (tagged as brand portal)

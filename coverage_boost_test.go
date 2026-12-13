@@ -1301,12 +1301,10 @@ func TestCov2_LeaveHousehold_OldMembersCleanedUp(t *testing.T) {
 func TestCov2_LeaveHousehold_DBClosed(t *testing.T) {
 	server := newTestServer(t)
 	cookie, _ := loginUser(t, server, "5557770005")
-	server.db.Close()
+	failDBAfterSignIn(t, server)
 
 	rr := doRequest(server.handleLeaveHousehold, "POST", "/api/settings/leave-household", nil, []*http.Cookie{cookie})
-	if rr.Code == http.StatusOK {
-		t.Error("Should fail when DB is closed")
-	}
+	wantDBFaultStatus(t, rr, http.StatusInternalServerError)
 }
 
 // --- handleReferralRedeem (69.6%) ---
@@ -1396,12 +1394,10 @@ func TestCov2_ReferralRedeem_DoubleRedeem(t *testing.T) {
 func TestCov2_ReferralRedeem_DBClosed(t *testing.T) {
 	server := newTestServer(t)
 	cookie, _ := loginUser(t, server, "5557780005")
-	server.db.Close()
+	failDBAfterSignIn(t, server)
 
 	rr := doRequest(server.handleReferralRedeem, "POST", "/api/referral/redeem", nil, []*http.Cookie{cookie})
-	if rr.Code == http.StatusOK {
-		t.Error("Should fail when DB is closed")
-	}
+	wantDBFaultStatus(t, rr, http.StatusInternalServerError)
 }
 
 // --- handleStorePrices (67.9%) ---
