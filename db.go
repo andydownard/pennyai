@@ -153,6 +153,11 @@ func recordBrandChoice(db dbExecer, userID string, category, brand, source strin
 	if category == "" || brand == "" {
 		return
 	}
+	// Brand history is learning: nothing is written while "Learn from my
+	// choices" is off, or for a category the user told Penny to forget.
+	if !learningOn(db, userID) || factForgotten(db, userID, brandFact(category)) {
+		return
+	}
 
 	// Append-only log
 	if _, err := db.Exec("INSERT INTO brand_choices (user_id, product_category, brand, source) VALUES (?, ?, ?, ?)",
@@ -198,6 +203,8 @@ func recordBrandChoice(db dbExecer, userID string, category, brand, source strin
 func resolveBrandAlternatives(db dbExecer, userID string, pennyBrandMode string, items []ListItem, parsedItems []ParsedItem, useGlobalDefaults ...bool) []BrandDisambiguation {
 	globalDefaults := len(useGlobalDefaults) > 0 && useGlobalDefaults[0]
 	var disambiguations []BrandDisambiguation
+	// Learned brand preferences are read only while learning is on.
+	useLearned := learningOn(db, userID)
 
 	// Build a lookup from parsed item name to added item (handles skipped items)
 	itemByName := make(map[string]ListItem)
@@ -229,7 +236,7 @@ func resolveBrandAlternatives(db dbExecer, userID string, pennyBrandMode string,
 			userID, category,
 		).Scan(&prefBrand, &streak, &lastPicked)
 
-		hasPref := err == nil
+		hasPref := err == nil && useLearned
 		isStale := false
 		if hasPref {
 			if lp, err := parseDBTime(lastPicked); err == nil {

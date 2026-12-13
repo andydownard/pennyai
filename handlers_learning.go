@@ -12,7 +12,11 @@ import (
 
 // recordSignal writes a behavioral signal to user_signals for learning.
 // Call this from any handler where a user action teaches Penny something.
+// Nothing is written while the user has "Learn from my choices" off.
 func (s *Server) recordSignal(userID string, signal, category, value string, ctx map[string]interface{}) {
+	if !learningOn(s.db, userID) {
+		return
+	}
 	ctxJSON, _ := json.Marshal(ctx)
 	s.db.Exec(`INSERT INTO user_signals (user_id, signal, category, value, context)
 		VALUES (?, ?, ?, ?, ?)`, userID, signal, category, value, string(ctxJSON))
@@ -524,6 +528,50 @@ func (s *Server) processLearnings() {
 
 	// Step 10: Detect organic swap propagation within households
 	s.processSwapPropagations()
+
+	// Learning off means off: nothing is written about a user with "Learn
+	// from my choices" off, or about a household one of them belongs to, and
+	// a fact a user told Penny to forget is never written back.
+	off, err := learningOffUsers(s.db)
+	if err != nil {
+		log.Printf("[learning] skipped run, could not read learning settings: %v", err)
+		return
+	}
+	forgotten, err := forgottenFacts(s.db)
+	if err != nil {
+		log.Printf("[learning] skipped run, could not read forgotten facts: %v", err)
+		return
+	}
+	offHouseholds := map[string]bool{}
+	if hhOffRows, err := s.db.Query(`SELECT DISTINCT hm.household_id FROM household_members hm
+		JOIN users u ON u.id = hm.user_id WHERE COALESCE(u.penny_autotune, 0) <> 1`); err != nil {
+		log.Printf("[learning] skipped run, could not read household settings: %v", err)
+		return
+	} else {
+		for hhOffRows.Next() {
+			var hid int
+			if hhOffRows.Scan(&hid) == nil {
+				offHouseholds[fmt.Sprint(hid)] = true
+			}
+		}
+		hhOffRows.Close()
+	}
+	kept := writes[:0]
+	for _, w := range writes {
+		id := fmt.Sprint(w.scopeID)
+		switch w.scope {
+		case "user":
+			if off[id] || forgotten[id][w.key] {
+				continue
+			}
+		case "household":
+			if offHouseholds[id] {
+				continue
+			}
+		}
+		kept = append(kept, w)
+	}
+	writes = kept
 
 	// Apply all collected writes
 	for _, w := range writes {

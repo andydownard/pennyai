@@ -51,8 +51,10 @@ func (s *Server) learningContext(userID string, useCache bool) string {
 	var autotune, slider, hhID int
 	s.db.QueryRow(`SELECT COALESCE(penny_autotune, 0), COALESCE(penny_slider, 15), COALESCE(household_id, 0)
 		FROM users WHERE id = ?`, userID).Scan(&autotune, &slider, &hhID)
-	if autotune == 0 {
-		return ""
+	if autotune != 1 {
+		// Learning is off: nothing learned reaches Penny, not even from the
+		// cache. Dietary settings are not learning and still do.
+		return contextFromParts(s.dietaryContextParts(userID))
 	}
 
 	// Fast path: the background learning job precomputes this exact context
@@ -134,19 +136,7 @@ func (s *Server) learningContext(userID string, useCache bool) string {
 		}
 	}
 
-	// Dietary profile if it exists. Allergens are the household's union, the
-	// same set the swap filter blocks on, so Penny never suggests a
-	// housemate's allergen either.
-	var diets string
-	s.db.QueryRow("SELECT COALESCE(diets, '[]') FROM user_dietary_profiles WHERE user_id = ?", userID).Scan(&diets)
-	if hhAllergens := s.getHouseholdAllergens(userID); len(hhAllergens) > 0 {
-		sort.Strings(hhAllergens)
-		b, _ := json.Marshal(hhAllergens)
-		parts = append(parts, fmt.Sprintf("- Allergens: %s", promptField(string(b), 300)))
-	}
-	if diets != "[]" && diets != "" {
-		parts = append(parts, fmt.Sprintf("- Dietary preferences: %s", promptField(diets, 300)))
-	}
+	parts = append(parts, s.dietaryContextParts(userID)...)
 
 	// Penny slider position (fetched in the combined user lookup above)
 	if slider <= 8 {
@@ -174,11 +164,32 @@ func (s *Server) learningContext(userID string, useCache bool) string {
 		parts = append(parts, "- Items due for restock: "+strings.Join(nudgeItems, ", "))
 	}
 
+	return contextFromParts(parts)
+}
+
+func contextFromParts(parts []string) string {
 	if len(parts) == 0 {
 		return ""
 	}
-
 	return learningContextHeader + "\n" + strings.Join(parts, "\n")
+}
+
+// dietaryContextParts are the dietary lines of Penny's context. Allergens are
+// the household's union, the same set the swap filter blocks on, so Penny
+// never suggests a housemate's allergen either.
+func (s *Server) dietaryContextParts(userID string) []string {
+	var parts []string
+	var diets string
+	s.db.QueryRow("SELECT COALESCE(diets, '[]') FROM user_dietary_profiles WHERE user_id = ?", userID).Scan(&diets)
+	if hhAllergens := s.getHouseholdAllergens(userID); len(hhAllergens) > 0 {
+		sort.Strings(hhAllergens)
+		b, _ := json.Marshal(hhAllergens)
+		parts = append(parts, fmt.Sprintf("- Allergens: %s", promptField(string(b), 300)))
+	}
+	if diets != "[]" && diets != "" {
+		parts = append(parts, fmt.Sprintf("- Dietary preferences: %s", promptField(diets, 300)))
+	}
+	return parts
 }
 
 // RepurchaseNudge represents a single "time to restock" nudge for an item
@@ -194,6 +205,9 @@ type RepurchaseNudge struct {
 // and checks if any items are "due" (last added + cycle days <= now).
 // Uses collect-then-write pattern (no rows cursor held open during writes).
 func (s *Server) getRepurchaseNudges(userID string) []RepurchaseNudge {
+	if !learningOn(s.db, userID) {
+		return nil
+	}
 	// Step 1: Collect all repurchase_cycle learnings for this user
 	type cycleInfo struct {
 		itemName string
@@ -485,7 +499,8 @@ func (s *Server) processSwapPropagations() {
 		JOIN brand_deals bd ON bd.id = se.deal_id
 		JOIN users u ON u.id = se.user_id
 		WHERE se.action = 'accepted' AND COALESCE(u.household_id, 0) > 0
-	`)
+		  AND COALESCE(u.penny_autotune, 0) = 1
+	`) // learning off: that user's swaps teach nothing
 	if err != nil {
 		log.Printf("[propagation] failed to query accepted swaps: %v", err)
 		return
@@ -521,6 +536,7 @@ func (s *Server) processSwapPropagations() {
 			SELECT hm.user_id, li.name, li.brand
 			FROM household_members hm
 			JOIN list_items li ON li.user_id = hm.user_id
+			JOIN users au ON au.id = hm.user_id AND COALESCE(au.penny_autotune, 0) = 1
 			WHERE hm.household_id = ?
 			  AND hm.user_id != ?
 			  AND LOWER(li.brand) = LOWER(?)
