@@ -70,9 +70,9 @@ export function PennySettings({
             </svg>
             <div style={{ flex: 1 }}>
               <div style={{ fontFamily: FONT, fontSize: FONT_SM, color: 'var(--text)' }}>Learn from my choices</div>
-              <div style={{ fontFamily: FONT, fontSize: '0.6875rem', color: 'var(--text-secondary)', marginTop: '1px' }}>Penny remembers your brand preferences over time</div>
+              <div style={{ fontFamily: FONT, fontSize: '0.8125rem', color: 'var(--text-secondary)', marginTop: '1px' }}>Penny remembers your brand preferences over time</div>
             </div>
-            <ToggleSwitch value={pennyAutotune} onChange={onAutotuneToggle} />
+            <ToggleSwitch value={pennyAutotune} onChange={onAutotuneToggle} label="Learn from my choices" />
           </div>
 
           {/* Reorder list by how I shop toggle */}
@@ -82,9 +82,9 @@ export function PennySettings({
             </svg>
             <div style={{ flex: 1 }}>
               <div style={{ fontFamily: FONT, fontSize: FONT_SM, color: 'var(--text)' }}>Reorder list by how I shop</div>
-              <div style={{ fontFamily: FONT, fontSize: '0.6875rem', color: 'var(--text-secondary)', marginTop: '1px' }}>Penny learns your aisle pattern at each store</div>
+              <div style={{ fontFamily: FONT, fontSize: '0.8125rem', color: 'var(--text-secondary)', marginTop: '1px' }}>Penny learns your aisle pattern at each store</div>
             </div>
-            <ToggleSwitch value={storeOrderEnabled} onChange={onStoreOrderToggle} />
+            <ToggleSwitch value={storeOrderEnabled} onChange={onStoreOrderToggle} label="Reorder list by how I shop" />
           </div>
 
           {/* Show sponsored deals: a real opt-in, enforced on the server */}
@@ -94,9 +94,9 @@ export function PennySettings({
             </svg>
             <div style={{ flex: 1 }}>
               <div style={{ fontFamily: FONT, fontSize: FONT_SM, color: 'var(--text)' }}>Show sponsored deals</div>
-              <div style={{ fontFamily: FONT, fontSize: '0.6875rem', color: 'var(--text-secondary)', marginTop: '1px' }}>Brands pay to suggest a swap. Each one is labeled.</div>
+              <div style={{ fontFamily: FONT, fontSize: '0.8125rem', color: 'var(--text-secondary)', marginTop: '1px' }}>Brands pay to suggest a swap. Each one is labeled.</div>
             </div>
-            <ToggleSwitch value={pennyDeals} onChange={onDealsToggle} />
+            <ToggleSwitch value={pennyDeals} onChange={onDealsToggle} label="Show sponsored deals" />
           </div>
 
           {/* Allergies and diets (G30): the same sheet as Penny's onboarding question */}
@@ -110,7 +110,7 @@ export function PennySettings({
             </svg>
             <div style={{ flex: 1 }}>
               <div style={{ fontFamily: FONT, fontSize: FONT_SM, color: 'var(--text)' }}>Allergies and diets</div>
-              <div style={{ fontFamily: FONT, fontSize: '0.6875rem', color: 'var(--text-secondary)', marginTop: '1px' }}>Penny keeps these out of your swaps</div>
+              <div style={{ fontFamily: FONT, fontSize: '0.8125rem', color: 'var(--text-secondary)', marginTop: '1px' }}>Penny keeps these out of your swaps</div>
             </div>
           </button>
           <DietarySheet
@@ -163,16 +163,16 @@ export function PennySettings({
                 </svg>
                 <div>
                   <div style={{ fontFamily: FONT, fontSize: FONT_XS, fontWeight: 600, color: 'var(--text)' }}>Convenience</div>
-                  <div style={{ fontFamily: FONT, fontSize: '0.6875rem', color: 'var(--text-secondary)' }}>Just grab my usual</div>
+                  <div style={{ fontFamily: FONT, fontSize: '0.8125rem', color: 'var(--text-secondary)' }}>Just grab my usual</div>
                 </div>
               </div>
               <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
                 <div style={{ textAlign: 'right' }}>
                   <div style={{ fontFamily: FONT, fontSize: FONT_XS, fontWeight: 600, color: 'var(--text)' }}>Savings</div>
-                  <div style={{ fontFamily: FONT, fontSize: '0.6875rem', color: 'var(--text-secondary)' }}>Help me save</div>
+                  <div style={{ fontFamily: FONT, fontSize: '0.8125rem', color: 'var(--text-secondary)' }}>Help me save</div>
                 </div>
                 <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="var(--text)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                  <path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"/><line x1="7" y1="7" x2="7.01" y2="7"/><text x="13" y="11" fontSize="7" fontWeight="bold" fill="var(--text)" stroke="none" fontFamily="sans-serif">%</text>
+                  <path d="M20.59 13.41l-7.17 7.17a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82z"/><line x1="7" y1="7" x2="7.01" y2="7"/><text data-icon-glyph x="13" y="11" fontSize="7" fontWeight="bold" fill="var(--text)" stroke="none" fontFamily="sans-serif">%</text>
                 </svg>
               </div>
             </div>

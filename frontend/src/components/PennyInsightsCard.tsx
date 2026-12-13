@@ -208,7 +208,7 @@ const styles: Record<string, React.CSSProperties> = {
     marginBottom: 16,
   },
   sectionTitle: {
-    fontSize: 12,
+    fontSize: 13,
     fontWeight: 600,
     color: 'var(--text-secondary)',
     textTransform: 'uppercase' as const,
@@ -241,7 +241,7 @@ const styles: Record<string, React.CSSProperties> = {
     gap: 6,
   },
   chip: {
-    fontSize: 12,
+    fontSize: 13,
     padding: '4px 10px',
     borderRadius: '999px',
     background: 'color-mix(in srgb, var(--brand) 8%, transparent)',

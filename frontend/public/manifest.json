@@ -1,7 +1,7 @@
 {
   "name": "Groflo",
   "short_name": "Groflo",
-  "description": "Your household's AI shopping assistant",
+  "description": "One grocery list for your household, with Penny",
   "start_url": "/",
   "id": "/",
   "display": "standalone",
