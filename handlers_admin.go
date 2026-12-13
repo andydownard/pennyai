@@ -773,7 +773,7 @@ a{color:#35644F}
 
 // legalEffectiveDate is the "Effective:" date shown on both legal pages, in the
 // form "Month D, YYYY". Set it to the day a change to either page reaches main.
-const legalEffectiveDate = "December 2, 2026"
+const legalEffectiveDate = "December 13, 2026"
 
 func handlePrivacyPolicy(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
@@ -807,8 +807,13 @@ func handlePrivacyPolicy(w http.ResponseWriter, r *http.Request) {
 <li><strong>Stripe</strong> — processes payments from brand partners. Stripe is also the payments backbone for the Rally ecosystem.</li>
 <li><strong>Railway</strong> — hosts the Groflo backend.</li>
 <li><strong>Clerk</strong> — runs Rally sign-in.</li>
-<li><strong>SendGrid</strong> — sends transactional emails (for example, invitations and receipts).</li>
+<li><strong>SendGrid</strong> — sends transactional emails (for example, invitations and receipts), and receives the emails you forward to Penny so she can add their items to your list.</li>
+<li><strong>Google and OpenAI</strong> — backup services that read your messages and receipt photos only when Anthropic is unavailable, to turn them into list items. Google also suggests addresses as you type one.</li>
+<li><strong>Photos</strong> — a photo you add (of a list, a recipe or a receipt) goes to Anthropic, or to Google or OpenAI as backup, to read the items in it. Receipt photos are also checked for signs of editing before a rebate is paid; a receipt that fails the check earns no rebate.</li>
+<li><strong>PostHog</strong> — product analytics: the names of events such as adding items, sharing a list, or accepting or declining a swap, with counts and how something was shared, tied to your Groflo account ID. PostHog also records the page address and browser type with each event. It never receives money amounts, brand names or deals, and it does not record page views or clicks on its own. Used to improve the app.</li>
+<li><strong>Sentry</strong> — error reports from the app, so we can fix crashes.</li>
 </ul>
+<p>We do not use Google Analytics or advertising trackers.</p>
 
 <h2>5. How we use your data</h2>
 <ul>

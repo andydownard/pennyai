@@ -247,7 +247,7 @@ export function AdminScreen({
                   borderRadius: '8px',
                   backgroundColor: activeTab === 'feedback' ? '#fff' : 'var(--error)',
                   color: activeTab === 'feedback' ? 'var(--brand)' : '#fff',
-                  fontSize: '10px',
+                  fontSize: '13px',
                   fontWeight: 700,
                   display: 'inline-flex',
                   alignItems: 'center',

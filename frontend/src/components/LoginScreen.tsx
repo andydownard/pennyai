@@ -64,7 +64,7 @@ export function LoginScreen({ loginPennyText, clerkEnabled, error = '' }: LoginS
         </div>
 
         {!unavailable && (
-          <p style={{ ...text.caption, fontSize: '0.6875rem', opacity: 0.7, lineHeight: 1.5, margin: '4px 0 0', textAlign: 'center', maxWidth: '320px' }}>
+          <p style={{ ...text.caption, fontSize: '0.8125rem', opacity: 0.7, lineHeight: 1.5, margin: '4px 0 0', textAlign: 'center', maxWidth: '320px' }}>
             By continuing you agree to our <a href="/terms" style={{ color: 'var(--text-secondary)', textDecoration: 'underline' }}>Terms</a> and <a href="/privacy" style={{ color: 'var(--text-secondary)', textDecoration: 'underline' }}>Privacy Policy</a>.
           </p>
         )}

@@ -21,7 +21,7 @@ const deal = (over: Partial<Deal> = {}): Deal => ({
 })
 
 const payout = (over: Partial<Payout> = {}): Payout => ({
-  user_id: 9, name: 'Pat', email: 'pat@example.com', total_cents: 1250, swap_count: 1, oldest_swap: '2026-09-01T00:00:00Z', ...over,
+  user_id: 'u-9', name: 'Pat', email: 'pat@example.com', total_cents: 1250, swap_count: 1, oldest_swap: '2026-09-01T00:00:00Z', ...over,
 })
 
 function setup(over: Partial<React.ComponentProps<typeof OverviewTab>> = {}) {
@@ -101,7 +101,7 @@ describe('OverviewTab', () => {
 
   describe('payouts', () => {
     it('lists pending payouts with pluralised swap counts', () => {
-      setup({ payouts: [payout(), payout({ user_id: 10, name: '', email: '', swap_count: 3 })] })
+      setup({ payouts: [payout(), payout({ user_id: 'u-10', name: '', email: '', swap_count: 3 })] })
       expect(screen.getByText('Pending Payouts')).toBeInTheDocument()
       expect(screen.getByText('Pat — $12.50')).toBeInTheDocument()
       expect(screen.getByText(/pat@example.com · 1 swap · since/)).toBeInTheDocument()
@@ -121,9 +121,9 @@ describe('OverviewTab', () => {
       await waitFor(() => expect(p.onPayoutsChange).toHaveBeenCalledTimes(1))
       expect(f).toHaveBeenCalledTimes(1)
       expect(f).toHaveBeenCalledWith('/api/admin/payouts/start', expect.objectContaining({ method: 'POST' }))
-      expect(JSON.parse(f.mock.calls[0][1]!.body as string)).toEqual({ user_id: 9, venmo_username: '', idempotency_key: expect.any(String), expected_total_cents: 1250 })
+      expect(JSON.parse(f.mock.calls[0][1]!.body as string)).toEqual({ user_id: 'u-9', venmo_username: '', idempotency_key: expect.any(String), expected_total_cents: 1250 })
       const updater = vi.mocked(p.onPayoutsChange).mock.calls[0][0]
-      expect(updater([payout(), payout({ user_id: 10 })])).toEqual([payout({ user_id: 10 })])
+      expect(updater([payout(), payout({ user_id: 'u-10' })])).toEqual([payout({ user_id: 'u-10' })])
       expect(p.showToast).toHaveBeenCalledWith('Started a $12.50 payout for Pat. Claim it in Sending before you send anything in Venmo.')
     })
 
@@ -134,7 +134,7 @@ describe('OverviewTab', () => {
       fireEvent.click(screen.getByRole('button', { name: 'Start payout' }))
       await waitFor(() => expect(p.onPayoutsChange).toHaveBeenCalledTimes(1))
       expect(f).toHaveBeenCalledTimes(1)
-      expect(JSON.parse(f.mock.calls[0][1]!.body as string)).toEqual({ user_id: 9, venmo_username: 'alexm', idempotency_key: expect.any(String), rebate_ids: [3, 4], expected_total_cents: 1200 })
+      expect(JSON.parse(f.mock.calls[0][1]!.body as string)).toEqual({ user_id: 'u-9', venmo_username: 'alexm', idempotency_key: expect.any(String), rebate_ids: [3, 4], expected_total_cents: 1200 })
     })
 
     it('a double-click on Start payout sends one request', async () => {

@@ -87,9 +87,6 @@ import {
 // The screens the app can show
 type Screen = 'login' | 'home' | 'profile' | 'settings' | 'settings-share' | 'admin' | 'shared-list' | 'help' | 'earnings' | 'receipts' | 'saved-lists'
 
-// Declare gtag for TypeScript
-declare function gtag(...args: unknown[]): void
-
 // =============================================================================
 // URL ↔ SCREEN MAPPING (for browser back/forward navigation)
 // =============================================================================
@@ -254,13 +251,13 @@ function QuantityControl({ value, onChange }: {
       <button
         onClick={() => onChange(Math.max(1, value - 1))}
         aria-label={`Decrease quantity, currently ${value}`}
-        style={{ ...buttons.reset, ...layout.rowCenter, width: '38px', height: '42px', fontSize: FONT_LG, color: 'var(--brand)' }}
+        style={{ ...buttons.reset, ...layout.rowCenter, width: '44px', height: '44px', fontSize: FONT_LG, color: 'var(--brand)' }}
       >−</button>
       <span aria-live="polite" aria-atomic="true" style={{ fontFamily: FONT, fontSize: FONT_MD, fontWeight: 600, color: 'var(--text)', minWidth: '24px', textAlign: 'center' }}>{value}</span>
       <button
         onClick={() => onChange(value + 1)}
         aria-label={`Increase quantity, currently ${value}`}
-        style={{ ...buttons.reset, ...layout.rowCenter, width: '38px', height: '42px', fontSize: FONT_LG, color: 'var(--brand)' }}
+        style={{ ...buttons.reset, ...layout.rowCenter, width: '44px', height: '44px', fontSize: FONT_LG, color: 'var(--brand)' }}
       >+</button>
     </div>
   )
@@ -294,9 +291,6 @@ function AppInner() {
     const path = SCREEN_PATHS[s] || '/'
     const method = replace ? 'replaceState' : 'pushState'
     window.history[method]({ screen: s }, '', path)
-    if (typeof gtag === 'function') {
-      gtag('event', 'page_view', { page_title: s, page_location: path })
-    }
   }
 
   // Update page title on screen change
@@ -610,7 +604,6 @@ function AppInner() {
     onboardingLinkEmailMentioned,
     onboardingDietAsked,
     dietarySheetOpen, closeDietarySheet, handleDietarySaved, handleDietaryFailed,
-    nameInputMode,
     typePennyHome,
     handleSendChat,
     processParseResult,
@@ -694,7 +687,7 @@ function AppInner() {
   const CHIME_IN_MESSAGES = [
     'Looking good!', 'Almost there!', 'Nice work!', 'On a roll!', 'Keep going!',
     'You got this!', 'Crushing it!', 'Making great progress!', 'Speedy shopper!',
-    'Halfway hero!', 'Cart\'s filling up nicely!',
+    'Halfway hero!', 'Your list is shrinking!',
   ]
 
   const FIRST_VISIT_GREETINGS = [
@@ -2328,7 +2321,7 @@ function AppInner() {
         }}
         onShareReferral={() => {
           const url = referralLink(referralCode)
-          const text = `Try Groflo — Penny AI helps your household organize the grocery list. Just type, email, or snap a photo and she handles the rest! ${url}`
+          const text = `Try Groflo. Penny helps your household organize the grocery list. Just type, email, or snap a photo and she handles the rest! ${url}`
           track('referral_shared', { method: 'share' in navigator ? 'native' : 'clipboard' })
           if (navigator.share) {
             navigator.share({ title: 'Groflo', text }).catch(() => {})
@@ -2371,7 +2364,7 @@ function AppInner() {
                   bgColor="transparent"
                   data-testid="invite-qr"
                 />
-                <p style={{ fontFamily: 'Avenir, Avenir Next, sans-serif', fontSize: '11px', color: 'var(--text-secondary)', marginTop: '8px', textAlign: 'center' }}>
+                <p style={{ fontFamily: 'Avenir, Avenir Next, sans-serif', fontSize: '13px', color: 'var(--text-secondary)', marginTop: '8px', textAlign: 'center' }}>
                   Scan with phone camera to join your list
                 </p>
               </div>
@@ -2729,7 +2722,7 @@ function AppInner() {
                   display: 'flex', alignItems: 'center', gap: '4px',
                 }}
               >
-                <span style={{ fontSize: '0.75rem' }}>+</span> {nudge.item_name}
+                <span style={{ fontSize: '0.8125rem' }}>+</span> {nudge.item_name}
               </button>
             ))}
           </div>
@@ -3181,7 +3174,6 @@ function AppInner() {
         onChatTextChange={setChatText}
         chatLoading={chatLoading}
         onSend={handleSendChat}
-        autoSubmitEnabled={!nameInputMode.current}
         placeholder={!hasEverAddedItems && loginCount <= 1 ? "Type items like 'milk, eggs, bread'..." : "Add items or ask Penny anything..."}
         onPaste={handlePaste}
         onAddPhoto={() => fileInputRef.current?.click()}
@@ -3528,7 +3520,7 @@ const listStyles = {
     textAlign: 'left' as const,
     gap: '0px',
     fontFamily: FONT,
-    fontSize: '0.6875rem',
+    fontSize: '0.8125rem',
     fontWeight: 700,
     color: open ? 'var(--brand)' : 'var(--text-secondary)',
     textTransform: 'uppercase' as const,
@@ -3536,7 +3528,7 @@ const listStyles = {
   }),
 
   deptCount: {
-    fontSize: '0.625rem',
+    fontSize: '0.8125rem',
     fontWeight: 600,
     color: 'var(--brand)',
     marginLeft: 'auto',

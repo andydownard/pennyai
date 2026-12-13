@@ -204,7 +204,7 @@ func TestServeWithOGTags(t *testing.T) {
 		t.Errorf("content-type = %q", ct)
 	}
 	body := rr.Body.String()
-	if !strings.Contains(body, "Join me on Groflo!") || strings.Contains(body, "Your AI Shopping Assistant") {
+	if !strings.Contains(body, "Try Groflo with me") || strings.Contains(body, "Your AI Shopping Assistant") {
 		t.Errorf("referral og tags not injected: %s", body)
 	}
 	if !strings.Contains(body, "<body>app</body>") {
@@ -216,7 +216,7 @@ func TestServeWithOGTags(t *testing.T) {
 	if !strings.Contains(rr.Body.String(), "You&#39;re invited to a Groflo household!") {
 		t.Errorf("invite og title missing or not HTML-escaped: %s", rr.Body.String())
 	}
-	if strings.Contains(rr.Body.String(), "Join me on Groflo!") {
+	if strings.Contains(rr.Body.String(), "Try Groflo with me") {
 		t.Error("invite page got referral copy")
 	}
 

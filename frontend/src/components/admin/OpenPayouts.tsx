@@ -109,16 +109,16 @@ export function OpenPayouts({ refreshKey, showToast, onChanged }: {
     return (
       <div role="alert" style={{ display: 'flex', alignItems: 'center', gap: '12px', marginTop: '28px', fontFamily: FONT, fontSize: '14px', color: 'var(--error)' }}>
         Couldn't load the Sending list.
-        <button onClick={() => load()} style={{ fontSize: '12px', padding: '6px 12px', minHeight: '32px', borderRadius: '6px', border: '1px solid var(--brand)', backgroundColor: 'var(--surface)', cursor: 'pointer', fontFamily: FONT, color: 'var(--brand)', fontWeight: 600 }}>Retry</button>
+        <button onClick={() => load()} style={{ fontSize: '13px', padding: '6px 12px', minHeight: '32px', borderRadius: '6px', border: '1px solid var(--brand)', backgroundColor: 'var(--surface)', cursor: 'pointer', fontFamily: FONT, color: 'var(--brand)', fontWeight: 600 }}>Retry</button>
       </div>
     )
   }
   if (payouts.length === 0) return null
   const btn = (color: string): React.CSSProperties => ({
-    fontSize: '12px', padding: '6px 12px', minHeight: '32px', borderRadius: '6px', border: `1px solid ${color}`,
+    fontSize: '13px', padding: '6px 12px', minHeight: '32px', borderRadius: '6px', border: `1px solid ${color}`,
     backgroundColor: 'var(--surface)', cursor: 'pointer', fontFamily: FONT, color, fontWeight: 600, flexShrink: 0,
   })
-  const caption: React.CSSProperties = { fontFamily: FONT, fontSize: '12px', color: 'var(--text-secondary)' }
+  const caption: React.CSSProperties = { fontFamily: FONT, fontSize: '13px', color: 'var(--text-secondary)' }
   const row: React.CSSProperties = { display: 'flex', gap: '8px', alignItems: 'center' }
   const field: React.CSSProperties = { ...inputStyle, flex: 1, minWidth: 0, margin: 0 }
   return (

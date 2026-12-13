@@ -173,10 +173,10 @@ describe('PennyBar chat input', () => {
 describe('PennyBar auto-submit', () => {
   const run = (ms: number) => act(() => { vi.advanceTimersByTime(ms) })
 
-  it('sends a simple item once, after 1.5s, with a haptic pulse', () => {
+  it('sends a simple item once, 3s after the last keystroke, with a haptic pulse', () => {
     vi.useFakeTimers()
     const { props } = setup({ chatText: 'milk' })
-    run(1499)
+    run(2999)
     expect(props.onSend).not.toHaveBeenCalled()
     run(1)
     expect(props.onSend).toHaveBeenCalledTimes(1)
@@ -189,7 +189,7 @@ describe('PennyBar auto-submit', () => {
     vi.useFakeTimers()
     const { container } = setup({ chatText: 'milk' })
     expect(container.querySelector('circle[r="15"]')).toBeInTheDocument()
-    run(1500)
+    run(3000)
     expect(container.querySelector('circle[r="15"]')).toBeNull()
   })
 
@@ -198,9 +198,9 @@ describe('PennyBar auto-submit', () => {
     const { props, rerenderWith } = setup({ chatText: 'milk' })
     run(1000)
     rerenderWith({ chatText: 'milk 2%' })
-    run(1000)
+    run(2999)
     expect(props.onSend).not.toHaveBeenCalled()
-    run(500)
+    run(1)
     expect(props.onSend).toHaveBeenCalledTimes(1)
   })
 
@@ -217,6 +217,52 @@ describe('PennyBar auto-submit', () => {
     const { props } = setup({ chatText: 'milk' })
     fireEvent.click(screen.getByRole('button', { name: 'Send message' }))
     run(5000)
+    expect(props.onSend).toHaveBeenCalledTimes(1)
+  })
+
+  it('sends without a trailing space, so dictated text (which adds none) still goes', () => {
+    vi.useFakeTimers()
+    const { props } = setup({ chatText: 'oat milk' })
+    run(3000)
+    expect(props.onSend).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not send while the caret is not at the end (editing inside the text)', () => {
+    vi.useFakeTimers()
+    const { props } = setup({ chatText: 'whole milk ' })
+    const box = screen.getByRole('textbox') as HTMLTextAreaElement
+    box.focus()
+    box.setSelectionRange(2, 2)
+    run(3000)
+    expect(props.onSend).not.toHaveBeenCalled()
+  })
+
+  it('does not send while a range is selected', () => {
+    vi.useFakeTimers()
+    const { props } = setup({ chatText: 'whole milk' })
+    const box = screen.getByRole('textbox') as HTMLTextAreaElement
+    box.focus()
+    box.setSelectionRange(0, 5)
+    run(3000)
+    expect(props.onSend).not.toHaveBeenCalled()
+  })
+
+  it('sends when focused with the caret at the end', () => {
+    vi.useFakeTimers()
+    const { props } = setup({ chatText: 'whole milk' })
+    const box = screen.getByRole('textbox') as HTMLTextAreaElement
+    box.focus()
+    box.setSelectionRange(10, 10)
+    run(3000)
+    expect(props.onSend).toHaveBeenCalledTimes(1)
+  })
+
+  it('each keystroke restarts the 3s wait, so a slow one-handed typist is not cut off', () => {
+    vi.useFakeTimers()
+    const { props, rerenderWith } = setup({ chatText: 't' })
+    for (const t of ['to', 'tof', 'tofu']) { run(2900); rerenderWith({ chatText: t }) }
+    expect(props.onSend).not.toHaveBeenCalled()
+    run(3000)
     expect(props.onSend).toHaveBeenCalledTimes(1)
   })
 
@@ -272,7 +318,7 @@ describe('PennyBar auto-submit', () => {
     const props = makeProps({ chatText: 'milk', onSend: first })
     const { rerender } = render(<PennyBar {...props} />)
     rerender(<PennyBar {...props} onSend={second} />)
-    run(1500)
+    run(3000)
     expect(first).not.toHaveBeenCalled()
     expect(second).toHaveBeenCalledTimes(1)
   })

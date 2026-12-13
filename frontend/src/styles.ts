@@ -65,7 +65,7 @@ export function initTheme() {
 
 // Font size scale (rem-based for system font size scaling)
 // Base: 1rem = 16px at default browser settings
-export const FONT_2XS = '0.75rem'    // 12px
+export const FONT_2XS = '0.8125rem' // 13px: the floor for any text (FIX_LIST row 45)
 export const FONT_XS = '0.8125rem'   // 13px
 export const FONT_SM = '0.875rem'    // 14px
 export const FONT_BASE = '0.9375rem' // 15px

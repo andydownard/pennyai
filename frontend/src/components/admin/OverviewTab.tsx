@@ -32,10 +32,10 @@ export function OverviewTab({
   onDealsChange, onPayoutsChange, onDeepDive, showToast, onRefreshPayouts,
 }: OverviewTabProps) {
   const [showDealForm, setShowDealForm] = useState(false)
-  const [paying, setPaying] = useState<Set<number>>(new Set())
+  const [paying, setPaying] = useState<Set<string>>(new Set())
   // One key per Start payout attempt, kept until the server answers, so a
   // retry after a network error cannot start a second payout.
-  const startKeys = useRef<Map<number, string>>(new Map())
+  const startKeys = useRef<Map<string, string>>(new Map())
   const [confirmDelId, setConfirmDelId] = useState<number | null>(null)
   const [deletingId, setDeletingId] = useState<number | null>(null)
   const [dealForm, setDealForm] = useState(EMPTY_FORM)
@@ -56,7 +56,7 @@ export function OverviewTab({
           { label: 'K-Factor', value: adminData.k_factor.toFixed(2) },
         ].map(m => (
           <div key={m.label} style={metricCard}>
-            <div style={{ fontFamily: FONT, fontSize: '12px', color: 'var(--text-secondary)', marginBottom: '4px' }}>{m.label}</div>
+            <div style={{ fontFamily: FONT, fontSize: '13px', color: 'var(--text-secondary)', marginBottom: '4px' }}>{m.label}</div>
             <div style={{ fontFamily: FONT, fontSize: '24px', fontWeight: 700, color: 'var(--text)' }}>{m.value}</div>
           </div>
         ))}
@@ -74,7 +74,7 @@ export function OverviewTab({
             </div>
             <div style={{ textAlign: 'right' }}>
               <div style={{ fontFamily: FONT, fontSize: '15px', fontWeight: 600, color: 'var(--brand)' }}>{entry.points} pts</div>
-              <div style={{ fontFamily: FONT, fontSize: '12px', color: 'var(--text-secondary)' }}>{entry.referrals} referrals</div>
+              <div style={{ fontFamily: FONT, fontSize: '13px', color: 'var(--text-secondary)' }}>{entry.referrals} referrals</div>
             </div>
           </div>
         ))
@@ -91,10 +91,10 @@ export function OverviewTab({
           <div key={i} style={{ padding: '12px 0', borderBottom: '1px solid var(--border)' }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
               <div style={{ fontFamily: FONT, fontSize: '15px', fontWeight: 600, color: 'var(--text)' }}>Score: {resp.score}</div>
-              <div style={{ fontFamily: FONT, fontSize: '12px', color: 'var(--text-secondary)' }}>{new Date(resp.created_at).toLocaleDateString()}</div>
+              <div style={{ fontFamily: FONT, fontSize: '13px', color: 'var(--text-secondary)' }}>{new Date(resp.created_at).toLocaleDateString()}</div>
             </div>
             {resp.comment && <div style={{ fontFamily: FONT, fontSize: '15px', color: 'var(--text)', marginTop: '4px' }}>{resp.comment}</div>}
-            <div style={{ fontFamily: FONT, fontSize: '12px', color: 'var(--text-secondary)', marginTop: '2px' }}>{resp.user_name || 'Anonymous'}</div>
+            <div style={{ fontFamily: FONT, fontSize: '13px', color: 'var(--text-secondary)', marginTop: '2px' }}>{resp.user_name || 'Anonymous'}</div>
           </div>
         ))
       )}
@@ -111,7 +111,7 @@ export function OverviewTab({
               { label: 'Accept Rate', value: `${(adminData.swap_accept_rate || 0).toFixed(1)}%` },
             ].map(m => (
               <div key={m.label} style={metricCard}>
-                <div style={{ fontFamily: FONT, fontSize: '12px', color: 'var(--text-secondary)', marginBottom: '4px' }}>{m.label}</div>
+                <div style={{ fontFamily: FONT, fontSize: '13px', color: 'var(--text-secondary)', marginBottom: '4px' }}>{m.label}</div>
                 <div style={{ fontFamily: FONT, fontSize: '24px', fontWeight: 700, color: 'var(--text)' }}>{m.value}</div>
               </div>
             ))}
@@ -127,8 +127,8 @@ export function OverviewTab({
             <div key={p.user_id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '12px 0', borderBottom: '1px solid var(--border)' }}>
               <div style={{ flex: 1, minWidth: 0 }}>
                 <div style={{ fontFamily: FONT, fontSize: '14px', color: 'var(--text)', fontWeight: 500 }}>{p.name || 'No name'} — ${(p.total_cents / 100).toFixed(2)}</div>
-                <div style={{ fontFamily: FONT, fontSize: '12px', color: 'var(--text-secondary)' }}>{p.email || 'No contact'} · {p.swap_count} swap{p.swap_count !== 1 ? 's' : ''} · since {new Date(p.oldest_swap).toLocaleDateString()}</div>
-                <div style={{ fontFamily: FONT, fontSize: '12px', color: 'var(--text-secondary)' }}>{(p as PayoutRow).venmo_username ? `Venmo @${(p as PayoutRow).venmo_username}` : 'No Venmo username yet'}</div>
+                <div style={{ fontFamily: FONT, fontSize: '13px', color: 'var(--text-secondary)' }}>{p.email || 'No contact'} · {p.swap_count} swap{p.swap_count !== 1 ? 's' : ''} · since {new Date(p.oldest_swap).toLocaleDateString()}</div>
+                <div style={{ fontFamily: FONT, fontSize: '13px', color: 'var(--text-secondary)' }}>{(p as PayoutRow).venmo_username ? `Venmo @${(p as PayoutRow).venmo_username}` : 'No Venmo username yet'}</div>
               </div>
               <button
                 disabled={paying.has(p.user_id)}
@@ -159,7 +159,7 @@ export function OverviewTab({
                     setPaying(prev => { const n = new Set(prev); n.delete(p.user_id); return n })
                   }
                 }}
-                style={{ fontSize: '12px', padding: '6px 12px', borderRadius: '6px', border: '1px solid var(--brand)', backgroundColor: 'var(--surface)', cursor: paying.has(p.user_id) ? 'default' : 'pointer', opacity: paying.has(p.user_id) ? 0.5 : 1, fontFamily: FONT, color: 'var(--brand)', fontWeight: 600, flexShrink: 0 }}
+                style={{ fontSize: '13px', padding: '6px 12px', borderRadius: '6px', border: '1px solid var(--brand)', backgroundColor: 'var(--surface)', cursor: paying.has(p.user_id) ? 'default' : 'pointer', opacity: paying.has(p.user_id) ? 0.5 : 1, fontFamily: FONT, color: 'var(--brand)', fontWeight: 600, flexShrink: 0 }}
               >{paying.has(p.user_id) ? 'Starting…' : 'Start payout'}</button>
             </div>
           ))}
@@ -265,17 +265,17 @@ export function OverviewTab({
             <div style={{ fontFamily: FONT, fontSize: '14px', color: 'var(--text)', fontWeight: 500, display: 'flex', alignItems: 'center', gap: '6px' }}>
               {deal.competitor_product} → {deal.offer_brand} {deal.offer_product}
               {deal.deal_type && deal.deal_type !== 'sku_swap' && (
-                <span style={{ fontSize: '10px', fontWeight: 700, color: '#fff', backgroundColor: deal.deal_type === 'bogo' ? 'var(--warning)' : deal.deal_type === 'trial' ? 'var(--success)' : 'var(--error)', padding: '1px 5px', borderRadius: '3px', textTransform: 'uppercase' as const }}>{deal.deal_type}</span>
+                <span style={{ fontSize: '13px', fontWeight: 700, color: '#fff', backgroundColor: deal.deal_type === 'bogo' ? 'var(--warning)' : deal.deal_type === 'trial' ? 'var(--success)' : 'var(--error)', padding: '1px 5px', borderRadius: '3px', textTransform: 'uppercase' as const }}>{deal.deal_type}</span>
               )}
             </div>
-            <div style={{ fontFamily: FONT, fontSize: '12px', color: 'var(--text-secondary)' }}>
+            <div style={{ fontFamily: FONT, fontSize: '13px', color: 'var(--text-secondary)' }}>
               ${(deal.discount_cents / 100).toFixed(2)} off · Budget: ${(deal.daily_budget_cents / 100).toFixed(2)} · Spent: ${(deal.budget_spent_cents / 100).toFixed(2)} · {deal.status}
             </div>
           </div>
           <div style={{ display: 'flex', gap: '6px', flexShrink: 0 }}>
             <button
               onClick={() => onDeepDive(deal.id)}
-              style={{ fontSize: '12px', padding: '4px 8px', borderRadius: '6px', border: '1px solid var(--brand)', backgroundColor: 'var(--surface)', cursor: 'pointer', fontFamily: FONT, color: 'var(--brand)', fontWeight: 600 }}
+              style={{ fontSize: '13px', padding: '4px 8px', borderRadius: '6px', border: '1px solid var(--brand)', backgroundColor: 'var(--surface)', cursor: 'pointer', fontFamily: FONT, color: 'var(--brand)', fontWeight: 600 }}
             >Deep Dive</button>
             <button
               onClick={async () => {
@@ -285,7 +285,7 @@ export function OverviewTab({
                 const res = await fetch('/api/admin/deals')
                 if (res.ok) onDealsChange(await res.json())
               }}
-              style={{ fontSize: '12px', padding: '4px 8px', borderRadius: '6px', border: '1px solid var(--border)', backgroundColor: 'var(--surface)', cursor: 'pointer', fontFamily: FONT, color: 'var(--text)' }}
+              style={{ fontSize: '13px', padding: '4px 8px', borderRadius: '6px', border: '1px solid var(--border)', backgroundColor: 'var(--surface)', cursor: 'pointer', fontFamily: FONT, color: 'var(--text)' }}
             >{deal.status === 'active' ? 'Pause' : 'Resume'}</button>
             <button
               onClick={() => {
@@ -302,7 +302,7 @@ export function OverviewTab({
                 })
                 setShowDealForm(true)
               }}
-              style={{ fontSize: '12px', padding: '4px 8px', borderRadius: '6px', border: '1px solid var(--border)', backgroundColor: 'var(--surface)', cursor: 'pointer', fontFamily: FONT, color: 'var(--text)' }}
+              style={{ fontSize: '13px', padding: '4px 8px', borderRadius: '6px', border: '1px solid var(--border)', backgroundColor: 'var(--surface)', cursor: 'pointer', fontFamily: FONT, color: 'var(--text)' }}
             >Edit</button>
             {confirmDelId === deal.id ? (
               <>
@@ -320,17 +320,17 @@ export function OverviewTab({
                       setConfirmDelId(null)
                     }
                   }}
-                  style={{ fontSize: '12px', padding: '4px 8px', borderRadius: '6px', border: '1px solid var(--error)', backgroundColor: 'var(--error)', cursor: 'pointer', fontFamily: FONT, color: '#fff', fontWeight: 600 }}
+                  style={{ fontSize: '13px', padding: '4px 8px', borderRadius: '6px', border: '1px solid var(--error)', backgroundColor: 'var(--error)', cursor: 'pointer', fontFamily: FONT, color: '#fff', fontWeight: 600 }}
                 >Confirm delete</button>
                 <button
                   onClick={() => setConfirmDelId(null)}
-                  style={{ fontSize: '12px', padding: '4px 8px', borderRadius: '6px', border: '1px solid var(--border)', backgroundColor: 'var(--surface)', cursor: 'pointer', fontFamily: FONT, color: 'var(--text)' }}
+                  style={{ fontSize: '13px', padding: '4px 8px', borderRadius: '6px', border: '1px solid var(--border)', backgroundColor: 'var(--surface)', cursor: 'pointer', fontFamily: FONT, color: 'var(--text)' }}
                 >Cancel</button>
               </>
             ) : (
               <button
                 onClick={() => setConfirmDelId(deal.id)}
-                style={{ fontSize: '12px', padding: '4px 8px', borderRadius: '6px', border: '1px solid color-mix(in srgb, var(--error) 25%, transparent)', backgroundColor: 'var(--error-bg)', cursor: 'pointer', fontFamily: FONT, color: 'var(--error)' }}
+                style={{ fontSize: '13px', padding: '4px 8px', borderRadius: '6px', border: '1px solid color-mix(in srgb, var(--error) 25%, transparent)', backgroundColor: 'var(--error-bg)', cursor: 'pointer', fontFamily: FONT, color: 'var(--error)' }}
               >Del</button>
             )}
           </div>
@@ -343,11 +343,11 @@ export function OverviewTab({
           <div style={{ fontFamily: FONT, fontSize: '16px', fontWeight: 600, color: 'var(--text)', marginTop: '28px', marginBottom: '12px' }}>Item Analytics</div>
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px', marginBottom: '20px' }}>
             <div style={metricCard}>
-              <div style={{ fontFamily: FONT, fontSize: '12px', color: 'var(--text-secondary)', marginBottom: '4px' }}>Items Created</div>
+              <div style={{ fontFamily: FONT, fontSize: '13px', color: 'var(--text-secondary)', marginBottom: '4px' }}>Items Created</div>
               <div style={{ fontFamily: FONT, fontSize: '24px', fontWeight: 700, color: 'var(--text)' }}>{analyticsData.items_created}</div>
             </div>
             <div style={metricCard}>
-              <div style={{ fontFamily: FONT, fontSize: '12px', color: 'var(--text-secondary)', marginBottom: '4px' }}>Total Events</div>
+              <div style={{ fontFamily: FONT, fontSize: '13px', color: 'var(--text-secondary)', marginBottom: '4px' }}>Total Events</div>
               <div style={{ fontFamily: FONT, fontSize: '24px', fontWeight: 700, color: 'var(--text)' }}>{Object.values(analyticsData.events_by_action).reduce((a, b) => a + b, 0)}</div>
             </div>
           </div>

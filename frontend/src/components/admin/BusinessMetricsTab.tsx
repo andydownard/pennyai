@@ -26,25 +26,25 @@ export function BusinessMetricsTab({ loading, data }: BusinessMetricsTabProps) {
       {/* Key metrics cards */}
       <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px', marginBottom: '20px' }}>
         <div style={metricCard}>
-          <div style={{ fontFamily: FONT, fontSize: '12px', color: 'var(--text-secondary)', marginBottom: '4px' }}>Acceptance Rate</div>
+          <div style={{ fontFamily: FONT, fontSize: '13px', color: 'var(--text-secondary)', marginBottom: '4px' }}>Acceptance Rate</div>
           <div style={{ fontFamily: FONT, fontSize: '24px', fontWeight: 700, color: 'var(--text)' }}>
             {latest.acceptance_rate != null ? `${(latest.acceptance_rate * 100).toFixed(1)}%` : 'N/A'}
           </div>
         </div>
         <div style={metricCard}>
-          <div style={{ fontFamily: FONT, fontSize: '12px', color: 'var(--text-secondary)', marginBottom: '4px' }}>Gross Revenue</div>
+          <div style={{ fontFamily: FONT, fontSize: '13px', color: 'var(--text-secondary)', marginBottom: '4px' }}>Gross Revenue</div>
           <div style={{ fontFamily: FONT, fontSize: '24px', fontWeight: 700, color: 'var(--text)' }}>
             {latest.gross_revenue_cents != null ? `$${(latest.gross_revenue_cents / 100).toFixed(2)}` : 'N/A'}
           </div>
         </div>
         <div style={metricCard}>
-          <div style={{ fontFamily: FONT, fontSize: '12px', color: 'var(--text-secondary)', marginBottom: '4px' }}>Active Deals</div>
+          <div style={{ fontFamily: FONT, fontSize: '13px', color: 'var(--text-secondary)', marginBottom: '4px' }}>Active Deals</div>
           <div style={{ fontFamily: FONT, fontSize: '24px', fontWeight: 700, color: 'var(--text)' }}>
             {latest.active_deals ?? 'N/A'}
           </div>
         </div>
         <div style={metricCard}>
-          <div style={{ fontFamily: FONT, fontSize: '12px', color: 'var(--text-secondary)', marginBottom: '4px' }}>Active Brands</div>
+          <div style={{ fontFamily: FONT, fontSize: '13px', color: 'var(--text-secondary)', marginBottom: '4px' }}>Active Brands</div>
           <div style={{ fontFamily: FONT, fontSize: '24px', fontWeight: 700, color: 'var(--text)' }}>
             {latest.active_brands ?? 'N/A'}
           </div>
