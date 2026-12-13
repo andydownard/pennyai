@@ -71,6 +71,7 @@ const ReceiptScreen = lazy(() => import('./components/ReceiptScreen').then(m => 
 const ProfileScreen = lazy(() => import('./components/ProfileScreen').then(m => ({ default: m.ProfileScreen })))
 const HelpScreen = lazy(() => import('./components/HelpScreen').then(m => ({ default: m.HelpScreen })))
 const PennySettings = lazy(() => import('./components/PennySettingsScreen').then(m => ({ default: m.PennySettings })))
+const YourDataSection = lazy(() => import('./components/YourDataSection').then(m => ({ default: m.YourDataSection })))
 const ShareScreen = lazy(() => import('./components/ShareScreen').then(m => ({ default: m.ShareScreen })))
 const AdminScreen = lazy(() => import('./components/AdminScreen').then(m => ({ default: m.AdminScreen })))
 const SharedListScreen = lazy(() => import('./components/SharedListScreen').then(m => ({ default: m.SharedListScreen })))
@@ -985,7 +986,7 @@ function AppInner() {
     error, setError,
     checking, setChecking, isOffline,
     clerkEnabled, loginPennyText,
-    handleLogout,
+    handleLogout, handleAccountDeleted,
     startLoginTypewriter,
   } = auth
 
@@ -2120,6 +2121,7 @@ function AppInner() {
           track={track}
           showToast={showToast}
         />
+        <YourDataSection showToast={showToast} onAccountDeleted={handleAccountDeleted} />
       </SettingsScreen>
       {renderNavMenu()}
       </>

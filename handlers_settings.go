@@ -362,6 +362,11 @@ func (s *Server) handleSettingsUpdate(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	// A request that signed in just before its account was deleted writes no
+	// name, email or setting back (the purge resets them all the same).
+	if refuseDeletedAccount(w, s.db, session.UserID) {
+		return
+	}
 
 	var req struct {
 		Name               *string `json:"name"`
