@@ -5,8 +5,8 @@ import * as S from './styles'
 
 // FIX_LIST row 45: no text under 13 px, and form fields at 16 px so iOS does not zoom.
 const FLOOR_PX = 13
-// SwapCard belongs to the swap lane, which is rewriting it; it takes the floor there.
-const OWNED_ELSEWHERE = new Set(['components/SwapCard.tsx'])
+// No exclusions: SwapCard took the floor in the swap lane (PR 159).
+const OWNED_ELSEWHERE = new Set<string>()
 
 function sourceFiles(dir: string): string[] {
   return readdirSync(dir).flatMap((name) => {
