@@ -11,30 +11,95 @@ import (
 // PR 160 re-review after the main merge (items 1 to 6).
 
 // 1. One photo is one upload however it is encoded.
-func TestReceiptImageHash_DecodedBytes(t *testing.T) {
+func TestReceiptImageHashes_DecodedBytesPerImage(t *testing.T) {
 	jpeg := []byte{0xff, 0xd8, 0xff, 0xe0, 1, 2, 3, 4, 5}
 	raw := base64.StdEncoding.EncodeToString(jpeg)
-	dataURL := "data:image/jpeg;base64," + raw
-	if receiptImageHash([]string{raw}) != receiptImageHash([]string{dataURL}) {
-		t.Fatal("raw base64 and a data URL of the same bytes hash differently")
+	h1, _, err := receiptImageHashes([]string{raw})
+	if err != nil {
+		t.Fatal(err)
 	}
-	if receiptImageHash([]string{raw}) != receiptImageHash([]string{raw[:4] + "\n" + raw[4:]}) {
-		t.Fatal("line breaks inside base64 change the hash")
+	h2, _, err := receiptImageHashes([]string{"data:image/jpeg;base64," + raw})
+	if err != nil || h1[0] != h2[0] {
+		t.Fatalf("raw base64 and a data URL of one photo hash differently (%v)", err)
+	}
+	h3, uniq, err := receiptImageHashes([]string{raw, raw, "data:image/jpeg;base64," + raw})
+	if err != nil || len(h3) != 1 || len(uniq) != 1 {
+		t.Fatalf("one photo three times = %d hashes, %d images, %v; want 1 and 1", len(h3), len(uniq), err)
 	}
 	other := base64.StdEncoding.EncodeToString(append(jpeg, 6))
-	if receiptImageHash([]string{raw}) == receiptImageHash([]string{other}) {
+	if h4, _, _ := receiptImageHashes([]string{other}); h4[0] == h1[0] {
 		t.Fatal("different images hash alike")
 	}
-	if receiptImageHash([]string{"not base64!"}) == receiptImageHash([]string{"also not base64!"}) {
-		t.Fatal("undecodable images collide")
+	if receiptSetHash([]string{"a", "b"}) != receiptSetHash([]string{"b", "a"}) {
+		t.Fatal("the set hash depends on order")
 	}
-	// Loose base64 that differs only in ignored trailing bits is not one image.
-	if receiptImageHash([]string{"QUJDok0"}) == receiptImageHash([]string{"QUJDok1"}) {
-		t.Fatal("inputs differing in trailing bits hash alike")
+}
+
+func TestReceiptImageHashes_RejectsNonCanonicalBase64(t *testing.T) {
+	for _, img := range []string{
+		"not base64!",
+		"QUJDok0",              // unpadded
+		"QUJDok1=",             // padding with non-zero trailing bits
+		"data:image/jpeg,QUJD", // not a base64 data URL
+		"",
+	} {
+		if _, _, err := receiptImageHashes([]string{img}); err == nil {
+			t.Errorf("receiptImageHashes(%q) accepted a non-canonical image", img)
+		}
 	}
-	if receiptImageHash([]string{raw, raw}) == receiptImageHash([]string{raw}) {
-		t.Fatal("two photos hash like one")
+	if _, _, err := receiptImageHashes(nil); err == nil {
+		t.Error("no images accepted")
 	}
+}
+
+func TestReceiptScan_NonCanonicalImageIs400(t *testing.T) {
+	f := newReceiptFixture(t)
+	stubReceiptScan(f)
+	rr := doRequest(f.server.handleParseAndAdd, "POST", "/api/list/parse",
+		map[string]interface{}{"text": "", "is_receipt": true, "images": []string{"QUJDok1="}}, f.cookies)
+	if rr.Code != 400 {
+		t.Fatalf("non-canonical image: %d %s, want 400", rr.Code, rr.Body.String())
+	}
+}
+
+// A photo already stored, sent again inside a larger set, is the stored
+// receipt: [photo] then [photo, photo] or [photo, other] pays nothing more.
+func TestReceiptScan_StoredPhotoInsideANewSetIsDuplicate(t *testing.T) {
+	f := newReceiptFixture(t)
+	enhanced := stubReceiptScan(f)
+	photo := base64.StdEncoding.EncodeToString([]byte("one-paper-receipt"))
+	other := base64.StdEncoding.EncodeToString([]byte("another-photo"))
+	if out := scanTripReceiptImages(f, []string{photo}); out["_code"] != float64(201) {
+		t.Fatalf("first scan = %v", out)
+	}
+	first := <-enhanced
+	for _, set := range [][]string{{photo, photo}, {other, photo}, {"data:image/jpeg;base64," + photo, other}} {
+		out := scanTripReceiptImages(f, set)
+		if out["action"] != "receipt_duplicate" || out["receipt_id"] != float64(first) {
+			t.Fatalf("set %d images = %v, want the stored receipt %d", len(set), out, first)
+		}
+	}
+	mate := f.withUser(t)
+	f.household(t, f.userID, mate.userID)
+	// The first receipt was stored before the household existed, so its
+	// images are claimed under the scanner only; a new photo is now claimed
+	// for the household too.
+	second := base64.StdEncoding.EncodeToString([]byte("household-photo"))
+	if out := scanTripReceiptImages(f, []string{second}); out["_code"] != float64(201) {
+		t.Fatalf("household scan = %v", out)
+	}
+	stored := <-enhanced
+	if out := scanTripReceiptImages(mate, []string{other, second}); out["action"] != "receipt_duplicate" || out["receipt_id"] != float64(stored) {
+		t.Fatalf("housemate's set with a stored photo = %v, want receipt %d", out, stored)
+	}
+}
+
+func scanTripReceiptImages(f receiptFixture, images []string) map[string]interface{} {
+	rr := doRequest(f.server.handleParseAndAdd, "POST", "/api/list/parse",
+		map[string]interface{}{"text": "", "is_receipt": true, "images": images}, f.cookies)
+	out := parseJSON(rr)
+	out["_code"] = float64(rr.Code)
+	return out
 }
 
 func TestReceiptScan_DataURLReplayOfRawBase64IsDuplicate(t *testing.T) {

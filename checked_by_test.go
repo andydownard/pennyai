@@ -313,7 +313,7 @@ func TestCheckedBy_ReceiptCheckOff_SetsActor(t *testing.T) {
 		return []string{"Whole Milk"}, nil
 	}
 	rr := doRequest(server.handleParseAndAdd, "POST", "/api/list/parse",
-		map[string]interface{}{"text": "", "is_receipt": true, "images": []string{"y2-checked-by-receipt"}},
+		map[string]interface{}{"text": "", "is_receipt": true, "images": []string{testReceiptImage("y2-checked-by-receipt")}},
 		[]*http.Cookie{cookieB})
 	if rr.Code != http.StatusCreated {
 		t.Fatalf("receipt status %d body=%s", rr.Code, rr.Body.String())

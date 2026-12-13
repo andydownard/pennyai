@@ -49,7 +49,7 @@ func TestReceipt_ProcessAndCheckOff(t *testing.T) {
 		map[string]interface{}{
 			"text":       "",
 			"is_receipt": true,
-			"images":     []string{"base64fakeimagadata"},
+			"images":     []string{testReceiptImage("base64fakeimagadata")},
 		}, cookies)
 
 	if rr.Code != 201 {
@@ -99,7 +99,7 @@ func TestReceipt_DuplicateDedup(t *testing.T) {
 	body := map[string]interface{}{
 		"text":       "",
 		"is_receipt": true,
-		"images":     []string{"sameimagedata"},
+		"images":     []string{testReceiptImage("sameimagedata")},
 	}
 
 	// First submission
@@ -632,7 +632,7 @@ func TestReceiptConfirm_TriggersSwapVerification(t *testing.T) {
 	receiptID, _ := receiptRes.LastInsertId()
 
 	liRes, _ := server.db.Exec(`INSERT INTO receipt_line_items (receipt_id, raw_text, price_cents, quantity, matched_name, confidence)
-		VALUES (?, 'HELLMANNS LT MAYO', 549, 1, 'Light Mayo', 'low')`, receiptID)
+		VALUES (?, 'HELLMANNS LT MAYO', 549, 1, 'Hellmanns Light Mayo', 'low')`, receiptID)
 	liID, _ := liRes.LastInsertId()
 
 	// Confirm the line item — this should trigger swap verification
@@ -753,7 +753,7 @@ func TestReceipt_ForgeryDetected_ReturnsRejection(t *testing.T) {
 		map[string]interface{}{
 			"text":       "",
 			"is_receipt": true,
-			"images":     []string{"base64fakedata"},
+			"images":     []string{testReceiptImage("base64fakedata")},
 		}, cookies)
 
 	// Should return 200 (not 500) with a friendly rejection message

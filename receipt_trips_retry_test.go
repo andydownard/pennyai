@@ -2,9 +2,10 @@ package main
 
 import "testing"
 
-// A trip id kept on the device is replaced by a newer trip, so swaps
-// accepted since can still be proven.
-func TestReceiptScan_StaleDeviceTripUsesTheNewerTrip(t *testing.T) {
+// A trip id kept on the device stays the receipt's trip (Gemini re-check
+// item 3); a swap accepted since is snapshotted into a newer trip and the
+// receipt can still prove it.
+func TestReceiptScan_StaleDeviceTripIsKeptAndNewerSwapsStayProvable(t *testing.T) {
 	f := newReceiptFixture(t)
 	enhanced := stubReceiptScan(f)
 	f.accept(t, f.userID, f.deal(t, "Oatly", "Oat Milk", "", "sku_swap", 0))
@@ -12,17 +13,18 @@ func TestReceiptScan_StaleDeviceTripUsesTheNewerTrip(t *testing.T) {
 	newEvent := f.accept(t, f.userID, f.deal(t, "Hellmanns", "Light Mayo", "", "sku_swap", 0))
 
 	out := scanTripReceipt(f, "img-stale-trip", old)
-	if out["_code"] != float64(201) {
-		t.Fatalf("scan = %v", out)
+	if out["_code"] != float64(201) || out["trip_id"] != float64(old) {
+		t.Fatalf("scan = %v, want the device's trip %d kept", out, old)
 	}
-	tripID := int(out["trip_id"].(float64))
-	if tripID <= old {
-		t.Fatalf("scan used trip %d, want one newer than %d", tripID, old)
+	if n := f.count(t, "SELECT COUNT(*) FROM trip_swaps WHERE swap_event_id = ?", newEvent); n != 1 {
+		t.Fatal("the new acceptance was not snapshotted at scan time")
 	}
-	if n := f.count(t, "SELECT COUNT(*) FROM trip_swaps WHERE trip_id = ? AND swap_event_id = ?", tripID, newEvent); n != 1 {
-		t.Fatal("the new acceptance is not in the trip the receipt names")
+	receiptID := <-enhanced
+	f.server.db.Exec("UPDATE receipts SET transaction_date = ? WHERE id = ?", todayUTC(), receiptID)
+	f.line(t, receiptID, "HELLMANNS LIGHT MAYO", 500)
+	if n := f.server.verifySwapPurchases(f.userID, receiptID); n != 1 {
+		t.Fatalf("verified %d, want the newer acceptance proven", n)
 	}
-	<-enhanced
 }
 
 // A device trip that is still the newest is kept.

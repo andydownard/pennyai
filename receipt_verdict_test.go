@@ -144,7 +144,7 @@ func TestReceiptScan_UnverifiedTakesGenericFailure(t *testing.T) {
 		return nil, errReceiptUnverified
 	}
 	rr := doRequest(server.handleParseAndAdd, "POST", "/api/list/parse",
-		map[string]interface{}{"text": "", "is_receipt": true, "images": []string{"QUJDdata"}}, cookies)
+		map[string]interface{}{"text": "", "is_receipt": true, "images": []string{testReceiptImage("QUJDdata")}}, cookies)
 
 	if rr.Code != http.StatusInternalServerError {
 		t.Fatalf("status = %d, want 500: %s", rr.Code, rr.Body.String())

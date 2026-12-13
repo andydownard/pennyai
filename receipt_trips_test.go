@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -63,7 +64,9 @@ func TestMatchSwapLine(t *testing.T) {
 		{"unknown date goes to review", sw, line("OATLY OAT MILK 64OZ", 499), receiptFacts{StoreName: "Kroger"}, matchReview},
 		{"no deal size skips the size check", with(func(s *swapCandidate) { s.Size = "" }), line("OATLY OAT MILK", 499), good, matchProven},
 		{"shopper confirmed the line flagged for this swap", sw, confirmed("OATLY OAT MLK", 1), good, matchProven},
-		{"shopper confirmed the server's own match", sw, confirmed("OAT MILK 64OZ", 0), good, matchProven},
+		{"shopper confirmed the server's own match naming brand and product", sw, lineCandidate{ID: 1, PriceCents: 499, RawText: "OAT MILK 64OZ", MatchedName: "Oatly Oat Milk", ShopperConfirmed: true}, good, matchProven},
+		{"shopper confirmed a server match naming another product", sw, lineCandidate{ID: 1, PriceCents: 499, RawText: "OATLY MLK 64OZ", MatchedName: "Oatly Chocolate Milk", ShopperConfirmed: true}, good, matchReview},
+		{"shopper confirmed a server match without the brand", sw, lineCandidate{ID: 1, PriceCents: 499, RawText: "OAT MILK 64OZ", MatchedName: "Oat Milk", ShopperConfirmed: true}, good, matchReview},
 		{"shopper confirmed a line flagged for another swap", sw, confirmed("OATLY OAT MLK", 2), good, matchReview},
 		{"shopper confirmation never beats another store", sw, confirmed("OATLY OAT MLK", 1), receiptFacts{StoreName: "Safeway", TransactionDate: "2026-12-11"}, matchNone},
 		{"brand-only line verifies on the shopper's yes (owner decision)", sw, confirmed("OATLY CHOC MILK 64OZ", 1), good, matchProven},
@@ -343,6 +346,19 @@ func (f receiptFixture) rebate(t *testing.T, rebateID int) (string, int) {
 }
 
 func todayUTC() string { return time.Now().UTC().Format("2006-01-02") }
+
+// testReceiptImage turns a test's image label into canonical base64, which
+// receipt scans require; a label that already is canonical base64 or a data
+// URL is kept.
+func testReceiptImage(label string) string {
+	if strings.HasPrefix(label, "data:") {
+		return label
+	}
+	if _, err := base64.StdEncoding.Strict().DecodeString(label); err == nil && label != "" {
+		return label
+	}
+	return base64.StdEncoding.EncodeToString([]byte(label))
+}
 
 // --- Row 8 against the database -------------------------------------------
 
@@ -732,7 +748,7 @@ func TestCurrentTripFor_ScanBeforeClearSnapshotsListAcceptances(t *testing.T) {
 }
 
 func scanTripReceipt(f receiptFixture, image string, tripID int) map[string]interface{} {
-	body := map[string]interface{}{"text": "", "is_receipt": true, "images": []string{image}}
+	body := map[string]interface{}{"text": "", "is_receipt": true, "images": []string{testReceiptImage(image)}}
 	if tripID > 0 {
 		body["trip_id"] = tripID
 	}

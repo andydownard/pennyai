@@ -1,6 +1,7 @@
 package main
 
 import (
+	"database/sql"
 	"errors"
 	"fmt"
 	"log"
@@ -319,7 +320,11 @@ func (s *Server) handleSwapAction(w http.ResponseWriter, req ParseAndAddRequest,
 					writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to process swap"})
 					return // deferred tx.Rollback() discards every write above
 				}
-				_ = trialResult
+				if err := recordAddedItem(tx, trialResult, swapEventID); err != nil {
+					log.Printf("[swaps] trial accept added item error: %v", err)
+					writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to process swap"})
+					return // deferred tx.Rollback() discards every write above
+				}
 			case "fully_free":
 				// For fully_free: add the free product to the list (like trial)
 				freeResult, freeErr := tx.Exec(
@@ -331,7 +336,11 @@ func (s *Server) handleSwapAction(w http.ResponseWriter, req ParseAndAddRequest,
 					writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to process swap"})
 					return // deferred tx.Rollback() discards every write above
 				}
-				_ = freeResult
+				if err := recordAddedItem(tx, freeResult, swapEventID); err != nil {
+					log.Printf("[swaps] fully_free accept added item error: %v", err)
+					writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to process swap"})
+					return // deferred tx.Rollback() discards every write above
+				}
 			default:
 				updateArgs := []interface{}{offerProduct, offerBrand, req.SwapItemID}
 				res, err := tx.Exec(
@@ -496,26 +505,36 @@ func (s *Server) handleReceiptScan(w http.ResponseWriter, session Session, image
 		return
 	}
 
-	// SHA-256 dedup check over the decoded image bytes: one upload per image
-	// per user and per household, however the image was encoded.
-	imageHash := receiptImageHash(images)
+	// One upload per image, by its decoded bytes (Gemini re-check item 1):
+	// an image that is not canonical base64 is refused, the same photo twice
+	// in one request counts once, and a photo already stored for this user or
+	// household, alone or among others, answers with the stored receipt.
+	imageHashes, uniqueImages, err := receiptImageHashes(images)
+	if err != nil {
+		writeBadRequest(w, "That photo couldn't be read. Try taking it again.")
+		return
+	}
+	images = uniqueImages
+	imageHash := receiptSetHash(imageHashes)
 	householdID := getUserHouseholdID(s.db, session.UserID)
+	imageKeys := receiptImageOwnerKeys(session.UserID, householdID)
 
-	if s.writeExistingReceipt(w, session.UserID, imageHash, householdID) {
+	if s.writeExistingReceipt(w, session.UserID, imageHash, householdID, imageKeys, imageHashes) {
 		return
 	}
 
 	// Every new receipt names a trip. If the trip cannot be saved, nothing
-	// is scanned: a receipt without a trip would be matched outside it. A
-	// trip id the device kept is used unless a newer trip exists (the
-	// shopper accepted swaps since), so new acceptances can be proven.
+	// is scanned. The household's swaps still on the list are snapshotted
+	// now; a valid trip id from the device is kept as the receipt's trip
+	// (Gemini item 3), and the receipt can prove any open acceptance on the
+	// scanner's visible trips (claimableSwaps).
 	snap, err := currentTripFor(s.db, session.UserID)
 	if err != nil || snap == 0 {
 		log.Printf("[receipt] trip for user %s unavailable: %v", session.UserID, err)
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Couldn't read the receipt. Try again?"})
 		return
 	}
-	if snap > tripID {
+	if tripID == 0 {
 		tripID = snap
 	}
 
@@ -616,28 +635,20 @@ func (s *Server) handleReceiptScan(w http.ResponseWriter, session Session, image
 	// idx_receipts_household_hash_uniq and idx_receipts_trip_hash_uniq do the
 	// same across the household and the trip, so two housemates cannot each
 	// claim from one photo. arrived_at is when the upload began (ledger).
-	result, insertErr := s.db.Exec(`INSERT INTO receipts (user_id, image_hash, items_found, items_matched, trip_id, household_id, arrived_at)
-		VALUES (?, ?, ?, 0, NULLIF(?, 0), NULLIF(?, 0), COALESCE((SELECT arrived_at FROM receipt_uploads WHERE id = ?), NOW()))
-		ON CONFLICT DO NOTHING`,
-		session.UserID, imageHash, len(matchedNames), tripID, householdID, uploadID)
-	receiptID := 0
+	receiptID, stored, insertErr := s.storeReceipt(session.UserID, imageHash, len(matchedNames), tripID, householdID, uploadID, imageKeys, imageHashes)
 	if insertErr != nil {
 		log.Printf("[receipt] failed to store receipt for user %s: %v", session.UserID, insertErr)
-	} else {
-		if n, err := result.RowsAffected(); err == nil && n == 0 {
-			if !s.writeExistingReceipt(w, session.UserID, imageHash, householdID) {
-				writeJSON(w, http.StatusOK, ParseResponse{
-					Items:   []ListItem{},
-					Skipped: []SkippedItem{},
-					Action:  "receipt_duplicate",
-					Message: "Looks like I've already processed this receipt!",
-					TripID:  tripID,
-				})
-			}
-			return
+	} else if !stored {
+		if !s.writeExistingReceipt(w, session.UserID, imageHash, householdID, imageKeys, imageHashes) {
+			writeJSON(w, http.StatusOK, ParseResponse{
+				Items:   []ListItem{},
+				Skipped: []SkippedItem{},
+				Action:  "receipt_duplicate",
+				Message: "Looks like I've already processed this receipt!",
+				TripID:  tripID,
+			})
 		}
-		receiptID64, _ := result.LastInsertId()
-		receiptID = int(receiptID64)
+		return
 	}
 
 	// Check off matched items
@@ -694,14 +705,16 @@ func (s *Server) handleReceiptScan(w http.ResponseWriter, session Session, image
 }
 
 // writeExistingReceipt answers a replayed receipt with the receipt already
-// stored for this image (the caller's own, or a housemate's in the caller's
-// current household) and reports whether there was one. Nothing is written.
-func (s *Server) writeExistingReceipt(w http.ResponseWriter, userID, imageHash string, householdID int64) bool {
+// stored for this photo set or for any one of its images (the caller's own,
+// or a housemate's in the caller's current household) and reports whether
+// there was one. Nothing is written.
+func (s *Server) writeExistingReceipt(w http.ResponseWriter, userID, imageHash string, householdID int64, keys, hashes []string) bool {
 	var receiptID, existingTrip, swapsVerified int
 	err := s.db.QueryRow(`SELECT id, COALESCE(trip_id, 0), swaps_verified FROM receipts
-		WHERE image_hash = ? AND (user_id = ? OR (household_id IS NOT NULL AND household_id = NULLIF(?, 0)))
+		WHERE (image_hash = ? AND (user_id = ? OR (household_id IS NOT NULL AND household_id = NULLIF(?, 0))))
+		   OR id = NULLIF(?, 0)
 		ORDER BY (user_id = ?) DESC, id LIMIT 1`,
-		imageHash, userID, householdID, userID).Scan(&receiptID, &existingTrip, &swapsVerified)
+		imageHash, userID, householdID, storedReceiptForImages(s.db, keys, hashes), userID).Scan(&receiptID, &existingTrip, &swapsVerified)
 	if err != nil {
 		return false
 	}
@@ -715,4 +728,35 @@ func (s *Server) writeExistingReceipt(w http.ResponseWriter, userID, imageHash s
 		SwapsVerified: swapsVerified,
 	})
 	return true
+}
+
+// storeReceipt writes the receipt row and claims each of its images, in one
+// transaction. stored is false when the photo set or any image is already
+// stored for this user or household; nothing is written then.
+func (s *Server) storeReceipt(userID, imageHash string, itemsFound, tripID int, householdID int64, uploadID int, keys, hashes []string) (int, bool, error) {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return 0, false, err
+	}
+	defer tx.Rollback()
+	// idx_receipts_user_hash_uniq, idx_receipts_household_hash_uniq and
+	// idx_receipts_trip_hash_uniq pick one winner for the same photo set;
+	// receipt_images does the same per image. arrived_at is when the upload
+	// began (ledger).
+	var receiptID int
+	err = tx.QueryRow(`INSERT INTO receipts (user_id, image_hash, items_found, items_matched, trip_id, household_id, arrived_at)
+		VALUES (?, ?, ?, 0, NULLIF(?, 0), NULLIF(?, 0), COALESCE((SELECT arrived_at FROM receipt_uploads WHERE id = ?), NOW()))
+		ON CONFLICT DO NOTHING RETURNING id`,
+		userID, imageHash, itemsFound, tripID, householdID, uploadID).Scan(&receiptID)
+	if err == sql.ErrNoRows {
+		return 0, false, nil
+	}
+	if err != nil {
+		return 0, false, err
+	}
+	ok, err := claimReceiptImages(tx, receiptID, keys, hashes)
+	if err != nil || !ok {
+		return 0, false, err
+	}
+	return receiptID, true, tx.Commit()
 }

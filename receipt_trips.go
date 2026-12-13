@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/base64"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"log"
 	"regexp"
@@ -81,6 +82,24 @@ func initReceiptTripSchema(db dbExecer) error {
 	// the shopper said yes.
 	addColumnIfNotExists(db, "receipt_line_items", "review_swap_event_id", "INTEGER DEFAULT NULL")
 	addColumnIfNotExists(db, "receipt_line_items", "shopper_confirmed", "INTEGER NOT NULL DEFAULT 0")
+
+	// One upload per image (Gemini re-check item 1): each decoded image of a
+	// receipt is claimed under the user's key and the household's key, so a
+	// photo sent again, alone or among others, is the stored receipt.
+	if _, err := db.Exec(`
+		CREATE TABLE IF NOT EXISTS receipt_images (
+			owner_key  TEXT NOT NULL,
+			image_hash TEXT NOT NULL,
+			receipt_id INTEGER NOT NULL,
+			created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+			PRIMARY KEY (owner_key, image_hash)
+		)`); err != nil {
+		return fmt.Errorf("creating receipt_images table: %w", err)
+	}
+
+	// The item a trial or fully_free accept added to the list (Gemini item
+	// 2): clearing it snapshots the acceptance like its trigger item.
+	addColumnIfNotExists(db, "swap_events", "added_item_id", "INTEGER DEFAULT NULL")
 
 	// Photo captures: one per user and photo+text within a day (row 31).
 	if _, err := db.Exec(`
@@ -281,12 +300,8 @@ func matchSwapLine(sw swapCandidate, ln lineCandidate, rc receiptFacts) (matchVe
 	// never a review label) counts as evidence once the shopper confirmed it:
 	// "HLMNS MYO" confirmed as "Hellmanns Light Mayo" is that product. Until
 	// then such a line is only in the check-item review.
-	confirmedName := ""
-	if ln.ShopperConfirmed && ln.ReviewEventID == 0 {
-		confirmedName = ln.MatchedName
-	}
 	pe := productEvidence(ln.RawText, sw.Product)
-	if pe == productAbsent && confirmedName != "" && productEvidence(confirmedName, sw.Product) == productPrinted {
+	if pe == productAbsent && ln.ShopperConfirmed && ln.ReviewEventID == 0 && confirmedNameNames(ln.MatchedName, sw.Brand, sw.Product) {
 		pe = productAbbrev
 	}
 	brand := condense(sw.Brand)
@@ -332,10 +347,23 @@ func matchSwapLine(sw swapCandidate, ln lineCandidate, rc receiptFacts) (matchVe
 	}
 	// A shopper's yes counts for the acceptance the line was flagged for, or
 	// for the server's own match when the line was never flagged.
-	if ln.ShopperConfirmed && (ln.ReviewEventID == sw.EventID || ln.ReviewEventID == 0) {
+	if ln.ShopperConfirmed && ln.ReviewEventID == sw.EventID {
+		return matchProven, score
+	}
+	// A yes to the server's own match (never flagged for review) proves only
+	// a swap whose brand and product that confirmed name both carry (Gemini
+	// item 4): confirming "Oatly Chocolate Milk" proves no "Oatly Oat Milk".
+	if ln.ShopperConfirmed && ln.ReviewEventID == 0 && confirmedNameNames(ln.MatchedName, sw.Brand, sw.Product) {
 		return matchProven, score
 	}
 	return matchReview, 0
+}
+
+// confirmedNameNames reports whether a confirmed name carries the swap's
+// product and, when the deal has one, its brand.
+func confirmedNameNames(name, brand, product string) bool {
+	n, b, p := condense(name), condense(brand), condense(product)
+	return p != "" && strings.Contains(n, p) && (b == "" || strings.Contains(n, b))
 }
 
 func truncDay(t time.Time) time.Time {
@@ -389,12 +417,12 @@ func snapshotTripTx(tx dbExecer, userID string, itemIDs []int) (int, error) {
 		userID, hh).Scan(&tripID); err != nil {
 		return 0, err
 	}
-	args := append(append([]interface{}{tripID}, memberArgs...), itemArgs...)
+	args := append(append(append([]interface{}{tripID}, memberArgs...), itemArgs...), itemArgs...)
 	res, err := tx.Exec(`INSERT INTO trip_swaps (trip_id, swap_event_id, deal_id, rebate_user_id, offer_brand, offer_product, offer_size, accepted_at, deadline)
 		SELECT ?, se.id, se.deal_id, se.user_id, bd.offer_brand, bd.offer_product, bd.offer_size, se.created_at,
 		       se.created_at + make_interval(days => `+receiptGraceDaysSQL("bd.receipt_grace_days")+`)
 		FROM swap_events se JOIN brand_deals bd ON bd.id = se.deal_id
-		WHERE se.user_id IN (`+memberIn+`) AND se.item_id IN (`+itemIn+`) AND se.action = 'accepted'
+		WHERE se.user_id IN (`+memberIn+`) AND (se.item_id IN (`+itemIn+`) OR se.added_item_id IN (`+itemIn+`)) AND se.action = 'accepted'
 		  AND se.created_at + make_interval(days => `+receiptGraceDaysSQL("bd.receipt_grace_days")+`) >= NOW()
 		  AND NOT EXISTS (SELECT 1 FROM swap_claims sc WHERE sc.swap_event_id = se.id AND sc.status = 'verified')
 		ON CONFLICT (swap_event_id) DO NOTHING`, args...)
@@ -454,7 +482,7 @@ func currentTripFor(db *PGDB, userID string) (int, error) {
 	}
 	if tripID == 0 {
 		err = tx.QueryRow(`SELECT id FROM trips WHERE `+visibleTripSQL+` ORDER BY id DESC LIMIT 1`,
-			userID, userID).Scan(&tripID)
+			userID, userID, userID).Scan(&tripID)
 		if err == sql.ErrNoRows {
 			err = tx.QueryRow("INSERT INTO trips (user_id, household_id) VALUES (?, NULLIF(?, 0)) RETURNING id",
 				userID, hh).Scan(&tripID)
@@ -469,8 +497,13 @@ func currentTripFor(db *PGDB, userID string) (int, error) {
 // visibleTripSQL selects trips userID may use now (two ? for userID): a
 // household trip only while userID is in that household today, a personal
 // trip only by the user who saved it and only while it is still personal.
+//
+// A trip holding the caller's own acceptances is always visible to them
+// (Gemini item 5): joining or leaving a household never strands their own
+// rebates. Three ? for userID.
 const visibleTripSQL = `((household_id IS NOT NULL AND household_id = (SELECT household_id FROM users WHERE id = ?))
-	OR (household_id IS NULL AND user_id = ?))`
+	OR (household_id IS NULL AND user_id = ?)
+	OR EXISTS (SELECT 1 FROM trip_swaps vts WHERE vts.trip_id = trips.id AND vts.rebate_user_id = ?))`
 
 // clearListSavingTrip deletes the household's whole list and, in the same
 // transaction, saves the trip for the accepted swaps on the deleted items.
@@ -507,14 +540,19 @@ func (s *Server) clearListSavingTrip(userID string) error {
 // tripVisibleTo reports whether userID may use tripID now.
 func tripVisibleTo(db dbExecer, tripID int, userID string) bool {
 	var ok int
-	err := db.QueryRow(`SELECT 1 FROM trips WHERE id = ? AND `+visibleTripSQL, tripID, userID, userID).Scan(&ok)
+	err := db.QueryRow(`SELECT 1 FROM trips WHERE id = ? AND `+visibleTripSQL, tripID, userID, userID, userID).Scan(&ok)
 	return err == nil
 }
 
-// claimableSwaps returns the acceptances receiptID can prove for scannerID:
-// its trip's unproven acceptances whose rebate owner is the scanner or still
-// in the trip's household. Only a receipt saved before trips existed has no
-// trip; it may prove the scanner's own unproven acceptances.
+// claimableSwaps returns the acceptances receiptID can prove for scannerID.
+// For a receipt on a trip: every open acceptance in any trip that is the
+// scanner's own (whichever household that trip was saved in), or a
+// housemate's on a trip of the household both are in now, accepted before the
+// receipt arrived and not past its deadline then (Gemini re-check items 3
+// and 5). A device's trip id is never the only trip looked at, so clearing
+// twice or a newer snapshot never strands an earlier trip's rebates. Only a
+// receipt saved before trips has no trip; it may prove the scanner's own
+// unproven acceptances.
 func claimableSwaps(db dbExecer, receiptID int, scannerID string) ([]swapCandidate, error) {
 	var tripID int
 	if err := db.QueryRow("SELECT COALESCE(trip_id, 0) FROM receipts WHERE id = ? AND user_id = ?", receiptID, scannerID).Scan(&tripID); err != nil {
@@ -523,17 +561,18 @@ func claimableSwaps(db dbExecer, receiptID int, scannerID string) ([]swapCandida
 	var rows *sql.Rows
 	var err error
 	if tripID > 0 {
-		if !tripVisibleTo(db, tripID, scannerID) {
-			return nil, nil
-		}
 		rows, err = db.Query(`SELECT ts.swap_event_id, ts.deal_id, ts.rebate_user_id, ts.offer_brand, ts.offer_product, ts.offer_size,
 				t.store_name, to_char(ts.accepted_at AT TIME ZONE 'UTC', 'YYYY-MM-DD'), to_char(ts.deadline AT TIME ZONE 'UTC', 'YYYY-MM-DD')
 			FROM trip_swaps ts JOIN trips t ON t.id = ts.trip_id
-			WHERE ts.trip_id = ?
-			  AND (ts.rebate_user_id = ? OR (t.household_id IS NOT NULL
-			       AND t.household_id = (SELECT household_id FROM users u WHERE u.id = ts.rebate_user_id)))
+			JOIN receipts r ON r.id = ?
+			WHERE (ts.rebate_user_id = ?
+			       OR (t.household_id IS NOT NULL
+			           AND t.household_id = (SELECT household_id FROM users WHERE id = ?)
+			           AND t.household_id = (SELECT household_id FROM users u WHERE u.id = ts.rebate_user_id)))
+			  AND ts.accepted_at <= `+receiptArrivalSQL("r")+`
+			  AND ts.deadline + INTERVAL '1 day' >= `+receiptArrivalSQL("r")+`
 			  AND NOT EXISTS (SELECT 1 FROM swap_claims sc WHERE sc.swap_event_id = ts.swap_event_id AND sc.status = 'verified')
-			ORDER BY ts.swap_event_id`, tripID, scannerID)
+			ORDER BY ts.swap_event_id`, receiptID, scannerID, scannerID)
 	} else {
 		rows, err = db.Query(`SELECT se.id, se.deal_id, se.user_id, bd.offer_brand, bd.offer_product, bd.offer_size, '',
 				to_char(se.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD'),
@@ -626,22 +665,26 @@ func assignLines(swaps []swapCandidate, lines []lineCandidate, rc receiptFacts) 
 // verified claim, its line and that line's price. Settlement pays from
 // PriceCents and nothing else on the receipt.
 type ProvenLine struct {
-	ClaimID     int
-	SwapEventID int
-	DealID      int
-	ReceiptID   int
-	LineItemID  int
-	UserID      string // who gets the rebate
-	PriceCents  int
-	RawText     string // the printed line, for a settlement-time recheck
-	Confirmed   bool   // the shopper said yes to this line in review
+	ClaimID       int
+	SwapEventID   int
+	DealID        int
+	ReceiptID     int
+	LineItemID    int
+	UserID        string // who gets the rebate
+	PriceCents    int
+	RawText       string // the printed line, for a settlement-time recheck
+	Confirmed     bool   // the shopper said yes to this line
+	MatchedName   string // the name the shopper said yes to
+	ReviewEventID int    // the acceptance the line was flagged for, 0 if none
 }
 
 // stillNames reports whether the proven line still names the offer: the
-// brand or the product is printed on it, or the shopper confirmed it.
+// brand or the product is printed on it, the shopper confirmed it for this
+// acceptance in review, or confirmed a server match naming brand and product.
 // Settlement rechecks this before any money moves.
 func (p ProvenLine) stillNames(offerBrand, offerProduct string) bool {
-	if p.Confirmed {
+	if p.Confirmed && ((p.ReviewEventID != 0 && p.ReviewEventID == p.SwapEventID) ||
+		(p.ReviewEventID == 0 && confirmedNameNames(p.MatchedName, offerBrand, offerProduct))) {
 		return true
 	}
 	b := condense(offerBrand)
@@ -657,11 +700,11 @@ func (p ProvenLine) stillNames(offerBrand, offerProduct string) bool {
 func provenLineForAcceptance(db dbExecer, swapEventID int) (ProvenLine, bool, error) {
 	var p ProvenLine
 	err := db.QueryRow(`SELECT sc.id, sc.swap_event_id, sc.deal_id, sc.receipt_id, rli.id, sc.user_id, rli.price_cents,
-		       rli.raw_text, rli.shopper_confirmed = 1
+		       rli.raw_text, rli.shopper_confirmed = 1, rli.matched_name, COALESCE(rli.review_swap_event_id, 0)
 		FROM swap_claims sc JOIN receipt_line_items rli ON rli.id = sc.line_item_id AND rli.receipt_id = sc.receipt_id
 		WHERE sc.swap_event_id = ? AND sc.status = 'verified' AND sc.line_proof = 1
 		  AND rli.price_cents > 0 AND rli.confidence <> 'rejected'`, swapEventID).
-		Scan(&p.ClaimID, &p.SwapEventID, &p.DealID, &p.ReceiptID, &p.LineItemID, &p.UserID, &p.PriceCents, &p.RawText, &p.Confirmed)
+		Scan(&p.ClaimID, &p.SwapEventID, &p.DealID, &p.ReceiptID, &p.LineItemID, &p.UserID, &p.PriceCents, &p.RawText, &p.Confirmed, &p.MatchedName, &p.ReviewEventID)
 	if err == sql.ErrNoRows {
 		return ProvenLine{}, false, nil
 	}
@@ -749,17 +792,24 @@ func lockClaimParties(tx dbExecer, receiptID, swapEventID int, ownerID string, l
 		// A receipt saved before trips proves only its scanner's own swaps.
 		return ownerID == scanner, nil
 	}
+	// The acceptance must be in a trip, as ownerID's. The scanner's own is
+	// always theirs to prove, whatever household they are in now; a
+	// housemate's needs the trip's household to be both users' today.
 	var tripHH int
-	err = tx.QueryRow(`SELECT COALESCE(t.household_id, 0) FROM trips t JOIN trip_swaps ts ON ts.trip_id = t.id
-		WHERE t.id = ? AND ts.swap_event_id = ?`, tripID, swapEventID).Scan(&tripHH)
+	var rebateUser string
+	err = tx.QueryRow(`SELECT COALESCE(t.household_id, 0), ts.rebate_user_id FROM trip_swaps ts JOIN trips t ON t.id = ts.trip_id
+		WHERE ts.swap_event_id = ?`, swapEventID).Scan(&tripHH, &rebateUser)
 	if err == sql.ErrNoRows {
 		return false, nil
 	}
 	if err != nil {
 		return false, err
 	}
+	if rebateUser != ownerID {
+		return false, nil
+	}
 	if ownerID == scanner {
-		return tripHH == 0 || households[scanner] == tripHH, nil
+		return true, nil
 	}
 	return tripHH != 0 && households[scanner] == tripHH && households[ownerID] == tripHH, nil
 }
@@ -768,9 +818,21 @@ func lockClaimParties(tx dbExecer, receiptID, swapEventID int, ownerID string, l
 // receipt aliased r as its proof: the claim owner scanned it, or the
 // acceptance is on the receipt's trip (a housemate scanned it). The ledger's
 // expiry protection uses it, so a household receipt protects the hold too.
+//
+// A line-proof claim was validated when it was written (lockClaimParties
+// under lock), so its receipt counts whoever scanned it.
 func claimReceiptSQL(pc, r string) string {
-	return fmt.Sprintf(`(%[2]s.user_id = %[1]s.user_id OR EXISTS (SELECT 1 FROM trip_swaps cts
-		WHERE cts.trip_id = %[2]s.trip_id AND cts.swap_event_id = %[1]s.swap_event_id))`, pc, r)
+	return fmt.Sprintf(`(%[2]s.user_id = %[1]s.user_id OR %[1]s.line_proof = 1)`, pc, r)
+}
+
+// reviewLineProtectsSQL is true while acceptance ev has a line waiting in
+// the shopper's check-item review on a receipt that arrived before deadline,
+// for at most a day past the deadline (Gemini re-check item 6): a shopper
+// answering the review late but within that day still gets the hold.
+func reviewLineProtectsSQL(ev, deadline string) string {
+	return fmt.Sprintf(`EXISTS (SELECT 1 FROM receipt_line_items rl JOIN receipts rr ON rr.id = rl.receipt_id
+		WHERE rl.review_swap_event_id = %[1]s AND rl.confidence <> 'rejected'
+		  AND `+receiptArrivalSQL("rr")+` < %[2]s AND NOW() < %[2]s + INTERVAL '24 hours')`, ev, deadline)
 }
 
 // uploadCoversAcceptanceSQL is true when the pending upload aliased pu may be
@@ -800,35 +862,104 @@ func receiptGraceDaysSQL(col string) string {
 	return fmt.Sprintf("(CASE WHEN %[1]s > 0 THEN %[1]s ELSE %[2]d END)", col, defaultReceiptGraceDays)
 }
 
-// receiptImageHash names a receipt photo set by its decoded image bytes, so
-// a data URL and raw base64 of the same JPEG hash alike (re-review item 1).
-// An image that is not valid base64 is hashed as sent.
-func receiptImageHash(images []string) string {
-	h := sha256.New()
+// errReceiptImage is a receipt image that is not canonical base64.
+var errReceiptImage = errors.New("receipt image is not valid base64")
+
+// receiptImageHashes decodes each receipt image (raw base64 or a data URL)
+// and returns the SHA-256 of each distinct image's bytes, in first-seen
+// order, with the images themselves deduplicated the same way. An image
+// that is not canonical base64 is refused (Gemini re-check item 1): loose
+// encodings of one photo must never hash apart.
+func receiptImageHashes(images []string) (hashes, unique []string, err error) {
+	seen := map[string]bool{}
 	for _, img := range images {
 		b64 := strings.TrimSpace(img)
 		if strings.HasPrefix(b64, "data:") {
-			if i := strings.Index(b64, ","); i >= 0 {
-				b64 = b64[i+1:]
+			i := strings.Index(b64, ";base64,")
+			if i < 0 {
+				return nil, nil, errReceiptImage
 			}
+			b64 = b64[i+len(";base64,"):]
 		}
-		b64 = strings.Map(func(r rune) rune {
-			if r == ' ' || r == '\n' || r == '\r' || r == '\t' {
-				return -1
-			}
-			return r
-		}, b64)
-		raw, err := base64.StdEncoding.Strict().DecodeString(b64)
-		if err != nil {
-			raw, err = base64.RawStdEncoding.Strict().DecodeString(strings.TrimRight(b64, "="))
+		raw, derr := base64.StdEncoding.Strict().DecodeString(b64)
+		if derr != nil || len(raw) == 0 {
+			return nil, nil, errReceiptImage
 		}
-		if err != nil {
-			raw = []byte(img)
+		sum := sha256.Sum256(raw)
+		h := hex.EncodeToString(sum[:])
+		if seen[h] {
+			continue
 		}
-		fmt.Fprintf(h, "%d:", len(raw))
-		h.Write(raw)
+		seen[h] = true
+		hashes = append(hashes, h)
+		unique = append(unique, img)
 	}
-	return hex.EncodeToString(h.Sum(nil))
+	if len(hashes) == 0 {
+		return nil, nil, errReceiptImage
+	}
+	return hashes, unique, nil
+}
+
+// receiptSetHash names a receipt by its distinct images, order-free.
+func receiptSetHash(hashes []string) string {
+	sorted := append([]string(nil), hashes...)
+	sort.Strings(sorted)
+	sum := sha256.Sum256([]byte(strings.Join(sorted, ",")))
+	return hex.EncodeToString(sum[:])
+}
+
+// receiptImageOwnerKeys are the keys each image of userID's receipt is
+// claimed under: the user, and the household they are in now.
+func receiptImageOwnerKeys(userID string, householdID int64) []string {
+	keys := []string{"u:" + userID}
+	if householdID > 0 {
+		keys = append(keys, fmt.Sprintf("h:%d", householdID))
+	}
+	return keys
+}
+
+// claimReceiptImages claims every image under every key for receiptID,
+// inside tx. It returns false when any image was already claimed: the
+// caller rolls back and answers with the stored receipt.
+func claimReceiptImages(tx dbExecer, receiptID int, keys, hashes []string) (bool, error) {
+	for _, k := range keys {
+		for _, h := range hashes {
+			res, err := tx.Exec("INSERT INTO receipt_images (owner_key, image_hash, receipt_id) VALUES (?, ?, ?) ON CONFLICT DO NOTHING", k, h, receiptID)
+			if err != nil {
+				return false, err
+			}
+			if n, err := res.RowsAffected(); err != nil || n != 1 {
+				return false, err
+			}
+		}
+	}
+	return true, nil
+}
+
+// storedReceiptForImages returns a receipt that already holds any of the
+// images under any of the keys, or 0.
+func storedReceiptForImages(db dbExecer, keys, hashes []string) int {
+	if len(keys) == 0 || len(hashes) == 0 {
+		return 0
+	}
+	kIn, kArgs := inArgs(keys)
+	hIn, hArgs := inArgs(hashes)
+	var id int
+	db.QueryRow("SELECT receipt_id FROM receipt_images WHERE owner_key IN ("+kIn+") AND image_hash IN ("+hIn+") ORDER BY receipt_id LIMIT 1",
+		append(kArgs, hArgs...)...).Scan(&id)
+	return id
+}
+
+// recordAddedItem stores, on the accepted swap event, the list item the
+// accept inserted (trial, fully_free), so clearing that item snapshots the
+// acceptance (Gemini re-check item 2).
+func recordAddedItem(tx dbExecer, inserted sql.Result, swapEventID int64) error {
+	itemID, err := inserted.LastInsertId()
+	if err != nil {
+		return err
+	}
+	_, err = tx.Exec("UPDATE swap_events SET added_item_id = ? WHERE id = ?", itemID, swapEventID)
+	return err
 }
 
 // --- Photo captures (row 31) --------------------------------------------------

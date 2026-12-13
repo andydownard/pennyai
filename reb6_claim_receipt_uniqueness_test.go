@@ -346,7 +346,7 @@ func TestREB6_ConcurrentReceiptScanStoresOne(t *testing.T) {
 	}
 	runs := reb6Enhancer(server)
 
-	body := map[string]interface{}{"text": "", "is_receipt": true, "images": []string{"reb6-same-receipt-image"}}
+	body := map[string]interface{}{"text": "", "is_receipt": true, "images": []string{testReceiptImage("reb6-same-receipt-image")}}
 	const n = 3 // the daily receipt limit
 	codes := make([]int, n)
 	actions := make([]string, n)

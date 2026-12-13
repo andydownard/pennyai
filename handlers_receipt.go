@@ -233,12 +233,15 @@ func (s *Server) handleReceiptConfirm(w http.ResponseWriter, r *http.Request) {
 			// Feed the abbreviation database (the flywheel) with the server's
 			// values only, read from this receipt's own line.
 			var rawText, matchedName string
-			if err := tx.QueryRow("SELECT raw_text, matched_name FROM receipt_line_items WHERE id = ? AND receipt_id = ?",
-				c.LineItemID, receiptID).Scan(&rawText, &matchedName); err != nil {
+			var reviewEvent int
+			if err := tx.QueryRow("SELECT raw_text, matched_name, COALESCE(review_swap_event_id, 0) FROM receipt_line_items WHERE id = ? AND receipt_id = ?",
+				c.LineItemID, receiptID).Scan(&rawText, &matchedName, &reviewEvent); err != nil {
 				dbError(w, err, "Failed to confirm receipt")
 				return
 			}
-			if rawText != "" && matchedName != "" {
+			// A review label names a swap, not what the line abbreviates, so it
+			// never feeds the shared abbreviation table (Gemini item 4).
+			if rawText != "" && matchedName != "" && reviewEvent == 0 {
 				if _, err := tx.Exec(`INSERT INTO retailer_abbreviations (abbreviation, full_name, retailer, confirmations)
 					VALUES (?, ?, ?, 1)
 					ON CONFLICT(abbreviation, retailer) DO UPDATE SET confirmations = retailer_abbreviations.confirmations + 1`,

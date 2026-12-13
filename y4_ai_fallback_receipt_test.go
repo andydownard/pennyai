@@ -327,7 +327,7 @@ func TestExtractReceiptStructure_LogOmitsReceiptText(t *testing.T) {
 func scanReceipt(t *testing.T, server *Server, cookies []*http.Cookie, image string) int {
 	t.Helper()
 	rr := doRequest(server.handleParseAndAdd, "POST", "/api/list/parse",
-		map[string]interface{}{"text": "", "is_receipt": true, "images": []string{image}}, cookies)
+		map[string]interface{}{"text": "", "is_receipt": true, "images": []string{testReceiptImage(image)}}, cookies)
 	return rr.Code
 }
 

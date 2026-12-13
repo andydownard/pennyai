@@ -178,7 +178,10 @@ func TestProvenLine_StillNames(t *testing.T) {
 		{ProvenLine{RawText: "OATLY CHOC"}, "Oatly", "Oat Milk", true}, // brand only: the shopper confirmed it at claim time
 		{ProvenLine{RawText: "OAT MLK"}, "Oatly", "Oat Milk", true},
 		{ProvenLine{RawText: "BANANAS"}, "Oatly", "Oat Milk", false},
-		{ProvenLine{RawText: "BANANAS", Confirmed: true}, "Oatly", "Oat Milk", true},
+		{ProvenLine{RawText: "BANANAS", Confirmed: true, SwapEventID: 4, ReviewEventID: 4}, "Oatly", "Oat Milk", true},
+		{ProvenLine{RawText: "BANANAS", Confirmed: true, SwapEventID: 4, ReviewEventID: 9}, "Oatly", "Oat Milk", false},
+		{ProvenLine{RawText: "BANANAS", Confirmed: true, MatchedName: "Oatly Oat Milk"}, "Oatly", "Oat Milk", true},
+		{ProvenLine{RawText: "BANANAS", Confirmed: true, MatchedName: "Oatly Chocolate Milk"}, "Oatly", "Oat Milk", false},
 		{ProvenLine{RawText: "ANYTHING"}, "", "", false},
 	}
 	for _, c := range cases {

@@ -119,7 +119,8 @@ func holdProtectedSQL(ev, deadline string) string {
 	return fmt.Sprintf(`(EXISTS (SELECT 1 FROM swap_events pe JOIN receipt_uploads pu ON `+uploadCoversAcceptanceSQL("pu", "pe")+`
 		WHERE pe.id = %[1]s AND pu.pending_until > NOW() AND pu.arrived_at < %[2]s)
 	OR EXISTS (SELECT 1 FROM swap_claims pc JOIN receipts pcr ON pcr.id = pc.receipt_id AND `+claimReceiptSQL("pc", "pcr")+`
-		WHERE pc.swap_event_id = %[1]s AND pc.status = 'verified' AND pc.line_proof = 1 AND `+receiptArrivalSQL("pcr")+` < %[2]s))`, ev, deadline)
+		WHERE pc.swap_event_id = %[1]s AND pc.status = 'verified' AND pc.line_proof = 1 AND `+receiptArrivalSQL("pcr")+` < %[2]s)
+	OR `+reviewLineProtectsSQL("%[1]s", "%[2]s")+`)`, ev, deadline)
 }
 
 // receiptArrivalSQL is when the receipts row aliased r arrived: the upload's
