@@ -131,6 +131,7 @@ type ParseResponse struct {
 	SavedLists           []SavedListSummary    `json:"saved_lists,omitempty"`
 	PendingSwap          *PendingSwap          `json:"pending_swap,omitempty"`
 	SwapCreditsCents     int                   `json:"swap_credits_cents,omitempty"`
+	ReceiptBy            string                `json:"receipt_by,omitempty"` // swap accept: when the receipt must be in (RFC 3339)
 	DuplicateWarnings    []DuplicateWarning    `json:"duplicate_warnings,omitempty"`
 }
 
@@ -335,6 +336,9 @@ type EarningsResponse struct {
 	// AvailableCents is proven money past its hold and not yet paid
 	// (payableRebateSQL). The Home header shows only this number.
 	AvailableCents int                 `json:"available_cents"`
+	// NeedsReceiptCents is accepted swaps still waiting for a receipt (no
+	// receipt claim in yet). The receipt reminder uses only this.
+	NeedsReceiptCents int              `json:"needs_receipt_cents"`
 	DisplayAmount string               `json:"display_amount"`
 }
 

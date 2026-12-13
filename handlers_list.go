@@ -226,7 +226,7 @@ func (s *Server) handleListSwaps(w http.ResponseWriter, r *http.Request) {
 		       bd.offer_unit_price, bd.competitor_unit_price,
 		       bd.why_bullets, bd.allergen_notes,
 		       bd.deal_type, bd.quantity_offered, bd.trial_product_name, bd.trial_size, bd.campaign_tag,
-		       COALESCE(bd.ends_at,'')
+		       COALESCE(bd.ends_at,''), bd.max_rebate_cents, bd.receipt_grace_days
 		FROM swap_events se
 		JOIN brand_deals bd ON bd.id = se.deal_id
 		WHERE se.user_id = ? AND se.action = 'offered'
@@ -253,6 +253,7 @@ func (s *Server) handleListSwaps(w http.ResponseWriter, r *http.Request) {
 	for rows.Next() {
 		var ps PendingSwap
 		var whyJSON, allergen string
+		var graceDays int
 		if err := rows.Scan(&ps.ItemID, &ps.DealID,
 			&ps.OfferBrand, &ps.OfferProduct, &ps.CompetitorProduct, &ps.DiscountCents,
 			&ps.OfferPriceCents, &ps.OriginalPriceCents,
@@ -260,7 +261,7 @@ func (s *Server) handleListSwaps(w http.ResponseWriter, r *http.Request) {
 			&ps.OfferUnitPrice, &ps.OriginalUnitPrice,
 			&whyJSON, &allergen,
 			&ps.DealType, &ps.QuantityOffered, &ps.TrialProductName, &ps.TrialSize, &ps.CampaignTag,
-			&ps.EndsAt,
+			&ps.EndsAt, &ps.MaxRebateCents, &graceDays,
 		); err != nil {
 			log.Printf("[swaps] scan error: %v", err)
 			continue
@@ -269,16 +270,9 @@ func (s *Server) handleListSwaps(w http.ResponseWriter, r *http.Request) {
 			json.Unmarshal([]byte(whyJSON), &ps.WhyBullets)
 		}
 		ps.AllergenWarning = allergen
-		// Prefer per-oz savings when sizes differ (honest metric)
-		if ps.OfferUnitPrice != "" && ps.OriginalUnitPrice != "" && ps.OfferSize != ps.OriginalSize {
-			offerUP := parseUnitPriceCents(ps.OfferUnitPrice)
-			compUP := parseUnitPriceCents(ps.OriginalUnitPrice)
-			if compUP > 0 && offerUP > 0 {
-				ps.SavingsPercent = int(float64(compUP-offerUP) / float64(compUP) * 100)
-			}
-		} else if ps.OriginalPriceCents > 0 && ps.OfferPriceCents > 0 {
-			ps.SavingsPercent = int(float64(ps.OriginalPriceCents-ps.OfferPriceCents) / float64(ps.OriginalPriceCents) * 100)
-		}
+		// Same rules as a fresh offer: a saving only at a lower unit price (FIX_LIST 47).
+		ps.SavingsPercent = unitSavingsPercent(ps.OfferPriceCents, ps.OriginalPriceCents, ps.OfferSize, ps.OriginalSize, ps.OfferUnitPrice, ps.OriginalUnitPrice, false)
+		ps.ReceiptBy = swapReceiptBy(time.Now().UTC(), ps.DealType, graceDays, ps.EndsAt).Format(time.RFC3339)
 		swaps = append(swaps, ps)
 	}
 
