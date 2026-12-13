@@ -7,15 +7,16 @@ import { FONT, FONT_LG, layout } from '../styles'
  * nothing is counted before proof (FIX_LIST 46).
  */
 export function SavingsBadge({ availableCents, onOpen }: {
-  availableCents: number
+  /** null: the balance not loaded. Shown as such, never as $0.00. */
+  availableCents: number | null
   onOpen: () => void
 }) {
-  const amount = `$${(availableCents / 100).toFixed(2)}`
+  const amount = availableCents === null ? 'Savings' : `$${(availableCents / 100).toFixed(2)}`
   return (
     <button
       type="button"
       onClick={onOpen}
-      aria-label={`View savings, ${amount} available`}
+      aria-label={availableCents === null ? 'View savings, balance not loaded' : `View savings, ${amount} available`}
       style={{
         ...layout.column,
         marginLeft: 'auto',

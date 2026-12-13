@@ -5,15 +5,18 @@ import { trackEvent } from '../ab'
 import { haptic } from '../haptics'
 import type { ListItem } from '../components/ItemRow'
 import { type SwapOffer, rebateCents, formatReceiptBy, formatPrice } from '../components/SwapCard'
+import { swapGate } from '../swapGate'
 
 // What Penny says after a swap: the deadline and the most that can come back.
 // Nothing is celebrated here; money is celebrated only once it is paid.
-function swapAcceptedLine(swap: SwapOffer | undefined, serverLine: string): string {
+// The deadline is the server's, set at accept time (serverBy); the offer's own
+// is only a fallback.
+function swapAcceptedLine(swap: SwapOffer | undefined, serverBy: string, serverLine: string): string {
   if (!swap) return serverLine || 'Swapped.'
-  const head = `Swapped to ${swap.offer_brand}.`
+  const head = swap.deal_type === 'trial' ? `Added a free trial of ${swap.offer_brand}.` : `Swapped to ${swap.offer_brand}.`
   const cents = rebateCents(swap)
   if (cents <= 0) return head
-  const by = formatReceiptBy(swap.receipt_by)
+  const by = formatReceiptBy(serverBy || swap.receipt_by)
   const how = by ? `Add your receipt by ${by}` : 'Take a photo of your receipt'
   return `${head} ${how} to get up to ${formatPrice(cents)} back.`
 }
@@ -39,6 +42,8 @@ interface UseSwapStateOptions {
   typePennyHome: (msg: string, btns?: { label: string; onClick: () => void }[]) => void
   showToast: (msg: string, type?: 'success' | 'error') => void
   handleSessionExpired: () => void
+  /** After a successful accept: reload the server's claim state (what needs a receipt). */
+  onAccepted?: () => void
 }
 
 export function useSwapState(options: UseSwapStateOptions) {
@@ -125,7 +130,9 @@ export function useSwapState(options: UseSwapStateOptions) {
         const data = await res.json()
         setSwapsByItemId(prev => { const next = { ...prev }; delete next[itemId]; return next })
         const pennyLine: string = typeof data.penny_line === 'string' ? data.penny_line : ''
-        optRef.current.typePennyHome(swapAcceptedLine(swap, pennyLine))
+        const serverBy: string = typeof data.receipt_by === 'string' ? data.receipt_by : ''
+        optRef.current.typePennyHome(swapAcceptedLine(swap, serverBy, pennyLine))
+        optRef.current.onAccepted?.()
         if (data.updated?.length > 0) {
           optRef.current.setItems(prev => {
             const map = new Map(prev.map(i => [i.id, i]))
@@ -163,6 +170,8 @@ export function useSwapState(options: UseSwapStateOptions) {
   // "Turn off sponsored deals" from the Why this? sheet. The server owns the
   // setting; the offers on screen go once it is saved.
   const turnOffSponsored = async () => {
+    // Requests already in flight must not bring offers back (review #6).
+    swapGate.bump()
     const r = await fetchAction('/api/settings', {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },

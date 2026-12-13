@@ -5,7 +5,7 @@
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { render, screen, act, fireEvent } from '@testing-library/react'
-import { SwapCard, type SwapOffer } from './SwapCard'
+import { SwapCard, formatReceiptBy, type SwapOffer } from './SwapCard'
 
 vi.mock('./BrandLogo', () => ({ BrandLogo: () => null }))
 
@@ -83,9 +83,9 @@ describe('SwapCard disclosure and price', () => {
   })
 
   it('states the price, the most back, and the receipt deadline', () => {
-    render(<SwapCard swap={{ ...swap, receipt_by: '2026-12-19T12:00:00Z' }} onAccept={vi.fn()} onDecline={vi.fn()} />)
+    render(<SwapCard swap={{ ...swap, receipt_by: '2030-12-19T12:00:00Z' }} onAccept={vi.fn()} onDecline={vi.fn()} />)
     expect(screen.getByText(
-      'Pay $5.98 at the store. Up to $1.50 back after Penny checks your receipt. Add it by Sat, Dec 19.',
+      'Pay $5.98 at the store. Up to $1.50 back after Penny checks your receipt. Add it by Thu, Dec 19.',
     )).toBeInTheDocument()
   })
 
@@ -113,6 +113,38 @@ describe('SwapCard disclosure and price', () => {
   it('has no em dash in its copy', () => {
     const { container } = render(<SwapCard swap={{ ...swap, trial_size: '2 oz', deal_type: 'trial', trial_product_name: 'Sampler' }} onAccept={vi.fn()} onDecline={vi.fn()} />)
     expect(container.textContent).not.toContain('—')
+  })
+})
+
+// Review #7: a free trial is added beside the item, never "instead of" it.
+describe('SwapCard free trial', () => {
+  const trial: SwapOffer = { ...swap, deal_type: 'trial', trial_product_name: 'Sampler', trial_size: '2 oz', competitor_product: 'Cheerios', offer_size: '7 oz' }
+  it('says Add free trial, keeps the original, and never says instead of', () => {
+    const { container } = render(<SwapCard swap={trial} onAccept={vi.fn()} onDecline={vi.fn()} />)
+    expect(screen.getByRole('button', { name: 'Add free trial: Magic Spoon Sampler' })).toHaveTextContent('Add free trial')
+    expect(screen.getByText('2 oz. Keep your original item.')).toBeInTheDocument()
+    expect(container.textContent).not.toMatch(/instead of/i)
+    expect(screen.queryByRole('button', { name: /^Swap/ })).toBeNull()
+  })
+  it('explains the trial in Why this?', () => {
+    render(<SwapCard swap={trial} onAccept={vi.fn()} onDecline={vi.fn()} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Why this?' }))
+    expect(screen.getByRole('dialog', { name: 'Why this?' })).toHaveTextContent('Magic Spoon pays Groflo when you add the free trial.')
+  })
+})
+
+// Review #1: the deadline is the shopper's local date, with the time when it is close.
+describe('formatReceiptBy', () => {
+  const now = new Date(2026, 11, 12, 9, 0)
+  it('shows the date alone when two or more days away', () => {
+    expect(formatReceiptBy(new Date(2026, 11, 19, 12, 0).toISOString(), now)).toBe('Sat, Dec 19')
+  })
+  it('adds the local time inside two days', () => {
+    expect(formatReceiptBy(new Date(2026, 11, 13, 15, 0).toISOString(), now)).toBe('Sun, Dec 13 at 3:00 PM')
+  })
+  it('is empty for no or bad dates', () => {
+    expect(formatReceiptBy(undefined, now)).toBe('')
+    expect(formatReceiptBy('nope', now)).toBe('')
   })
 })
 

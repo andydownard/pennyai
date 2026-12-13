@@ -6,6 +6,7 @@ vi.mock('../haptics', () => ({ haptic: { tap: vi.fn(), double: vi.fn(), heavy: v
 
 import { fetchAPI, fetchAction } from '../api'
 import { useListState, checkedIds } from './useListState'
+import { swapGate } from '../swapGate'
 import type { ListItem } from '../components/ItemRow'
 
 const api = vi.mocked(fetchAPI)
@@ -80,12 +81,33 @@ describe('useListState load', () => {
     expect(r.result.current.listLoading).toBe(false)
   })
 
-  it('restores pending deals keyed by item id', async () => {
+  it('replaces pending deals with the server\'s, keyed by item id', async () => {
     const r = setup()
     await load(r, [mk(1, 'Milk')], [{ item_id: 1, deal_id: 9 }, { item_id: 4, deal_id: 10 }])
     expect(r.opts.setSwapsByItemId).toHaveBeenCalledTimes(1)
-    const updater = r.opts.setSwapsByItemId.mock.calls[0][0] as unknown as (p: Record<number, unknown>) => Record<number, unknown>
-    expect(updater({ 8: { item_id: 8 } })).toEqual({ 8: { item_id: 8 }, 1: { item_id: 1, deal_id: 9 }, 4: { item_id: 4, deal_id: 10 } })
+    expect(r.opts.setSwapsByItemId).toHaveBeenCalledWith({ 1: { item_id: 1, deal_id: 9 }, 4: { item_id: 4, deal_id: 10 } })
+  })
+
+  // Review #6: an empty answer clears offers, and an answer to a request that
+  // started before sponsored deals were turned off never brings them back.
+  it('an empty deals answer clears the offers on screen', async () => {
+    const r = setup()
+    await load(r, [mk(1, 'Milk')], [])
+    expect(r.opts.setSwapsByItemId).toHaveBeenCalledWith({})
+  })
+
+  it('race: a reload in flight when sponsored deals turn off does not restore offers', async () => {
+    const r = setup()
+    let answerSwaps: (v: unknown) => void = () => {}
+    api.mockImplementation(((url: string) => url === '/api/list'
+      ? Promise.resolve([mk(1, 'Milk')])
+      : new Promise(res => { answerSwaps = res })) as never)
+    let reload: Promise<void> = Promise.resolve()
+    act(() => { reload = r.result.current.reloadList() })
+    swapGate.bump() // the shopper turns sponsored deals off while it is in flight
+    await act(async () => { answerSwaps([{ item_id: 1, deal_id: 9 }]); await reload })
+    expect(r.result.current.items).toHaveLength(1)
+    expect(r.opts.setSwapsByItemId).not.toHaveBeenCalled()
   })
 
   it('a deals failure never blocks the list', async () => {

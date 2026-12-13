@@ -33,6 +33,7 @@ import { ActionSheet } from './components/ActionSheet'
 import { ConfirmModal } from './components/ConfirmModal'
 import { NPSSurveyModal } from './components/NPSSurveyModal'
 import { useNpsPrompt } from './hooks/useNpsPrompt'
+import { useEarningsSummary } from './hooks/useEarningsSummary'
 import { ErrorBoundary } from './components/ErrorBoundary'
 import { type SwapOffer } from './components/SwapCard'
 import { ItemRow, type ListItem } from './components/ItemRow'
@@ -413,11 +414,10 @@ function AppInner() {
   const [usualListId, setUsualListId] = useState<number | null>(null)
   const usualCheckedRef = useRef(false)
 
-  // --- Earn-loop "snap your receipt" pending nudge ---
-  // Accepting a swap bumps earnings, but the money is only real after a receipt
-  // is verified. Surface a standing nudge on home. Dismissal persists the
-  // amount dismissed-at, so the nudge returns when NEW pending appears.
-  const [earningsPendingCents, setEarningsPendingCents] = useState(0)
+  // --- Receipt reminder ---
+  // Built only on what still needs a receipt (needs_receipt_cents, review #5).
+  // Dismissal persists the amount dismissed-at, so the reminder returns when
+  // a NEW amount needs a receipt.
   const [pendingNudgeDismissedAt, setPendingNudgeDismissedAt] = useState<number>(() => {
     try { return Number(localStorage.getItem('groflo_pending_nudge_dismissed_cents') || '0') } catch { return 0 }
   })
@@ -531,18 +531,11 @@ function AppInner() {
     }).catch(() => { usualCheckedRef.current = false })
   }, [screen, items.length])
 
-  // Refresh pending and available earnings whenever we land on home, so the
-  // receipt nudge and the header reflect server truth. The header shows the
-  // available balance only (FIX_LIST 46).
-  const [availableCents, setAvailableCents] = useState(0)
-  useEffect(() => {
-    if (screen !== 'home') return
-    fetchAPI('/api/earnings').then(data => {
-      const d = data as { pending_cents?: number; available_cents?: number } | null
-      if (typeof d?.pending_cents === 'number') setEarningsPendingCents(d.pending_cents)
-      if (typeof d?.available_cents === 'number') setAvailableCents(d.available_cents)
-    }).catch(() => {})
-  }, [screen])
+  // Server money summary on every signed-in screen: the header shows the
+  // available balance only (FIX_LIST 46); the receipt reminder uses only what
+  // still needs a receipt. Reloaded after each accepted swap.
+  const { availableCents, needsReceiptCents, totalCents: earnedTotalCents, refresh: refreshEarnings } =
+    useEarningsSummary(currentUserId !== null, screen)
 
   // --- Swap, review, and disambiguation state (extracted) ---
   const {
@@ -561,6 +554,7 @@ function AppInner() {
     typePennyHome: (...args) => typePennyHomeRef.current(...args),
     showToast: (msg, type) => _showToast(msg, type),
     handleSessionExpired: () => handleSessionExpiredRef.current(),
+    onAccepted: () => { refreshEarnings() },
   })
 
   // Wire refs after list + swap hooks are initialized
@@ -2353,7 +2347,7 @@ function AppInner() {
         <div style={{ flex: 1, overflowY: 'auto', overscrollBehavior: 'none', WebkitOverflowScrolling: 'touch' }}>
           <ReceiptScreen
             key={receiptsVersion}
-            hasAcceptedSwaps={Object.keys(swapsByItemId).length > 0 || earningsTotalCents > 0}
+            hasAcceptedSwaps={Object.keys(swapsByItemId).length > 0 || earningsTotalCents > 0 || earnedTotalCents > 0}
             onSnapReceipt={() => receiptInputRef.current?.click()}
           />
         </div>
@@ -2518,7 +2512,7 @@ function AppInner() {
 
       {/* Earn-loop nudge: pending swap money is only paid after a receipt is
           verified. In-app only (no push). Re-shows when pending grows. */}
-      {screen === 'home' && earningsPendingCents > 0 && earningsPendingCents > pendingNudgeDismissedAt && (
+      {screen === 'home' && needsReceiptCents > 0 && needsReceiptCents > pendingNudgeDismissedAt && (
         <div role="status" style={{
           ...layout.row, flexShrink: 0, padding: '10px 16px', gap: '12px',
           backgroundColor: 'color-mix(in srgb, var(--brand) 8%, transparent)',
@@ -2530,14 +2524,14 @@ function AppInner() {
           >
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="var(--brand)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z"/><circle cx="12" cy="13" r="3"/></svg>
             <span style={{ fontFamily: FONT, fontSize: FONT_2XS, color: 'var(--text)', lineHeight: 1.45 }}>
-              <strong>Up to ${(earningsPendingCents / 100).toFixed(2)} coming.</strong> Take a photo of your receipt.
+              <strong>Up to ${(needsReceiptCents / 100).toFixed(2)} coming.</strong> Take a photo of your receipt.
             </span>
           </button>
           <button
             aria-label="Dismiss receipt reminder"
             onClick={() => {
-              setPendingNudgeDismissedAt(earningsPendingCents)
-              try { localStorage.setItem('groflo_pending_nudge_dismissed_cents', String(earningsPendingCents)) } catch {}
+              setPendingNudgeDismissedAt(needsReceiptCents)
+              try { localStorage.setItem('groflo_pending_nudge_dismissed_cents', String(needsReceiptCents)) } catch {}
             }}
             style={{ ...buttons.reset, color: 'var(--text-secondary)', fontSize: FONT_SM, padding: '4px 8px' }}
           >×</button>
@@ -2877,7 +2871,7 @@ function AppInner() {
             typePennyHome('Trip complete — great job!')
           }}
           onSnapReceipt={() => receiptInputRef.current?.click()}
-          hasSwapsToClaim={earningsTotalCents > 0}
+          hasSwapsToClaim={needsReceiptCents > 0 || earningsTotalCents > 0}
         />
       )}
 

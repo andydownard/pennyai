@@ -10,6 +10,7 @@ vi.mock('../ab', () => ({ trackEvent: vi.fn() }))
 vi.mock('../haptics', () => ({ haptic: { success: vi.fn(), double: vi.fn() } }))
 
 import { fetchAction } from '../api'
+import { swapGate } from '../swapGate'
 import { track } from '../analytics'
 import { trackEvent } from '../ab'
 
@@ -67,7 +68,7 @@ describe('brand swap accept', () => {
   it('posts the accept, removes the card, and tells Penny the receipt deadline', async () => {
     fetchMock.mockResolvedValue(jsonRes(200, { updated: [mkItem(2, 'Magic Spoon')], swap_credits_cents: 150 }))
     const { result, opts } = setup()
-    const withDeadline = { ...swap, receipt_by: '2026-12-19T12:00:00Z' }
+    const withDeadline = { ...swap, receipt_by: '2030-12-19T12:00:00Z' }
     act(() => result.current.setSwapsByItemId({ 2: withDeadline, 3: { ...swap, item_id: 3 } }))
 
     await act(async () => { await result.current.handleSwapAccept(7, 2) })
@@ -79,13 +80,48 @@ describe('brand swap accept', () => {
     expect(JSON.parse(init.body)).toEqual({ text: 'accept_swap', swap_deal_id: 7, swap_item_id: 2 })
     expect(Object.keys(result.current.swapsByItemId)).toEqual(['3'])
     expect(opts.typePennyHome).toHaveBeenCalledTimes(1)
-    expect(opts.typePennyHome).toHaveBeenCalledWith('Swapped to Magic Spoon. Add your receipt by Sat, Dec 19 to get up to $1.50 back.')
+    expect(opts.typePennyHome).toHaveBeenCalledWith('Swapped to Magic Spoon. Add your receipt by Thu, Dec 19 to get up to $1.50 back.')
     expect(opts.setItems).toHaveBeenCalledTimes(1)
     // the updater merges the server's updated item over the existing one
     const updater = opts.setItems.mock.calls[0][0] as (p: ListItem[]) => ListItem[]
     const merged = updater([mkItem(1), mkItem(2, 'Old')])
     expect(merged.find(i => i.id === 2)?.brand).toBe('Magic Spoon')
     expect(opts.sortItems).toHaveBeenCalled()
+  })
+
+  // Review #1: the server's accept-time deadline wins over the offer's.
+  it('uses the receipt deadline the accept answer returns, in local time', async () => {
+    const by = new Date(Date.now() + 24 * 3600 * 1000)
+    fetchMock.mockResolvedValue(jsonRes(201, { receipt_by: by.toISOString() }))
+    const { result, opts } = setup()
+    act(() => result.current.setSwapsByItemId({ 2: { ...swap, receipt_by: '2030-12-19T12:00:00Z' } }))
+    await act(async () => { await result.current.handleSwapAccept(7, 2) })
+    const day = by.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' })
+    const time = by.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })
+    expect(opts.typePennyHome).toHaveBeenCalledWith(`Swapped to Magic Spoon. Add your receipt by ${day} at ${time} to get up to $1.50 back.`)
+  })
+
+  // Review #4: after a first swap the app reloads what needs a receipt.
+  it('reloads claim state after a successful accept only', async () => {
+    const onAccepted = vi.fn()
+    fetchMock.mockResolvedValueOnce(jsonRes(500, { error: 'x' })).mockResolvedValueOnce(jsonRes(201, {}))
+    const { result } = renderHook(() => useSwapState({
+      setItems: vi.fn(), sortItems: (a: ListItem[]) => a, typePennyHome: vi.fn(), showToast: vi.fn(),
+      handleSessionExpired: vi.fn(), onAccepted,
+    }))
+    await act(async () => { await result.current.handleSwapAccept(7, 2) })
+    expect(onAccepted).not.toHaveBeenCalled()
+    await act(async () => { await result.current.handleSwapAccept(7, 2) })
+    expect(onAccepted).toHaveBeenCalledTimes(1)
+  })
+
+  // Review #7: a free trial is added, not swapped.
+  it('says a free trial was added', async () => {
+    fetchMock.mockResolvedValue(jsonRes(201, {}))
+    const { result, opts } = setup()
+    act(() => result.current.setSwapsByItemId({ 2: { ...swap, deal_type: 'trial' } }))
+    await act(async () => { await result.current.handleSwapAccept(7, 2) })
+    expect(opts.typePennyHome).toHaveBeenCalledWith('Added a free trial of Magic Spoon. Take a photo of your receipt to get up to $1.50 back.')
   })
 
   // FIX_LIST 46: nothing is celebrated at accept. No confetti, no share card,
@@ -272,6 +308,15 @@ describe('turn off sponsored deals', () => {
     expect(JSON.parse(init!.body as string)).toEqual({ penny_deals: false })
     expect(result.current.swapsByItemId).toEqual({})
     expect(opts.typePennyHome).toHaveBeenCalledWith('Sponsored deals are off.')
+  })
+
+  it('makes every offer request already in flight stale', async () => {
+    vi.mocked(fetchAction).mockResolvedValue({ ok: true, status: 200 })
+    const stamp = swapGate.stamp()
+    const { result } = setup()
+    await act(async () => { await result.current.turnOffSponsored() })
+    expect(swapGate.isCurrent(stamp)).toBe(false)
+    expect(swapGate.isCurrent(swapGate.stamp())).toBe(true)
   })
 
   it('keeps the offers and says so when the save fails', async () => {

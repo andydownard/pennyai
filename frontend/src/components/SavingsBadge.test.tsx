@@ -20,6 +20,13 @@ describe('SavingsBadge', () => {
     render(<SavingsBadge availableCents={0} potentialSavingsCents={1240} earningsTotalCents={570} onOpen={() => {}} />)
     expect(screen.getByRole('button')).toHaveTextContent('$0.00')
   })
+  // Review #3: a balance that did not load is never shown as $0.00.
+  it('shows a not-loaded state, not $0.00, when the balance failed to load', () => {
+    render(<SavingsBadge availableCents={null} onOpen={() => {}} />)
+    const b = screen.getByRole('button', { name: 'View savings, balance not loaded' })
+    expect(b.textContent).not.toMatch(/\$0\.00/)
+    expect(b).toHaveTextContent('Savings')
+  })
   it('opens Savings on tap', () => {
     const onOpen = vi.fn()
     render(<SavingsBadge availableCents={0} onOpen={onOpen} />)

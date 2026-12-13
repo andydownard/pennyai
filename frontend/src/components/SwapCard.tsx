@@ -58,12 +58,18 @@ export function rebateCents(swap: SwapOffer): number {
   return swap.discount_cents || 0
 }
 
-/** "Sat, Dec 19", or '' when there is no usable date. */
-export function formatReceiptBy(iso?: string): string {
+/**
+ * The deadline in the shopper's local time: "Sat, Dec 19", plus the time
+ * ("Sat, Dec 19 at 3:00 PM") when it is under two days away, as a 24-hour
+ * window is. '' when there is no usable date.
+ */
+export function formatReceiptBy(iso?: string, now: Date = new Date()): string {
   if (!iso) return ''
   const d = new Date(iso)
   if (isNaN(d.getTime())) return ''
-  return d.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' })
+  const day = d.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' })
+  if (d.getTime() - now.getTime() >= 48 * 3600 * 1000) return day
+  return `${day} at ${d.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })}`
 }
 
 export function SwapCard({ swap, itemName, onAccept, onDecline, onTurnOffSponsored }: SwapCardProps) {
@@ -119,7 +125,10 @@ export function SwapCard({ swap, itemName, onAccept, onDecline, onTurnOffSponsor
     : isTrial && swap.trial_product_name
       ? `Free: ${brand} ${swap.trial_product_name}`
       : `${brand} ${swap.offer_product}`
-  const sizeLine = [swap.offer_size, swap.competitor_product && `instead of ${swap.competitor_product}`].filter(Boolean).join(' · ')
+  // A free trial is added beside the shopper's item, never "instead of" it.
+  const sizeLine = isTrial ? '' : [swap.offer_size, swap.competitor_product && `instead of ${swap.competitor_product}`].filter(Boolean).join(' · ')
+  const actionLabel = isTrial ? 'Add free trial' : 'Swap'
+  const actionName = isTrial ? `Add free trial: ${brand} ${swap.trial_product_name || swap.offer_product}` : `Swap to ${brand} ${swap.offer_product}`
 
   // "Pay $4.49 at the store. Up to $0.80 back after Penny checks your receipt. Add it by Fri, Dec 19."
   const priceLine = [
@@ -188,7 +197,7 @@ export function SwapCard({ swap, itemName, onAccept, onDecline, onTurnOffSponsor
             onClick={handleAccept}
             disabled={animState !== 'idle'}
             aria-busy={animState === 'accepting'}
-            aria-label={`Swap to ${brand} ${swap.offer_product}`}
+            aria-label={actionName}
             style={{
               ...layout.columnCenter,
               justifyContent: 'center',
@@ -216,11 +225,11 @@ export function SwapCard({ swap, itemName, onAccept, onDecline, onTurnOffSponsor
                   animation: 'spin 0.8s linear infinite',
                 }}
               />
-            ) : 'Swap'}
+            ) : actionLabel}
           </button>
           <button
             onClick={handleDecline}
-            aria-label={`Decline swap for ${brand} ${swap.offer_product}`}
+            aria-label={`Decline ${isTrial ? 'free trial' : 'swap'} for ${brand} ${swap.offer_product}`}
             style={{
               ...layout.rowCenter,
               flexShrink: 0,
@@ -243,7 +252,7 @@ export function SwapCard({ swap, itemName, onAccept, onDecline, onTurnOffSponsor
 
       {typeof document !== 'undefined' && createPortal(
         <BottomSheet open={whyOpen} onClose={() => setWhyOpen(false)} title="Why this?">
-          <p style={{ ...text.body, margin: '0 0 8px' }}>{original} is on your list. {brand} pays Groflo when you swap.</p>
+          <p style={{ ...text.body, margin: '0 0 8px' }}>{original} is on your list. {brand} pays Groflo when you {isTrial ? 'add the free trial' : 'swap'}.</p>
           <p style={{ ...text.body, color: 'var(--text-secondary)', margin: '0 0 16px' }}>Brands never see your name or your list.</p>
           {/* The brand's own points, kept apart from Penny's reasons and labeled as the brand's. */}
           {swap.why_bullets && swap.why_bullets.length > 0 && (

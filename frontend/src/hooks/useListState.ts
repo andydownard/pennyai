@@ -6,6 +6,7 @@ import type { ListItem } from '../components/ItemRow'
 import type { SwapOffer } from '../components/SwapCard'
 import type { ItemModification } from '../types'
 import type { SkippedItem } from './useSwapState'
+import { swapGate } from '../swapGate'
 
 // --- Offline toggle queue types ---
 // The queue holds the state the shopper wants, never "flip it": the server owns the state, so a
@@ -146,6 +147,7 @@ export function useListState(options: UseListStateOptions) {
   // --- Reload list from server ---
   const reloadList = async () => {
     const expiredBefore = sessionExpiredCountRef.current
+    const offerStamp = swapGate.stamp()
     // The list and its pending swaps are independent reads — fetch them in
     // parallel so list load (initial load and every SSE refresh) is one round
     // trip, not two. Swaps are optional, so a swaps failure never blocks items.
@@ -169,11 +171,13 @@ export function useListState(options: UseListStateOptions) {
         return depts
       })
     }
-    // Restore pending swaps from server
-    if (Array.isArray(swaps) && swaps.length > 0) {
+    // The server's pending offers replace what is on screen, so an empty answer
+    // clears them too. An answer to a request that started before sponsored
+    // deals were turned off is stale and is dropped (review #6).
+    if (Array.isArray(swaps) && swapGate.isCurrent(offerStamp)) {
       const byItem: Record<number, SwapOffer> = {}
       for (const s of swaps) byItem[(s as SwapOffer).item_id] = s as SwapOffer
-      optRef.current.setSwapsByItemId(prev => ({ ...prev, ...byItem }))
+      optRef.current.setSwapsByItemId(byItem)
     }
     setListLoading(false)
   }
