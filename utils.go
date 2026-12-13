@@ -1,6 +1,7 @@
 package main
 
 import (
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"html"
@@ -251,8 +252,12 @@ func serveWithOGTags(w http.ResponseWriter, r *http.Request) {
 func (s *Server) requireSavedListAccess(w http.ResponseWriter, userID string, listID int) bool {
 	var ownerID string
 	err := s.db.QueryRow("SELECT user_id FROM saved_lists WHERE id = ?", listID).Scan(&ownerID)
-	if err != nil {
+	if errors.Is(err, sql.ErrNoRows) {
 		writeNotFound(w, "Saved list not found")
+		return false
+	}
+	if err != nil {
+		dbError(w, err, "Failed to read saved list")
 		return false
 	}
 	householdIDs, _ := getHouseholdUserIDs(s.db, userID)

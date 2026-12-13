@@ -793,75 +793,79 @@ func TestJoin_SelfHousehold(t *testing.T) {
 func TestSettingsGet_DBError(t *testing.T) {
 	server := newTestServer(t)
 	cookie, _ := loginUser(t, server, "5551234567")
-	server.db.Close()
+	failDBAfterSignIn(t, server)
 
 	rr := doRequest(server.handleSettings, "GET", "/api/settings", nil, []*http.Cookie{cookie})
-	if rr.Code == http.StatusOK {
-		t.Error("Expected error status when DB is closed")
-	}
+	wantDBFaultStatus(t, rr, http.StatusInternalServerError)
 }
 
 func TestSettingsUpdate_NameDBError(t *testing.T) {
 	server := newTestServer(t)
 	cookie, _ := loginUser(t, server, "5551234567")
-	server.db.Close()
+	failDBAfterSignIn(t, server)
 
 	rr := doRequest(server.handleSettings, "PATCH", "/api/settings",
 		map[string]string{"name": "Alice"},
 		[]*http.Cookie{cookie})
-	if rr.Code == http.StatusOK {
-		t.Error("Expected error status when DB is closed")
-	}
+	wantDBFaultStatus(t, rr, http.StatusInternalServerError)
 }
 
+// The email field is ignored (it comes from the Rally account), so a PATCH carrying only
+// email writes nothing and never reaches the broken database: 200, not an error.
 func TestSettingsUpdate_EmailDBError(t *testing.T) {
 	server := newTestServer(t)
 	cookie, _ := loginUser(t, server, "5551234567")
-	server.db.Close()
+	failDBAfterSignIn(t, server)
 
 	rr := doRequest(server.handleSettings, "PATCH", "/api/settings",
 		map[string]string{"email": "test@example.com"},
 		[]*http.Cookie{cookie})
-	if rr.Code == http.StatusOK {
-		t.Error("Expected error status when DB is closed")
-	}
+	wantDBFaultStatus(t, rr, http.StatusOK)
 }
 
 func TestInvite_DBError(t *testing.T) {
 	server := newTestServer(t)
 	cookie, _ := loginUser(t, server, "5551234567")
-	server.db.Close()
+	failDBAfterSignIn(t, server)
 
 	rr := doRequest(server.handleInvite, "POST", "/api/settings/invite",
 		map[string]string{"phone": ""},
 		[]*http.Cookie{cookie})
-	if rr.Code == http.StatusOK {
-		t.Error("Expected error status when DB is closed")
-	}
+	wantDBFaultStatus(t, rr, http.StatusInternalServerError)
 }
 
 func TestLeaveHousehold_DBError(t *testing.T) {
 	server := newTestServer(t)
 	cookie, _ := loginUser(t, server, "5551234567")
-	server.db.Close()
+	failDBAfterSignIn(t, server)
 
 	rr := doRequest(server.handleLeaveHousehold, "POST", "/api/settings/leave-household", nil, []*http.Cookie{cookie})
-	if rr.Code == http.StatusOK {
-		t.Error("Expected error status when DB is closed")
+	wantDBFaultStatus(t, rr, http.StatusInternalServerError)
+}
+
+// A code PostgreSQL cannot hold as text (a NUL byte) is a bad request, not a
+// database error.
+func TestJoin_UnstorableCodeIs400(t *testing.T) {
+	server := newTestServer(t)
+	cookie, _ := loginUser(t, server, "5551234567")
+	for _, code := range []string{"abc\x00def", "\x00"} {
+		rr := doRequest(server.handleJoin, "POST", "/api/join",
+			map[string]string{"code": code}, []*http.Cookie{cookie})
+		if rr.Code != http.StatusBadRequest {
+			t.Errorf("code %q: got %d, want 400: %s", code, rr.Code, rr.Body.String())
+		}
 	}
 }
 
 func TestJoin_DBError(t *testing.T) {
 	server := newTestServer(t)
 	cookie, _ := loginUser(t, server, "5551234567")
-	server.db.Close()
+	failDBAfterSignIn(t, server)
 
 	rr := doRequest(server.handleJoin, "POST", "/api/join",
 		map[string]string{"code": "abc123"},
 		[]*http.Cookie{cookie})
-	if rr.Code == http.StatusOK {
-		t.Error("Expected error status when DB is closed")
-	}
+	wantDBFaultStatus(t, rr, http.StatusInternalServerError)
 }
 
 func TestInvite_NullHousehold(t *testing.T) {
