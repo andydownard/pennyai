@@ -65,6 +65,11 @@ describe('brand portal statement rows', () => {
     })
   })
 
+  it('never writes a missing reference', () => {
+    expect(statementRow(line({ kind: 'accepted', acceptance_id: undefined, fee_cents: 150, held_cents: 0, change_cents: -150 })).note)
+      .toBe('$1.50 fee · $0.00 held')
+  })
+
   it('reads a server date and refuses a bad one', () => {
     expect(formatWhen('2026-12-12T17:42:00Z')).toMatch(/^Dec 1[23], \d{1,2}:\d{2} [AP]M$/)
     expect(formatWhen('not a date')).toBe('')

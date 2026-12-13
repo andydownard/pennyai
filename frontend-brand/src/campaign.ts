@@ -33,18 +33,19 @@ const EVENTS: Record<StatementLine['kind'], string> = {
 // statementRow writes one line as a statement row: the event, a note that
 // names the acceptance and its amounts, and the signed change to funds.
 export function statementRow(l: StatementLine): StatementRow {
-  const ref = `#${l.acceptance_id}`
-  let note = ''
+  const parts: string[] = []
   if (l.kind === 'accepted') {
-    note = `${ref} · ${formatCents(l.fee_cents)} fee · ${formatCents(l.held_cents)} held`
+    parts.push(`${formatCents(l.fee_cents)} fee`, `${formatCents(l.held_cents)} held`)
   } else if (l.kind === 'paid' && l.late) {
-    note = `${ref} · ${formatCents(l.paid_cents)} paid from your funds after the deadline`
+    parts.push(`${formatCents(l.paid_cents)} paid from your funds after the deadline`)
   } else if (l.kind === 'paid') {
-    note = `${ref} · ${formatCents(l.paid_cents)} paid from ${formatCents(l.held_cents)} held`
-    if (l.released_cents > 0) note += ` · ${formatCents(l.released_cents)} released`
+    parts.push(`${formatCents(l.paid_cents)} paid from ${formatCents(l.held_cents)} held`)
+    if (l.released_cents > 0) parts.push(`${formatCents(l.released_cents)} released`)
   } else if (l.kind === 'released') {
-    note = `${ref} · No matching receipt by the deadline · ${formatCents(l.released_cents)} released`
+    parts.push('No matching receipt by the deadline', `${formatCents(l.released_cents)} released`)
   }
+  if (parts.length > 0 && l.acceptance_id) parts.unshift(`#${l.acceptance_id}`)
+  const note = parts.join(' · ')
   const tone = l.change_cents > 0 ? 'credit' : l.change_cents < 0 ? 'debit' : 'none'
   return { event: EVENTS[l.kind], note, change: formatChange(l.change_cents), tone }
 }
