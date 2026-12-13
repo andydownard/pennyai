@@ -26,6 +26,9 @@ export type ListItem = {
   // Who checked the item off (null when unchecked or unknown). Not shown yet.
   checked_by_id?: string | null
   checked_by_name?: string | null
+  // The row's version on the server; it changes whenever the row changes.
+  // A swipe delete sends it back so a housemate's change is never erased.
+  version?: string
 }
 
 interface ItemRowProps {
