@@ -10,6 +10,16 @@ test.beforeEach(async ({ request }) => {
   else test.skip(!built, 'brand portal not built (static-brand/)')
 })
 
+// Pricing (decision 2026-12-13): the ledger charges a flat $1.50 fee plus the rebate hold, so the
+// $2.50 tier and the +$1.00 receipt premium go. The founding $1.00 rate is a recorded owner term
+// and stays as written.
+test('the landing page keeps the founding rate and drops the $2.50 tier and receipt premium', async ({ page }) => {
+  await page.goto('/brand/')
+  await expect(page.getByText('Founding brand pricing:')).toBeVisible()
+  await expect(page.locator('body')).not.toContainText('$2.50')
+  await expect(page.locator('body')).not.toContainText(/premium/i)
+})
+
 /** Open the signed-in portal's menu (phone width) and go to a screen. */
 async function goTo(page: Page, screen: string) {
   const menu = page.getByRole('button', { name: 'Menu' })
