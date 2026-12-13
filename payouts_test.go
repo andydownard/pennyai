@@ -32,19 +32,78 @@ func ensureTestVenmo(t *testing.T, server *Server, userID string) {
 	}
 }
 
+func savedVenmo(server *Server, userID string) string {
+	var v string
+	server.db.QueryRow("SELECT COALESCE(venmo_username,'') FROM users WHERE id = ?", userID).Scan(&v)
+	return v
+}
+
+var payKeySeq int
+
+// payCashOut posts a cash out as the page does: a fresh idempotency key and,
+// unless the body types a username, the saved one as the confirmed
+// destination. Pass "idempotency_key" or "confirm_venmo_username" to override.
 func payCashOut(t *testing.T, server *Server, cookie *http.Cookie, body map[string]interface{}) (int, map[string]interface{}) {
 	t.Helper()
 	if body == nil {
 		body = map[string]interface{}{}
 	}
+	if _, ok := body["idempotency_key"]; !ok {
+		payKeySeq++
+		body["idempotency_key"] = fmt.Sprintf("test-key-%08d", payKeySeq)
+	}
+	_, typed := body["venmo_username"]
+	_, confirmed := body["confirm_venmo_username"]
+	if !typed && !confirmed && cookie != nil {
+		if sess, ok := server.sessions.GetSession(cookie.Value); ok {
+			body["confirm_venmo_username"] = savedVenmo(server, sess.UserID)
+		}
+	}
 	rr := doRequest(server.handleEarnings, "POST", "/api/earnings/cashout", body, []*http.Cookie{cookie})
 	return rr.Code, parseJSON(rr)
 }
 
+// adminStartReq posts Start payout with the user's saved Venmo username as
+// the one the admin saw, unless the body names one.
+func adminStartReq(server *Server, body map[string]interface{}, cookies []*http.Cookie) *httptest.ResponseRecorder {
+	if body != nil {
+		if _, ok := body["venmo_username"]; !ok {
+			if uid, ok := body["user_id"].(string); ok {
+				body["venmo_username"] = savedVenmo(server, uid)
+			}
+		}
+	}
+	return doRequest(server.handleAdminPayoutAction, "POST", "/api/admin/payouts/start", body, cookies)
+}
+
+// payAdminAction posts /api/admin/payouts/{id}/{action}. For "sent" it first
+// claims the payout as the same admin, as the admin page does.
 func payAdminAction(t *testing.T, server *Server, cookie *http.Cookie, payoutID int64, action string, body map[string]interface{}) (int, map[string]interface{}) {
 	t.Helper()
+	if action == "sent" {
+		doRequest(server.handleAdminPayoutAction, "POST", fmt.Sprintf("/api/admin/payouts/%d/claim", payoutID), map[string]interface{}{}, []*http.Cookie{cookie})
+	}
+	return payPost(server, cookie, payoutID, action, body)
+}
+
+// payPost posts one admin payout action with no claim first.
+func payPost(server *Server, cookie *http.Cookie, payoutID int64, action string, body map[string]interface{}) (int, map[string]interface{}) {
+	if body == nil {
+		body = map[string]interface{}{}
+	}
 	rr := doRequest(server.handleAdminPayoutAction, "POST", fmt.Sprintf("/api/admin/payouts/%d/%s", payoutID, action), body, []*http.Cookie{cookie})
 	return rr.Code, parseJSON(rr)
+}
+
+// loginSecondAdmin signs in another admin (a second Clerk id in the list).
+func loginSecondAdmin(t *testing.T, server *Server) *http.Cookie {
+	t.Helper()
+	cookie, id := loginUser(t, server, "5557399999")
+	if _, err := server.db.Exec("UPDATE users SET clerk_user_id = 'user_test_admin2' WHERE id = ?", id); err != nil {
+		t.Fatalf("bind second admin: %v", err)
+	}
+	server.config.AdminClerkUserIDs = append(server.config.AdminClerkUserIDs, "user_test_admin2")
+	return cookie
 }
 
 func payEarnings(t *testing.T, server *Server, cookie *http.Cookie) map[string]interface{} {
@@ -280,9 +339,9 @@ func TestPayout_ConcurrentAssignNeverDoubleAssigns(t *testing.T) {
 		go func(i int) {
 			defer wg.Done()
 			if i%2 == 0 {
-				doRequest(server.handleEarnings, "POST", "/api/earnings/cashout", map[string]interface{}{}, []*http.Cookie{cookie})
+				doRequest(server.handleEarnings, "POST", "/api/earnings/cashout", map[string]interface{}{"idempotency_key": fmt.Sprintf("race-key-%04d", i), "confirm_venmo_username": "alexm"}, []*http.Cookie{cookie})
 			} else {
-				doRequest(server.handleAdminPayouts, "POST", "/api/admin/payouts", map[string]interface{}{"user_id": userID}, []*http.Cookie{admin})
+				adminStartReq(server, map[string]interface{}{"user_id": userID}, []*http.Cookie{admin})
 			}
 		}(i)
 	}
@@ -351,7 +410,7 @@ func TestPayout_MarkSentMakesRebatesPaid(t *testing.T) {
 	if code != http.StatusBadRequest {
 		t.Errorf("sent without transfer_ref: got %d %v, want 400", code, body)
 	}
-	code, body = payAdminAction(t, server, admin, payoutID, "sent", map[string]interface{}{"transfer_ref": "3141592653"})
+	code, body = payAdminAction(t, server, admin, payoutID, "sent", map[string]interface{}{"transfer_ref": "3141592653589793238"})
 	if code != http.StatusOK {
 		t.Fatalf("sent: got %d %v", code, body)
 	}
@@ -360,7 +419,7 @@ func TestPayout_MarkSentMakesRebatesPaid(t *testing.T) {
 	}
 	var status, ref string
 	server.db.QueryRow("SELECT status, transfer_ref FROM payouts WHERE id = ?", payoutID).Scan(&status, &ref)
-	if status != "paid" || ref != "3141592653" {
+	if status != "paid" || ref != "3141592653589793238" {
 		t.Errorf("payout: got %q %q, want paid 3141592653", status, ref)
 	}
 	if e := payEarnings(t, server, cookie); payNum(e, "paid_cents") != 400 || payNum(e, "sending_cents") != 0 || payNum(e, "available_cents") != 0 {
@@ -368,13 +427,13 @@ func TestPayout_MarkSentMakesRebatesPaid(t *testing.T) {
 	}
 
 	// Repeat with the same reference is a no-op; failing a paid payout is refused.
-	if code, body = payAdminAction(t, server, admin, payoutID, "sent", map[string]interface{}{"transfer_ref": "3141592653"}); code != http.StatusOK {
+	if code, body = payAdminAction(t, server, admin, payoutID, "sent", map[string]interface{}{"transfer_ref": "3141592653589793238"}); code != http.StatusOK {
 		t.Errorf("repeat sent: got %d %v, want 200", code, body)
 	}
-	if code, body = payAdminAction(t, server, admin, payoutID, "sent", map[string]interface{}{"transfer_ref": "other"}); code != http.StatusConflict {
+	if code, body = payAdminAction(t, server, admin, payoutID, "sent", map[string]interface{}{"transfer_ref": "1000000000000000002"}); code != http.StatusConflict {
 		t.Errorf("sent with another ref: got %d %v, want 409", code, body)
 	}
-	if code, body = payAdminAction(t, server, admin, payoutID, "failed", map[string]interface{}{}); code != http.StatusConflict {
+	if code, body = payAdminAction(t, server, admin, payoutID, "failed", map[string]interface{}{"reason": "other"}); code != http.StatusConflict {
 		t.Errorf("fail after paid: got %d %v, want 409", code, body)
 	}
 	if s := reb7Status(t, server, rebateID); s != "paid" {
@@ -390,10 +449,10 @@ func TestPayout_TransferRefUsedOnce(t *testing.T) {
 	p1, _ := payStartPayout(t, server, c1, u1, 100)
 	p2, r2 := payStartPayout(t, server, c2, u2, 200)
 
-	if code, body := payAdminAction(t, server, admin, p1, "sent", map[string]interface{}{"transfer_ref": "ref-1"}); code != http.StatusOK {
+	if code, body := payAdminAction(t, server, admin, p1, "sent", map[string]interface{}{"transfer_ref": "1000000000000000001"}); code != http.StatusOK {
 		t.Fatalf("sent p1: got %d %v", code, body)
 	}
-	if code, body := payAdminAction(t, server, admin, p2, "sent", map[string]interface{}{"transfer_ref": "ref-1"}); code != http.StatusConflict {
+	if code, body := payAdminAction(t, server, admin, p2, "sent", map[string]interface{}{"transfer_ref": "1000000000000000001"}); code != http.StatusConflict {
 		t.Errorf("sent p2 with p1's ref: got %d %v, want 409", code, body)
 	}
 	if s := reb7Status(t, server, r2); s != "issued" {
@@ -415,11 +474,11 @@ func TestPayout_FailedReturnsMoneyOnce(t *testing.T) {
 	}
 
 	for i := 0; i < 2; i++ {
-		code, body := payAdminAction(t, server, admin, payoutID, "failed", map[string]interface{}{"reason": "Venmo could not find the user"})
+		code, body := payAdminAction(t, server, admin, payoutID, "failed", map[string]interface{}{"reason": "username_not_found"})
 		if code != http.StatusOK {
 			t.Fatalf("failed #%d: got %d %v", i+1, code, body)
 		}
-		if code, body = payAdminAction(t, server, admin, secondID, "failed", map[string]interface{}{}); code != http.StatusOK {
+		if code, body = payAdminAction(t, server, admin, secondID, "failed", map[string]interface{}{"reason": "other"}); code != http.StatusOK {
 			t.Fatalf("failed second #%d: got %d %v", i+1, code, body)
 		}
 	}
@@ -436,7 +495,7 @@ func TestPayout_FailedReturnsMoneyOnce(t *testing.T) {
 	if payNum(e, "available_cents") != 700 || payNum(e, "sending_cents") != 0 || payNum(e, "paid_cents") != 0 {
 		t.Errorf("after failure: available %v sending %v paid %v, want 700/0/0", e["available_cents"], e["sending_cents"], e["paid_cents"])
 	}
-	if code, body := payAdminAction(t, server, admin, payoutID, "sent", map[string]interface{}{"transfer_ref": "late"}); code != http.StatusConflict {
+	if code, body := payAdminAction(t, server, admin, payoutID, "sent", map[string]interface{}{"transfer_ref": "1000000000000000004"}); code != http.StatusConflict {
 		t.Errorf("sent after failed: got %d %v, want 409", code, body)
 	}
 
@@ -452,17 +511,17 @@ func TestPayout_AdminActionsNeedAdmin(t *testing.T) {
 	cookie, userID := loginUser(t, server, "5557300014")
 	payoutID, rebateID := payStartPayout(t, server, cookie, userID, 100)
 
-	if code, _ := payAdminAction(t, server, cookie, payoutID, "sent", map[string]interface{}{"transfer_ref": "x"}); code != http.StatusForbidden {
+	if code, _ := payAdminAction(t, server, cookie, payoutID, "sent", map[string]interface{}{"transfer_ref": "1000000000000000005"}); code != http.StatusForbidden {
 		t.Errorf("shopper marks sent: got %d, want 403", code)
 	}
-	if code, _ := payAdminAction(t, server, cookie, payoutID, "failed", map[string]interface{}{}); code != http.StatusForbidden {
+	if code, _ := payAdminAction(t, server, cookie, payoutID, "failed", map[string]interface{}{"reason": "other"}); code != http.StatusForbidden {
 		t.Errorf("shopper marks failed: got %d, want 403", code)
 	}
 	if s := reb7Status(t, server, rebateID); s != "issued" {
 		t.Errorf("rebate: got %q, want issued", s)
 	}
 	admin := loginAdmin(t, server)
-	if code, _ := payAdminAction(t, server, admin, 999999, "sent", map[string]interface{}{"transfer_ref": "x"}); code != http.StatusNotFound {
+	if code, _ := payAdminAction(t, server, admin, 999999, "sent", map[string]interface{}{"transfer_ref": "1000000000000000005"}); code != http.StatusNotFound {
 		t.Errorf("unknown payout: got %d, want 404", code)
 	}
 }
@@ -540,8 +599,9 @@ func TestPayout_IssuedIsNotPaid(t *testing.T) {
 
 // payLedger makes the rebate's deal brand-owned and writes the brand ledger
 // rows for its acceptance (lane/money-ledger): a rebate_hold when hold is
-// true, and a rebate_paid when paid is true.
-func payLedger(t *testing.T, server *Server, rebateID int64, hold, paid bool) {
+// true, and a rebate_paid (paidShort cents less than the rebate) when paid
+// is true.
+func payLedger(t *testing.T, server *Server, rebateID int64, hold, paid bool, paidShort int) {
 	t.Helper()
 	var brandID int64
 	if err := server.db.QueryRow(`INSERT INTO brand_users (email, password_hash, company_name)
@@ -553,15 +613,18 @@ func payLedger(t *testing.T, server *Server, rebateID int64, hold, paid bool) {
 	if _, err := server.db.Exec("UPDATE brand_deals SET brand_user_id = ? WHERE id = ?", brandID, dealID); err != nil {
 		t.Fatalf("own deal: %v", err)
 	}
+	var amount int
+	server.db.QueryRow("SELECT amount_cents FROM swap_rebates WHERE id = ?", rebateID).Scan(&amount)
 	for _, row := range []struct {
-		on  bool
-		typ string
-	}{{hold, "rebate_hold"}, {paid, "rebate_paid"}} {
+		on    bool
+		typ   string
+		cents int
+	}{{hold, "rebate_hold", amount}, {paid, "rebate_paid", amount - paidShort}} {
 		if !row.on {
 			continue
 		}
 		if _, err := server.db.Exec(`INSERT INTO brand_transactions (brand_user_id, type, amount_cents, swap_event_id)
-			VALUES (?, ?, 100, ?)`, brandID, row.typ, eventID); err != nil {
+			VALUES (?, ?, ?, ?)`, brandID, row.typ, row.cents, eventID); err != nil {
 			t.Fatalf("insert %s: %v", row.typ, err)
 		}
 	}
@@ -575,12 +638,14 @@ func TestPayout_HeldRebateNeedsLedgerPayment(t *testing.T) {
 	cookie, userID := loginUser(t, server, "5557300022")
 	server.db.Exec("UPDATE users SET venmo_username = 'alexm' WHERE id = ?", userID)
 	heldUnpaid := seedProvenPendingRebate(t, server, userID, 100)
-	payLedger(t, server, heldUnpaid, true, false)
+	payLedger(t, server, heldUnpaid, true, false, 0)
 	heldPaid := seedProvenPendingRebate(t, server, userID, 200)
-	payLedger(t, server, heldPaid, true, true)
+	payLedger(t, server, heldPaid, true, true, 0)
 	preLedger := seedProvenPendingRebate(t, server, userID, 300)
-	payLedger(t, server, preLedger, false, false)
+	payLedger(t, server, preLedger, false, false, 0)
 	ffNoHold := reb7SeedRebate(t, server, userID, 400, "verified", "-31 days")
+	underpaid := seedProvenPendingRebate(t, server, userID, 500)
+	payLedger(t, server, underpaid, true, true, 1)
 
 	if e := payEarnings(t, server, cookie); payNum(e, "available_cents") != 900 {
 		t.Errorf("available: got %v, want 900 (only the held, unpaid rebate waits)", e["available_cents"])
@@ -589,8 +654,10 @@ func TestPayout_HeldRebateNeedsLedgerPayment(t *testing.T) {
 	if code != http.StatusOK || payNum(body, "total_cents") != 900 {
 		t.Fatalf("cash out: got %d %v, want 900 cents", code, body)
 	}
-	if payRebatePayoutID(t, server, heldUnpaid).Valid {
-		t.Error("held rebate the brand has not paid was assigned to a payout")
+	for _, id := range []int64{heldUnpaid, underpaid} {
+		if payRebatePayoutID(t, server, id).Valid {
+			t.Errorf("rebate %d the brand has not fully paid was assigned to a payout", id)
+		}
 	}
 	for _, id := range []int64{heldPaid, preLedger, ffNoHold} {
 		if !payRebatePayoutID(t, server, id).Valid {
@@ -693,7 +760,7 @@ func TestPayout_PennyCelebratesOnceAfterConfirm(t *testing.T) {
 	if e := payEarnings(t, server, cookie); e["celebrate"] != nil {
 		t.Errorf("celebrate while sending: got %v, want none", e["celebrate"])
 	}
-	payAdminAction(t, server, admin, payoutID, "sent", map[string]interface{}{"transfer_ref": "ref-c"})
+	payAdminAction(t, server, admin, payoutID, "sent", map[string]interface{}{"transfer_ref": "1000000000000000003"})
 	e := payEarnings(t, server, cookie)
 	c, _ := e["celebrate"].(map[string]interface{})
 	if c == nil || int64(c["payout_id"].(float64)) != payoutID || c["amount_cents"].(float64) != 400 {
@@ -721,7 +788,7 @@ func TestPayout_FailedPayoutShownToShopper(t *testing.T) {
 	admin := loginAdmin(t, server)
 	cookie, userID := loginUser(t, server, "5557300020")
 	payoutID, _ := payStartPayout(t, server, cookie, userID, 400)
-	payAdminAction(t, server, admin, payoutID, "failed", map[string]interface{}{"reason": "no such user"})
+	payAdminAction(t, server, admin, payoutID, "failed", map[string]interface{}{"reason": "username_not_found"})
 
 	e := payEarnings(t, server, cookie)
 	last, _ := e["last_payout"].(map[string]interface{})

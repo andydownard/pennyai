@@ -120,7 +120,7 @@ describe('OverviewTab', () => {
       fireEvent.click(screen.getByRole('button', { name: 'Start payout' }))
       await waitFor(() => expect(p.onPayoutsChange).toHaveBeenCalledTimes(1))
       expect(f).toHaveBeenCalledTimes(1)
-      expect(f).toHaveBeenCalledWith('/api/admin/payouts', expect.objectContaining({ method: 'POST', body: JSON.stringify({ user_id: 9, expected_total_cents: 1250 }) }))
+      expect(f).toHaveBeenCalledWith('/api/admin/payouts/start', expect.objectContaining({ method: 'POST', body: JSON.stringify({ user_id: 9, venmo_username: '', expected_total_cents: 1250 }) }))
       const updater = vi.mocked(p.onPayoutsChange).mock.calls[0][0]
       expect(updater([payout(), payout({ user_id: 10 })])).toEqual([payout({ user_id: 10 })])
       expect(p.showToast).toHaveBeenCalledWith('Started a $12.50 payout for Pat. Send it in Venmo, then mark it sent.')
@@ -128,12 +128,12 @@ describe('OverviewTab', () => {
 
     it('Start payout sends the rebate ids it showed', async () => {
       const f = stubFetch(() => ({ ok: true }))
-      const shown = { ...payout({ total_cents: 1200 }), rebate_ids: [3, 4] }
+      const shown = { ...payout({ total_cents: 1200 }), rebate_ids: [3, 4], venmo_username: 'alexm' }
       const p = setup({ payouts: [shown] })
       fireEvent.click(screen.getByRole('button', { name: 'Start payout' }))
       await waitFor(() => expect(p.onPayoutsChange).toHaveBeenCalledTimes(1))
       expect(f).toHaveBeenCalledTimes(1)
-      expect(JSON.parse(f.mock.calls[0][1]!.body as string)).toEqual({ user_id: 9, rebate_ids: [3, 4], expected_total_cents: 1200 })
+      expect(JSON.parse(f.mock.calls[0][1]!.body as string)).toEqual({ user_id: 9, venmo_username: 'alexm', rebate_ids: [3, 4], expected_total_cents: 1200 })
     })
 
     it('a double-click on Start payout sends one request', async () => {

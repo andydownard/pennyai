@@ -334,8 +334,10 @@ type EarningTransaction struct {
 
 // EarningsResponse is the JSON response for GET /api/earnings. Coming
 // (needs a receipt, or checked and waiting for its date), Available, Sending
-// and Paid never overlap; Paid counts only confirmed transfers.
-// PendingCents equals ComingCents (kept for older clients).
+// and Paid never overlap; Paid counts only confirmed transfers. The
+// Available, Coming, NeedsReceipt and Sending figures cover every rebate,
+// whatever ?days= says and however many rows are listed. The older Total,
+// Pending (Coming) and Paid figures cover the listed rows, as before.
 type EarningsResponse struct {
 	Transactions      []EarningTransaction `json:"transactions"`
 	TotalCents        int                  `json:"total_cents"`

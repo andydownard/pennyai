@@ -52,12 +52,23 @@ func (s *Server) handleEarnings(w http.ResponseWriter, r *http.Request) {
 	// household list: swap_events.item_id was once client-chosen, so an old
 	// row can point at another household's item.
 	householdClause, householdArgs := householdItemsWhereClause(s.db, session.UserID)
+	// Every row is read: the balances (Available, Coming, Sending, Paid) are
+	// over all of the shopper's rebates, the same set Cash out assigns from.
+	// ?days= and the 200-row cap limit only the listed activity (and the
+	// older total/pending/paid fields, which follow the list as before).
+	inWindow := "TRUE"
+	windowArgs := []interface{}{}
+	if daysFilter > 0 {
+		inWindow = "(sr.created_at >= datetime('now', ?))"
+		windowArgs = append(windowArgs, fmt.Sprintf("-%d days", daysFilter))
+	}
 	query := `
 		SELECT sr.id, bd.offer_brand, bd.offer_product, bd.competitor_product,
 		       COALESCE(li.name, ''), sr.amount_cents, sr.status, sr.created_at,
 		       sr.attachment_path, sr.verified_amount_cents, COALESCE(sr.verified_at, ''),
 		       bd.deal_type,
 		       (sr.payout_id IS NULL AND ` + payableRebateSQL + `),
+		       ` + inWindow + `,
 		       ` + rebateAvailableOnSQL + `,
 		       sr.reserved_until, sr.payout_id, COALESCE(p.venmo_username, ''), p.settled_at
 		FROM swap_rebates sr
@@ -67,17 +78,13 @@ func (s *Server) handleEarnings(w http.ResponseWriter, r *http.Request) {
 		LEFT JOIN payouts p ON p.id = sr.payout_id
 		WHERE sr.user_id = ? AND sr.status <> 'duplicate'
 	`
-	// Placeholders in SQL order: the payable cutoff (in the SELECT list),
-	// then the join's, then the user.
-	args := append([]interface{}{rebateHoldCutoff()}, householdArgs...)
+	// Placeholders in SQL order: the payable cutoff and the window (in the
+	// SELECT list), then the join's, then the user.
+	args := append([]interface{}{rebateHoldCutoff()}, windowArgs...)
+	args = append(args, householdArgs...)
 	args = append(args, session.UserID)
 
-	if daysFilter > 0 {
-		query += " AND sr.created_at >= datetime('now', ?)"
-		args = append(args, fmt.Sprintf("-%d days", daysFilter))
-	}
-
-	query += " ORDER BY sr.created_at DESC LIMIT 200"
+	query += " ORDER BY sr.created_at DESC"
 
 	rows, err := s.db.Query(query, args...)
 	if err != nil {
@@ -91,13 +98,13 @@ func (s *Server) handleEarnings(w http.ResponseWriter, r *http.Request) {
 
 	for rows.Next() {
 		var t EarningTransaction
-		var payable bool
+		var payable, listed bool
 		var availableOn, receiptDue, settledAt sql.NullString
 		var payoutID sql.NullInt64
 		if err := rows.Scan(&t.ID, &t.OfferBrand, &t.OfferProduct, &t.CompetitorProduct,
 			&t.OriginalItemName, &t.AmountCents, &t.Status, &t.CreatedAt, &t.AttachmentPath,
 			&t.VerifiedAmountCents, &t.VerifiedAt, &t.DealType,
-			&payable, &availableOn, &receiptDue, &payoutID, &t.SentTo, &settledAt); err != nil {
+			&payable, &listed, &availableOn, &receiptDue, &payoutID, &t.SentTo, &settledAt); err != nil {
 			log.Printf("[earnings] scan error: %v", err)
 			continue
 		}
@@ -113,13 +120,15 @@ func (s *Server) handleEarnings(w http.ResponseWriter, r *http.Request) {
 		case "paid":
 			t.PaidAt = settledAt.String
 		}
-		transactions = append(transactions, t)
+		listed = listed && len(transactions) < earningsListMax
+		if listed {
+			transactions = append(transactions, t)
+		}
 		if t.State == "ended" {
 			// Listed, but worth nothing: the swap ended before the receipt
 			// came in (PANEL-C). Not in any total.
 			continue
 		}
-		resp.TotalCents += t.AmountCents
 		switch t.State {
 		case "needs_receipt":
 			resp.NeedsReceiptCents += t.AmountCents
@@ -130,9 +139,16 @@ func (s *Server) handleEarnings(w http.ResponseWriter, r *http.Request) {
 			resp.AvailableCents += t.AmountCents
 		case "sending":
 			resp.SendingCents += t.AmountCents
-		case "paid":
-			// Only a confirmed transfer is Paid (row 46: issued is not paid).
-			resp.PaidCents += t.AmountCents
+		}
+		if listed {
+			resp.TotalCents += t.AmountCents
+			switch t.State {
+			case "needs_receipt", "checked":
+				resp.PendingCents += t.AmountCents
+			case "paid":
+				// Only a confirmed transfer is Paid (row 46: issued is not paid).
+				resp.PaidCents += t.AmountCents
+			}
 		}
 	}
 	if err := rows.Err(); err != nil {
@@ -144,10 +160,12 @@ func (s *Server) handleEarnings(w http.ResponseWriter, r *http.Request) {
 	}
 	resp.LastPayout, resp.Celebrate = loadPayoutSummaries(s.db, session.UserID)
 	resp.Transactions = transactions
-	resp.PendingCents = resp.ComingCents
 	resp.DisplayAmount = fmt.Sprintf("$%d.%02d", resp.TotalCents/100, resp.TotalCents%100)
 	writeJSON(w, http.StatusOK, resp)
 }
+
+// earningsListMax caps the listed activity rows (not the balances).
+const earningsListMax = 200
 
 // rebateState is the one word the Balance page shows for a rebate:
 // needs_receipt (coming, the shopper must add a receipt), checked (coming,

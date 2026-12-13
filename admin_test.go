@@ -1916,7 +1916,7 @@ func TestAdminPayouts_PostMarksIssued(t *testing.T) {
 	seedPayableClaim(t, server, regularUser.ID, swapEventID, dealID) // REB-9: a pending rebate needs a verified claim past its hold
 
 	// POST to mark as issued
-	rr := doRequest(server.handleAdminPayouts, "POST", "/api/admin/payouts",
+	rr := adminStartReq(server,
 		map[string]interface{}{"user_id": regularUser.ID}, []*http.Cookie{adminCookie})
 	if rr.Code != http.StatusOK {
 		t.Fatalf("expected 200, got %d: %s", rr.Code, rr.Body.String())
@@ -1942,7 +1942,7 @@ func TestAdminPayouts_PostMissingUserID(t *testing.T) {
 	adminToken, _ := server.sessions.CreateSession(adminUser.ID, "3104861833", "phone")
 	adminCookie := &http.Cookie{Name: "session", Value: adminToken}
 
-	rr := doRequest(server.handleAdminPayouts, "POST", "/api/admin/payouts",
+	rr := adminStartReq(server,
 		map[string]interface{}{"user_id": 0}, []*http.Cookie{adminCookie})
 	if rr.Code != http.StatusBadRequest {
 		t.Errorf("expected 400 for missing user_id, got %d", rr.Code)

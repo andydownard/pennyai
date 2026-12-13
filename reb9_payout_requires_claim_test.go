@@ -141,7 +141,7 @@ func TestREB9_ExactSetRejectsUnprovenRebate(t *testing.T) {
 	_, userID := loginUser(t, server, "5557090008")
 	unproven := reb7SeedRebate(t, server, userID, 300, "pending", "")
 
-	rr := doRequest(server.handleAdminPayouts, "POST", "/api/admin/payouts",
+	rr := adminStartReq(server,
 		map[string]interface{}{"user_id": userID, "rebate_ids": []int64{unproven}}, []*http.Cookie{admin})
 	if rr.Code != http.StatusConflict {
 		t.Errorf("POST unproven id: got %d, want 409: %s", rr.Code, rr.Body.String())

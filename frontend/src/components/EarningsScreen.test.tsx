@@ -68,7 +68,8 @@ describe('EarningsScreen (Balance)', () => {
     fireEvent.click(send)
     await waitFor(() => expect(fetchAction).toHaveBeenCalledWith('/api/earnings/cashout', expect.objectContaining({ method: 'POST' })))
     const body = JSON.parse(vi.mocked(fetchAction).mock.calls[0][1]!.body as string)
-    expect(body).toEqual({ venmo_username: 'alexm', expected_total_cents: 400 })
+    expect(body).toEqual({ venmo_username: 'alexm', expected_total_cents: 400, idempotency_key: expect.any(String) })
+    expect(body.idempotency_key.length).toBeGreaterThanOrEqual(8)
   })
 
   it('skips the question once a username is saved', async () => {
@@ -77,7 +78,20 @@ describe('EarningsScreen (Balance)', () => {
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
     await waitFor(() => expect(fetchAction).toHaveBeenCalled())
     const body = JSON.parse(vi.mocked(fetchAction).mock.calls[0][1]!.body as string)
-    expect(body).toEqual({ expected_total_cents: 400 })
+    expect(body).toEqual({ confirm_venmo_username: 'alexm', expected_total_cents: 400, idempotency_key: expect.any(String) })
+  })
+
+  it('reuses the attempt key after a network error', async () => {
+    load({ transactions: [tx(1, 'available', 400)], available_cents: 400, venmo_username: 'alexm' })
+    vi.mocked(fetchAction).mockResolvedValueOnce({ ok: false, status: 0, error: 'Network error' })
+    const btn = await screen.findByRole('button', { name: 'Send $4.00 to @alexm' })
+    fireEvent.click(btn)
+    await waitFor(() => expect(fetchAction).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(btn).not.toBeDisabled())
+    fireEvent.click(btn)
+    await waitFor(() => expect(fetchAction).toHaveBeenCalledTimes(2))
+    const key = (i: number) => JSON.parse(vi.mocked(fetchAction).mock.calls[i][1]!.body as string).idempotency_key
+    expect(key(1)).toBe(key(0))
   })
 
   it('shows the server refusal of a bad username in the sheet', async () => {

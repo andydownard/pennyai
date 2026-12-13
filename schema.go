@@ -1500,6 +1500,17 @@ func initDB(db *sql.DB) error {
 	db.Exec("CREATE INDEX IF NOT EXISTS idx_payouts_user ON payouts(user_id)")
 	createIndexIfNotExists(db, `CREATE UNIQUE INDEX IF NOT EXISTS idx_payouts_transfer_ref
 		ON payouts(transfer_ref) WHERE transfer_ref <> ''`)
+	for _, c := range []struct{ col, def string }{
+		// The admin sending it now, so no two admins send the same money.
+		{"sending_by", "TEXT NOT NULL DEFAULT ''"},
+		{"claimed_at", "TIMESTAMPTZ"},
+		// The shopper's cash-out key: a repeat of the same attempt finds it.
+		{"idempotency_key", "TEXT NOT NULL DEFAULT ''"},
+	} {
+		addColumnIfNotExists(db, "payouts", c.col, c.def)
+	}
+	createIndexIfNotExists(db, `CREATE UNIQUE INDEX IF NOT EXISTS idx_payouts_idempotency
+		ON payouts(user_id, idempotency_key) WHERE idempotency_key <> ''`)
 	// The shopper's Venmo username, asked once at the first cash out. It is
 	// a username, never a phone number.
 	addColumnIfNotExists(db, "users", "venmo_username", "TEXT NOT NULL DEFAULT ''")

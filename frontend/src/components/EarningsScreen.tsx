@@ -79,6 +79,13 @@ const formatDay = (value: string | undefined) => {
   return d ? d.toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' }) : ''
 }
 
+// newAttemptKey names one Cash out attempt for the server's idempotency check.
+function newAttemptKey(): string {
+  const c = globalThis.crypto as Crypto | undefined
+  if (c?.randomUUID) return c.randomUUID()
+  return `k-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`
+}
+
 const money = (cents: number) => `$${(cents / 100).toFixed(2)}`
 
 // The row caption for a rebate whose swap ended before the receipt came in
@@ -139,6 +146,7 @@ export function EarningsScreen({ onViewReceipts, onGoToList, onEarningsLoaded }:
   const fileInputRef = useRef<HTMLInputElement>(null)
   const uploadTargetId = useRef<number | null>(null)
   const celebrated = useRef<number | null>(null)
+  const attemptKey = useRef<string | null>(null)
 
   const loadEarnings = async () => {
     const result = await fetchAPI('/api/earnings')
@@ -202,12 +210,18 @@ export function EarningsScreen({ onViewReceipts, onGoToList, onEarningsLoaded }:
     if (sending) return
     setSending(true)
     setError('')
-    const body: Record<string, unknown> = { expected_total_cents: available }
+    // One key per attempt: a retry after a lost answer reuses it, so the
+    // server answers with that attempt's payout instead of starting another.
+    if (!attemptKey.current) attemptKey.current = newAttemptKey()
+    const body: Record<string, unknown> = { idempotency_key: attemptKey.current, expected_total_cents: available }
     if (username !== undefined) body.venmo_username = username
+    else body.confirm_venmo_username = handle
     const res = await fetchAction('/api/earnings/cashout', {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
     })
     setSending(false)
+    // The server answered (not a network error): this attempt is over.
+    if (res.status !== 0) attemptKey.current = null
     if (res.ok) {
       setVenmoOpen(false)
       setDetailId(null)

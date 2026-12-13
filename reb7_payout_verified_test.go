@@ -65,7 +65,7 @@ func reb7GetPayouts(t *testing.T, server *Server, cookie *http.Cookie) []map[str
 
 func reb7PostPayout(t *testing.T, server *Server, cookie *http.Cookie, userID string) int {
 	t.Helper()
-	rr := doRequest(server.handleAdminPayouts, "POST", "/api/admin/payouts",
+	rr := adminStartReq(server,
 		map[string]interface{}{"user_id": userID}, []*http.Cookie{cookie})
 	if rr.Code != http.StatusOK {
 		t.Fatalf("POST payouts: got %d: %s", rr.Code, rr.Body.String())

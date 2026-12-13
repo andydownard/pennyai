@@ -3,7 +3,6 @@ package main
 import (
 	"database/sql"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -614,7 +613,7 @@ const rebateHoldDays = 30
 // whose payout hold has passed, or 'verified' (fully_free) with the hold
 // elapsed. When the brand ledger holds the rebate for this acceptance
 // ('rebate_hold'), it is payable only once the ledger also recorded
-// 'rebate_paid' (the brand funded it). Acceptances with no hold (before the
+// 'rebate_paid' covering the full rebate (the brand funded it). Acceptances with no hold (before the
 // ledger, or house deals) are not gated. Its one placeholder takes
 // rebateHoldCutoff().
 const payableRebateSQL = `(((sr.status = 'pending' AND EXISTS (SELECT 1 FROM swap_claims sc
@@ -622,7 +621,8 @@ const payableRebateSQL = `(((sr.status = 'pending' AND EXISTS (SELECT 1 FROM swa
 	AND sc.payout_held_until IS NOT NULL AND sc.payout_held_until <= NOW()))
 	OR (sr.status = 'verified' AND sr.verified_at IS NOT NULL AND sr.verified_at <= ?))
 	AND (NOT EXISTS (SELECT 1 FROM brand_transactions bh WHERE bh.swap_event_id = sr.swap_event_id AND bh.type = 'rebate_hold')
-	  OR EXISTS (SELECT 1 FROM brand_transactions bt WHERE bt.swap_event_id = sr.swap_event_id AND bt.type = 'rebate_paid')))`
+	  OR EXISTS (SELECT 1 FROM brand_transactions bt WHERE bt.swap_event_id = sr.swap_event_id AND bt.type = 'rebate_paid'
+	    AND bt.amount_cents >= sr.amount_cents)))`
 
 // rebateHoldCutoff returns the latest verified_at that is past the hold, in
 // the format handleFullyFreeVerify writes.
@@ -653,14 +653,9 @@ const errPayoutChanged = "Payout list changed. Reload and try again."
 // handleAdminPayouts handles GET/POST /api/admin/payouts
 // GET: returns users with payable swap rebates, their contact info, the
 // amounts due and the ids of the rebates that make up each amount.
-// POST: puts a user's payable rebates in a new 'sending' payout (assignPayout,
-// the same path as the shopper's Cash out) and marks them issued. With
-// rebate_ids it takes exactly those (all must be the user's and payable, and
-// their sum must equal expected_total_cents when given), else 409; without
-// them it takes every payable rebate of the user. Each issued row records
-// issued_at and issued_by. Issued is not paid: see handleAdminPayoutAction.
+// POST: 410. The old Mark Paid is retired; see startAdminPayout.
 func (s *Server) handleAdminPayouts(w http.ResponseWriter, r *http.Request) {
-	admin, ok := s.requireAdmin(w, r)
+	_, ok := s.requireAdmin(w, r)
 	if !ok {
 		return
 	}
@@ -714,70 +709,9 @@ func (s *Server) handleAdminPayouts(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, payouts)
 
 	case http.MethodPost:
-		if checkRateLimitBucket(&adminPayoutLimiter, adminPayoutKey{s, admin.UserID}, adminPayoutWindow, adminPayoutMax) {
-			writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "Too many payout requests. Try again later."})
-			return
-		}
-		var req struct {
-			UserID             string  `json:"user_id"`
-			RebateIDs          []int64 `json:"rebate_ids"`
-			ExpectedTotalCents *int64  `json:"expected_total_cents"`
-		}
-		if !decodeJSON(w, r, &req) {
-			return
-		}
-		if req.UserID == "" {
-			writeBadRequest(w, "user_id is required")
-			return
-		}
-		if len(req.RebateIDs) > maxPayoutRebateIDs {
-			writeBadRequest(w, fmt.Sprintf("rebate_ids holds at most %d ids", maxPayoutRebateIDs))
-			return
-		}
-		seen := make(map[int64]bool, len(req.RebateIDs))
-		for _, id := range req.RebateIDs {
-			if id <= 0 || seen[id] {
-				writeBadRequest(w, "rebate_ids must be distinct positive ids")
-				return
-			}
-			seen[id] = true
-		}
-		tx, err := s.db.Begin()
-		if err != nil {
-			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to update payouts"})
-			return
-		}
-		defer tx.Rollback()
-
-		// The one payout path, shared with the shopper's Cash out: it locks
-		// the user's due rows (only the listed ones, when listed), puts them in
-		// a new 'sending' payout and marks them issued. They become 'paid' only
-		// when POST /api/admin/payouts/{id}/sent records the transfer.
-		a, err := assignPayout(tx, req.UserID, req.RebateIDs, req.ExpectedTotalCents, admin.UserID)
-		if errors.Is(err, errNothingToPay) && len(req.RebateIDs) == 0 && (req.ExpectedTotalCents == nil || *req.ExpectedTotalCents == 0) {
-			writeJSON(w, http.StatusOK, map[string]interface{}{"success": true, "updated": 0, "total_cents": 0})
-			return
-		}
-		if errors.Is(err, errNoVenmo) {
-			writeJSON(w, http.StatusConflict, map[string]string{"error": "This shopper has no Venmo username yet. They add it at their first Cash out."})
-			return
-		}
-		if errors.Is(err, errNothingToPay) || errors.Is(err, errPayoutMismatch) {
-			writeJSON(w, http.StatusConflict, map[string]string{"error": errPayoutChanged})
-			return
-		}
-		if err != nil {
-			log.Printf("[admin-payouts] assign error: %v", err)
-			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to update payouts"})
-			return
-		}
-		if err := tx.Commit(); err != nil {
-			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to update payouts"})
-			return
-		}
-		log.Printf("[admin-payouts] admin %s started payout %d: %d rebates (%d cents) for user %s", admin.UserID, a.PayoutID, a.RebateCount, a.TotalCents, req.UserID)
-		writeJSON(w, http.StatusOK, map[string]interface{}{"success": true, "updated": a.RebateCount, "total_cents": a.TotalCents,
-			"payout_id": a.PayoutID, "venmo_username": a.VenmoUsername})
+		// The old one-step Mark Paid is retired, so a stale admin tab cannot
+		// start a payout. Payouts start at POST /api/admin/payouts/start.
+		writeJSON(w, http.StatusGone, map[string]string{"error": "Mark Paid was replaced by Start payout. Reload the admin page."})
 
 	default:
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "Method not allowed"})
