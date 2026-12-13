@@ -253,7 +253,8 @@ func (s *Server) livePendingSwaps(userID string, viewer swapViewer) ([]PendingSw
 		       bd.why_bullets, bd.allergen_notes,
 		       bd.deal_type, bd.quantity_offered, bd.trial_product_name, bd.trial_size, bd.campaign_tag,
 		       COALESCE(bd.ends_at,''), bd.require_verified_identity,
-		       COALESCE(se.item_key, ''), li.name, COALESCE(li.brand, '')
+		       COALESCE(se.item_key, ''), li.name, COALESCE(li.brand, ''),
+		       bd.max_rebate_cents, bd.receipt_grace_days
 		FROM swap_events se
 		JOIN brand_deals bd ON bd.id = se.deal_id
 		JOIN list_items li ON li.id = se.item_id AND li.checked = 0
@@ -279,6 +280,7 @@ func (s *Server) livePendingSwaps(userID string, viewer swapViewer) ([]PendingSw
 		requireVerifiedIdentity int
 		itemKey                 string
 		itemName, itemBrand     string
+		graceDays               int
 	}
 	var found []restored
 	for rows.Next() {
@@ -293,6 +295,7 @@ func (s *Server) livePendingSwaps(userID string, viewer swapViewer) ([]PendingSw
 			&whyJSON, &allergen,
 			&ps.DealType, &ps.QuantityOffered, &ps.TrialProductName, &ps.TrialSize, &ps.CampaignTag,
 			&ps.EndsAt, &rs.requireVerifiedIdentity, &rs.itemKey, &rs.itemName, &rs.itemBrand,
+			&ps.MaxRebateCents, &rs.graceDays,
 		); err != nil {
 			log.Printf("[swaps] scan error: %v", err)
 			continue
@@ -319,16 +322,9 @@ func (s *Server) livePendingSwaps(userID string, viewer swapViewer) ([]PendingSw
 		}) {
 			continue
 		}
-		// Prefer per-oz savings when sizes differ (honest metric)
-		if ps.OfferUnitPrice != "" && ps.OriginalUnitPrice != "" && ps.OfferSize != ps.OriginalSize {
-			offerUP := parseUnitPriceCents(ps.OfferUnitPrice)
-			compUP := parseUnitPriceCents(ps.OriginalUnitPrice)
-			if compUP > 0 && offerUP > 0 {
-				ps.SavingsPercent = int(float64(compUP-offerUP) / float64(compUP) * 100)
-			}
-		} else if ps.OriginalPriceCents > 0 && ps.OfferPriceCents > 0 {
-			ps.SavingsPercent = int(float64(ps.OriginalPriceCents-ps.OfferPriceCents) / float64(ps.OriginalPriceCents) * 100)
-		}
+		// Same rules as a fresh offer: a saving only at a lower unit price (FIX_LIST 47).
+		ps.SavingsPercent = unitSavingsPercent(ps.OfferPriceCents, ps.OriginalPriceCents, ps.OfferSize, ps.OriginalSize, ps.OfferUnitPrice, ps.OriginalUnitPrice, false)
+		ps.ReceiptBy = swapReceiptBy(time.Now().UTC(), ps.DealType, rs.graceDays, ps.EndsAt).Format(time.RFC3339)
 		swaps = append(swaps, ps)
 	}
 	return swaps, nil

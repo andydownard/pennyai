@@ -9,6 +9,7 @@ import type { DisambigItem, SkippedItem } from './useSwapState'
 import { DEPARTMENTS } from '../styles'
 import { asQuestion } from '../pennyBar'
 import { rememberTrip } from '../tripStore'
+import { swapGate } from '../swapGate'
 
 // Commodity items that should skip brand disambiguation when auto-assigned
 const COMMODITY_KEYWORDS = new Set([
@@ -67,7 +68,6 @@ interface UseChatStateOptions {
   setPendingImages: React.Dispatch<React.SetStateAction<string[]>>
   setFloatingLabels: React.Dispatch<React.SetStateAction<Array<{ text: string; key: number }>>>
   setShowDoneToast: React.Dispatch<React.SetStateAction<boolean>>
-  setShowFireworks: React.Dispatch<React.SetStateAction<boolean>>
   receiptInputRef: React.RefObject<HTMLInputElement | null>
   setEarningsTotalCents: React.Dispatch<React.SetStateAction<number>>
 }
@@ -92,6 +92,9 @@ export function useChatState(options: UseChatStateOptions) {
   // released). A ref, not chatLoading: Try again calls a send from an earlier
   // render, whose chatLoading is stale, so only this can stop a second send.
   const sendInFlightRef = useRef(false)
+  // Offer freshness of the last send: its answer (sync or by stream) may not
+  // show an offer if sponsored deals were turned off meanwhile (review #6).
+  const sendOfferStampRef = useRef(swapGate.stamp())
   useEffect(() => { if (!chatLoading) sendInFlightRef.current = false }, [chatLoading])
   // Optimistic "item arriving" rows: the typed items shown as shimmer ghosts
   // while the server parses. Render-only — never added to `items`, never
@@ -320,7 +323,7 @@ export function useChatState(options: UseChatStateOptions) {
       }
 
       // Store any pending swap offer
-      if (data.pending_swap) {
+      if (data.pending_swap && swapGate.isCurrent(sendOfferStampRef.current)) {
         const swap = data.pending_swap
         optRef.current.setSwapsByItemId(prev => ({ ...prev, [swap.item_id]: swap }))
         track('swap_offered', { deal_id: swap.deal_id, offer_brand: swap.offer_brand, discount_cents: swap.discount_cents })
@@ -576,6 +579,7 @@ export function useChatState(options: UseChatStateOptions) {
     let nudgeLive = true
     let keepLoading = false
     try {
+      sendOfferStampRef.current = swapGate.stamp()
       const payload = JSON.stringify({ text: chatPayloadText, images: chatPayloadImages })
 
       // Start 8-second timeout — if parse takes too long, show a helpful nudge with retry

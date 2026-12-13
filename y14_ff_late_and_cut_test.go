@@ -885,7 +885,8 @@ func TestY14_C_OtherDealTypesUnchanged(t *testing.T) {
 			}
 			for _, k := range keys {
 				switch k {
-				case "items", "skipped", "added", "action", "message", "swap_credits_cents", "updated":
+				// receipt_by is additive (lane swap-ux, review #1): every accept carries its deadline.
+				case "items", "skipped", "added", "action", "message", "swap_credits_cents", "updated", "receipt_by":
 				default:
 					t.Errorf("unexpected key %q in %s accept response", k, dealType)
 				}

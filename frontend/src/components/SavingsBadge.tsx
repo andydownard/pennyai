@@ -1,20 +1,22 @@
 import { FONT, FONT_LG, layout } from '../styles'
 
 /**
- * Header total: the amount alone, as in the Groflo prototype's Home header
- * (its label is empty). Potential savings, else earned, else $0.00.
+ * Home header amount: the available balance only (proven money past its hold,
+ * not yet paid; `available_cents` from GET /api/earnings). It never shows
+ * offers on screen or swaps just accepted, so its meaning never changes and
+ * nothing is counted before proof (FIX_LIST 46).
  */
-export function SavingsBadge({ potentialSavingsCents, earningsTotalCents, onOpen }: {
-  potentialSavingsCents: number
-  earningsTotalCents: number
+export function SavingsBadge({ availableCents, onOpen }: {
+  /** null: the balance not loaded. Shown as such, never as $0.00. */
+  availableCents: number | null
   onOpen: () => void
 }) {
-  const cents = potentialSavingsCents > 0 ? potentialSavingsCents : earningsTotalCents
+  const amount = availableCents === null ? 'Balance' : `$${(availableCents / 100).toFixed(2)}`
   return (
     <button
       type="button"
       onClick={onOpen}
-      aria-label={`View savings, $${(cents / 100).toFixed(2)}`}
+      aria-label={availableCents === null ? 'View balance, not loaded' : `View balance, ${amount} available`}
       style={{
         ...layout.column,
         marginLeft: 'auto',
@@ -32,7 +34,7 @@ export function SavingsBadge({ potentialSavingsCents, earningsTotalCents, onOpen
       }}
     >
       <b style={{ fontSize: FONT_LG, fontWeight: 600, color: 'var(--brand)', fontVariantNumeric: 'tabular-nums' }}>
-        ${(cents / 100).toFixed(2)}
+        {amount}
       </b>
     </button>
   )
