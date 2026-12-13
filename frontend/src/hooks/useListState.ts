@@ -1,28 +1,53 @@
 import { useState, useRef, useCallback, useEffect } from 'react'
-import { fetchAPI, fetchAction } from '../api'
+import { fetchAPI, fetchAction, fetchResult } from '../api'
 import { haptic } from '../haptics'
 import { track } from '../analytics'
 import type { ListItem } from '../components/ItemRow'
 import type { SwapOffer } from '../components/SwapCard'
 import type { ItemModification } from '../types'
 import type { SkippedItem } from './useSwapState'
+import { opStore, newOpId, overlayOps, queueScope, queueEpoch, clearOfflineQueue, type CheckOp } from '../offlineQueue'
 
-// --- Offline toggle queue types ---
-// The queue holds the state the shopper wants, never "flip it": the server owns the state, so a
-// replay after a housemate's tap, or a retry after a lost answer, must land on the same result.
-interface QueuedToggle {
-  itemId: number
-  checked: boolean
-}
-
-// PATCH /api/list/{id}/toggle or /urgent with the wanted state ({"checked": bool} / {"urgent": bool}).
+// PATCH /api/list/{id}/urgent with the wanted state ({"urgent": bool}).
 // With no body the server flips whatever it holds, which undoes a repeat or a second household member.
-function patchItemState(id: number, endpoint: 'toggle' | 'urgent', state: { checked: boolean } | { urgent: boolean }) {
+function patchItemState(id: number, endpoint: 'urgent', state: { urgent: boolean }) {
   return fetchAPI(`/api/list/${id}/${endpoint}`, {
     method: 'PATCH',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(state),
   })
+}
+
+// --- Durable check-off queue (FIX_LIST row 29, Build requirement 7) ---
+// Every check-off is a queued "set checked to X" operation (never "flip it": the server owns the
+// state), saved in IndexedDB before it is sent, so a reload or a dead zone in the store loses
+// nothing. It is sent at once and stays queued until the server acknowledges it.
+
+// How long to wait before trying a failed send again (also on 'online' and on returning to the tab).
+export const SYNC_RETRY_MS = 15_000
+// How long "All changes synced." stays up after the last queued change is acknowledged.
+export const SYNCED_NOTICE_MS = 4_000
+
+type SendOutcome =
+  | { kind: 'retry'; timer: boolean } // not acknowledged: keep it (timer: try again on a timer)
+  | { kind: 'item'; item: ListItem } // acknowledged (applied, duplicate or 409): the server's item
+  | { kind: 'gone' } // acknowledged as impossible (404 or another 4xx): drop it, reload the list
+
+async function sendCheckOp(op: CheckOp): Promise<SendOutcome> {
+  const body: Record<string, unknown> = { checked: op.checked, op_id: op.opId }
+  if (op.version !== undefined) body.version = op.version
+  const res = await fetchResult<ListItem | { item?: ListItem }>(`/api/list/${op.itemId}/toggle`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  })
+  // 401: the session handler has moved to sign-in. Keep the change for this account, without a
+  // timer; a different account signing in drops it (scope).
+  if (res.status === 401) return { kind: 'retry', timer: false }
+  if (res.status === 0 || res.status === 408 || res.status === 429 || res.status >= 500) return { kind: 'retry', timer: true }
+  if (res.ok && res.data && 'id' in res.data) return { kind: 'item', item: res.data as ListItem }
+  if (res.status === 409 && res.data && 'item' in res.data && res.data.item) return { kind: 'item', item: res.data.item }
+  return { kind: 'gone' }
 }
 
 // G28: a swiped-away item is hidden at once, but its DELETE waits this long so the shopper can undo.
@@ -48,6 +73,8 @@ interface PendingSwipeDelete {
 
 interface UseListStateOptions {
   currentUserId: string | null
+  // The shopper's household (from /auth/me). The check-off queue is kept per account and household.
+  householdId?: string | number | null
   // Callbacks
   showToast: (msg: string, type?: 'success' | 'error') => void
   showChimeIn: (msg: string, duration?: number) => void
@@ -92,14 +119,27 @@ export function useListState(options: UseListStateOptions) {
     }
   }, [])
 
-  // Ref mirror of isOffline for use in async handlers (avoids stale closures)
-  const isOfflineRef = useRef(isOffline)
-  isOfflineRef.current = isOffline
-
-  // --- Offline toggle queue (ephemeral — ref, not localStorage) ---
-  const toggleQueueRef = useRef<QueuedToggle[]>([])
+  // --- Durable check-off queue state ---
+  // opsRef is the queue in order; IndexedDB mirrors it. Scope is account and household: a change
+  // of either drops the queue.
+  const scope = queueScope(options.currentUserId, options.householdId)
+  const scopeRef = useRef(scope)
+  const opsRef = useRef<CheckOp[]>([])
   const [pendingToggleCount, setPendingToggleCount] = useState(0)
-  const replayingRef = useRef(false)
+  // The last send failed (network, 5xx, 429): the queue waits for the next try.
+  const [syncFailing, setSyncFailing] = useState(false)
+  // "All changes synced.": the queue had been waiting and the server has now acknowledged it all.
+  const [justSynced, setJustSynced] = useState(false)
+  const flushingRef = useRef(false)
+  const epochRef = useRef(queueEpoch())
+  // True from the moment the queue is seen waiting until the server has acknowledged all of it.
+  const waitingRef = useRef(false)
+  const retryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const syncedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const setOps = (next: CheckOp[]) => {
+    opsRef.current = next
+    setPendingToggleCount(next.length)
+  }
 
   // --- Core list state ---
   const [items, setItems] = useState<ListItem[]>([])
@@ -165,7 +205,8 @@ export function useListState(options: UseListStateOptions) {
       // A row the shopper swiped away stays hidden while its delete is pending or in flight, even
       // when a reload (an SSE list-update from a housemate) brings it back from the server.
       const hidden = hiddenIds()
-      const loaded = sortItems((Array.isArray(data) ? data as ListItem[] : []).filter(i => !hidden.has(i.id)))
+      // A queued check-off the server has not acknowledged yet stays shown as the shopper left it.
+      const loaded = overlayOps(sortItems((Array.isArray(data) ? data as ListItem[] : []).filter(i => !hidden.has(i.id))), opsRef.current)
       setItems(loaded)
       setExpandedDepts(prev => {
         if (prev.size > 0) return prev // preserve user's expand/collapse choices
@@ -279,103 +320,177 @@ export function useListState(options: UseListStateOptions) {
     }
   }
 
+  // --- Check-off: queue the wanted state, then send ---
+  const warnStore = (e: unknown) => console.warn('[offline-queue] storage failed:', e)
+
+  // The queue is now waiting (offline or a failed send). Penny says so once per wait.
+  const noteWaiting = () => {
+    if (waitingRef.current) return
+    waitingRef.current = true
+    setJustSynced(false)
+    optRef.current.typePennyHome("Changes will sync when you're back online.")
+  }
+
+  // Forget the queue held in memory (storage is handled by the caller).
+  const resetMemoryQueue = () => {
+    setOps([])
+    setSyncFailing(false)
+    waitingRef.current = false
+    epochRef.current = queueEpoch()
+  }
+
+  // The queue was cleared elsewhere (sign-out): drop the copy in memory too. True when it was.
+  const clearedElsewhere = () => {
+    if (epochRef.current === queueEpoch()) return false
+    resetMemoryQueue()
+    return true
+  }
+
+  // Show the server's item, with any change still queued for it on top.
+  const adopt = (item: ListItem) => {
+    setItems(prev => overlayOps(prev.map(i => (i.id === item.id ? item : i)), opsRef.current.filter(o => o.itemId === item.id)))
+  }
+
+  const scheduleRetry = () => {
+    if (retryTimerRef.current) return
+    retryTimerRef.current = setTimeout(() => {
+      retryTimerRef.current = null
+      void flushRef.current()
+    }, SYNC_RETRY_MS)
+  }
+
+  // Send queued changes one at a time, oldest first, until the queue is empty or a send fails.
+  // Only one flush runs at a time; a change queued meanwhile is picked up by the running one.
+  const flush = async () => {
+    if (flushingRef.current) return
+    flushingRef.current = true
+    let failed = false
+    let timer = false
+    let reload = false
+    try {
+      while (opsRef.current.length > 0) {
+        if (clearedElsewhere()) break
+        if (!navigator.onLine) { failed = true; break }
+        let op = opsRef.current[0]
+        if (!op.sent) {
+          // From now on the server may have it: a newer tap queues behind it, never replaces it.
+          op = { ...op, sent: true }
+          setOps(opsRef.current.map(o => (o.opId === op.opId ? op : o)))
+          await opStore().put(op).catch(warnStore)
+        }
+        const outcome = await sendCheckOp(op)
+        if (op.scope !== scopeRef.current) break // signed out or changed household meanwhile
+        if (outcome.kind === 'retry') { failed = true; timer = outcome.timer; break }
+        let rest = opsRef.current.filter(o => o.opId !== op.opId)
+        if (outcome.kind === 'item') {
+          // Changes queued after this one for the same item were made on top of it.
+          const v = outcome.item.version
+          rest = rest.map(o => (o.itemId === op.itemId && v !== undefined ? { ...o, version: v } : o))
+          setOps(rest)
+          for (const o of rest) if (o.itemId === op.itemId) void opStore().put(o).catch(warnStore)
+          adopt(outcome.item)
+        } else {
+          setOps(rest)
+          reload = true
+        }
+        await opStore().remove(op.opId).catch(warnStore)
+      }
+    } finally {
+      flushingRef.current = false
+    }
+    setSyncFailing(failed)
+    if (failed) {
+      if (opsRef.current.length > 0) noteWaiting()
+      if (timer) scheduleRetry()
+    } else if (opsRef.current.length === 0) {
+      if (waitingRef.current) {
+        waitingRef.current = false
+        setJustSynced(true)
+        if (syncedTimerRef.current) clearTimeout(syncedTimerRef.current)
+        syncedTimerRef.current = setTimeout(() => setJustSynced(false), SYNCED_NOTICE_MS)
+        optRef.current.typePennyHome('All caught up!')
+      }
+      setItems(prev => { checkAllDone(prev); return prev })
+    }
+    if (reload) reloadList().catch(() => {})
+  }
+  const flushRef = useRef(flush)
+  flushRef.current = flush
+
   // --- Toggle item checked ---
   const handleToggle = async (id: number) => {
     haptic.tap()
-    // Optimistically update UI immediately regardless of online/offline
-    const oldChecked = items.find(i => i.id === id)?.checked
-    // The state the shopper wants. It is what we show now and what we send: the server sets it
-    // (and answers with the item), so a repeat or a housemate's tap cannot undo it.
-    const want = !oldChecked
-    setItems(prev => prev.map(item => item.id === id ? { ...item, checked: want } : item))
+    const item = items.find(i => i.id === id)
+    if (!item) return
+    // The state the shopper wants. It is what we show now and what we send: the server sets it,
+    // so a repeat or a housemate's tap cannot undo it.
+    const want = !item.checked
+    setItems(prev => prev.map(i => (i.id === id ? { ...i, checked: want } : i)))
 
-    if (isOfflineRef.current) {
-      // Queue the wanted state for replay when back online. Last write wins per item: a newer tap
-      // replaces the queued state for that item. Two taps do not cancel out, because the item may
-      // have changed on the server meanwhile; the final state is replayed and the server sets it.
-      const wasEmpty = toggleQueueRef.current.length === 0
-      const entry: QueuedToggle = { itemId: id, checked: want }
-      const existing = toggleQueueRef.current.findIndex(q => q.itemId === id)
-      if (existing >= 0) {
-        toggleQueueRef.current[existing] = entry
-      } else {
-        toggleQueueRef.current.push(entry)
-      }
-      setPendingToggleCount(toggleQueueRef.current.length)
-      // Show Penny message only when the queue was empty (avoid toast storms)
-      if (wasEmpty) {
-        optRef.current.typePennyHome("Changes will sync when you're back online.")
-      }
-      return
+    // Last write wins for a change not sent yet. A change that may have reached the server is
+    // kept, and this one waits behind it.
+    clearedElsewhere()
+    const ops = opsRef.current
+    const idx = ops.findIndex(o => o.itemId === id && !o.sent)
+    const op: CheckOp = {
+      opId: newOpId(), scope: scopeRef.current, itemId: id, checked: want,
+      version: idx >= 0 ? ops[idx].version : item.version, queuedAt: Date.now(),
     }
-
-    try {
-      const data = await patchItemState(id, 'toggle', { checked: want })
-      if (data) {
-        const updated = data as ListItem
-        setItems(prev => { const next = prev.map(item => item.id === updated.id ? updated : item); checkAllDone(next); return next })
-      } else {
-        updateItem(id, { checked: oldChecked })
-        optRef.current.showToast('Couldn\'t update that item — please try again', 'error')
-      }
-    } catch {
-      updateItem(id, { checked: oldChecked })
-      optRef.current.showToast("Hmm, that change didn't stick. Try again?", 'error')
+    if (idx >= 0) {
+      const replaced = ops[idx]
+      setOps(ops.map((o, i) => (i === idx ? op : o)))
+      void opStore().remove(replaced.opId).catch(warnStore)
+    } else {
+      setOps([...ops, op])
     }
+    await opStore().put(op).catch(warnStore) // on disk before it is sent
+    if (!navigator.onLine) noteWaiting()
+    await flush()
   }
 
-  // --- Replay queued toggles when coming back online ---
-  const replayToggleQueue = useCallback(async () => {
-    if (replayingRef.current) return
-    const queue = [...toggleQueueRef.current]
-    if (queue.length === 0) return
-
-    replayingRef.current = true
-    let failures = 0
-
-    // Fire sequentially to avoid race conditions
-    for (const entry of queue) {
-      try {
-        const data = await patchItemState(entry.itemId, 'toggle', { checked: entry.checked })
-        if (data) {
-          const updated = data as ListItem
-          setItems(prev => prev.map(item => item.id === updated.id ? updated : item))
-          // Remove the entry that was sent. A newer state queued for the same item while this one
-          // was in flight replaced it in the queue, and stays.
-          toggleQueueRef.current = toggleQueueRef.current.filter(q => q !== entry)
-          setPendingToggleCount(toggleQueueRef.current.length)
-        } else {
-          failures++
-        }
-      } catch {
-        failures++
-      }
-    }
-
-    replayingRef.current = false
-
-    if (failures > 0 && toggleQueueRef.current.length > 0) {
-      optRef.current.showToast(
-        `${failures} change${failures > 1 ? 's' : ''} couldn't sync — they'll retry next time`,
-        'error'
-      )
-    } else if (failures === 0) {
-      optRef.current.typePennyHome('All caught up!')
-      // Check if all items done after sync
-      setItems(prev => { checkAllDone(prev); return prev })
-    }
+  // Drop the queue: sign-out, or a household change. Nothing in it is sent.
+  const dropOfflineQueue = useCallback(async () => {
+    await clearOfflineQueue()
+    resetMemoryQueue()
   }, []) // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Watch for online transition and replay
-  const wasOfflineRef = useRef(isOffline)
+  // A new account or household gets its own queue. Anything stored for another scope is dropped,
+  // never sent; this scope's changes come back from storage (a reload in the store) and are sent.
   useEffect(() => {
-    const wasOffline = wasOfflineRef.current
-    wasOfflineRef.current = isOffline
-    // Transition from offline -> online: replay queued toggles
-    if (wasOffline && !isOffline && toggleQueueRef.current.length > 0) {
-      replayToggleQueue()
+    scopeRef.current = scope
+    resetMemoryQueue()
+    if (!scope) return
+    let cancelled = false
+    opStore().all().then(async stored => {
+      for (const o of stored) if (o.scope !== scope) await opStore().remove(o.opId).catch(warnStore)
+      if (cancelled) return
+      const mine = stored.filter(o => o.scope === scope).sort((a, b) => a.queuedAt - b.queuedAt)
+      if (mine.length === 0) return
+      const known = new Set(opsRef.current.map(o => o.opId))
+      setOps([...mine.filter(o => !known.has(o.opId)), ...opsRef.current])
+      setItems(prev => overlayOps(prev, opsRef.current))
+      noteWaiting()
+      void flushRef.current()
+    }).catch(warnStore)
+    return () => { cancelled = true }
+  }, [scope]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Try again when the browser is back online or the shopper returns to the tab.
+  useEffect(() => {
+    const retry = () => { if (opsRef.current.length > 0) void flushRef.current() }
+    const onVisible = () => { if (document.visibilityState === 'visible') retry() }
+    window.addEventListener('online', retry)
+    document.addEventListener('visibilitychange', onVisible)
+    return () => {
+      window.removeEventListener('online', retry)
+      document.removeEventListener('visibilitychange', onVisible)
+      if (retryTimerRef.current) clearTimeout(retryTimerRef.current)
+      if (syncedTimerRef.current) clearTimeout(syncedTimerRef.current)
     }
-  }, [isOffline, replayToggleQueue])
+  }, [])
+
+  // Waiting: changes are queued and the phone is offline or the last send failed.
+  const syncWaiting = pendingToggleCount > 0 && (isOffline || syncFailing)
 
   // --- Toggle urgent ---
   const handleUrgentToggle = async (id: number) => {
@@ -569,8 +684,8 @@ export function useListState(options: UseListStateOptions) {
     newItemTimerRef,
     returnToReview, setReturnToReview,
     deptRefs,
-    // Offline toggle queue
-    pendingToggleCount,
+    // Durable check-off queue
+    pendingToggleCount, syncWaiting, justSynced, isOffline, dropOfflineQueue,
     // Utilities
     sortItems,
     updateItem,

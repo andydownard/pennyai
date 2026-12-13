@@ -26,6 +26,8 @@ export type ListItem = {
   // Who checked the item off (null when unchecked or unknown). Not shown yet.
   checked_by_id?: string | null
   checked_by_name?: string | null
+  // Counts changes to checked; the offline queue sends it back (Build requirement 7).
+  version?: number
 }
 
 interface ItemRowProps {
