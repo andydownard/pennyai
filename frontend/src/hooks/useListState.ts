@@ -720,11 +720,12 @@ export function useListState(options: UseListStateOptions) {
     })
   }
 
-  // Before sign-out, which reloads the page: send the queued check-offs now and
-  // report how many still wait (FIX_LIST row 25 review).
+  // Before sign-out, which reloads the page and then drops the queue: send the
+  // queued check-offs now (flush) and report how many still wait, so the shopper
+  // can choose before any are lost (FIX_LIST row 25 review).
   const syncPendingToggles = async (): Promise<number> => {
-    await replayToggleQueue()
-    return toggleQueueRef.current.length
+    await flushRef.current()
+    return opsRef.current.length
   }
 
   return {

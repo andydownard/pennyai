@@ -87,18 +87,26 @@ func initABTables(db dbExecer) error {
 	return nil
 }
 
-// abHouseholdRestart names the one-time data migration that restarted the A/B
-// tests live when assignment moved to households (FIX_LIST row 54; decided for
-// Andy 2026-12-13). Their events from the old per-person split are kept but
-// renamed (":old_split"), so they no longer count as the key metric, and the
-// measurement window starts again at the deploy.
-const abHouseholdRestart = "restart_ab_tests_household_split_2026_12_13"
+// abHouseholdSplit names the one-time data migration run when assignment moved
+// to households (FIX_LIST row 54; decided for Andy 2026-12-13), for the two
+// tests live then:
+//   - onboarding_v2 restarts: its measurement window starts again, and its
+//     events from the old per-person split are kept but renamed (":old_split"),
+//     so they no longer count as the key metric.
+//   - swap_cta_copy is paused: since PR 159 the swap card shows everyone the
+//     same words, so it measures nothing. A paused test serves no variant and
+//     records no events; its old events stay as they were.
+const abHouseholdSplit = "ab_tests_household_split_2026_12_13"
 
-func restartABTestsForHouseholdSplit(db *sql.DB) error {
-	return runDataMigrationOnce(db, abHouseholdRestart, `
-		WITH restarted AS (
+func startABHouseholdSplit(db *sql.DB) error {
+	return runDataMigrationOnce(db, abHouseholdSplit, `
+		WITH paused AS (
+			UPDATE ab_tests SET status = 'paused'
+			WHERE status = 'active' AND name = 'swap_cta_copy'
+			RETURNING name
+		), restarted AS (
 			UPDATE ab_tests SET created_at = NOW()
-			WHERE status = 'active' AND name IN ('onboarding_v2', 'swap_cta_copy')
+			WHERE status = 'active' AND name = 'onboarding_v2'
 			RETURNING name
 		)
 		UPDATE ab_events SET event = event || ':old_split'

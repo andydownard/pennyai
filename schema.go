@@ -808,8 +808,8 @@ func initDB(db *sql.DB) error {
 	if err := initABTables(db); err != nil {
 		log.Printf("WARNING: failed to init A/B tables: %v", err)
 	}
-	if err := restartABTestsForHouseholdSplit(db); err != nil {
-		log.Printf("WARNING: restarting the A/B tests for the household split failed: %v", err)
+	if err := startABHouseholdSplit(db); err != nil {
+		log.Printf("WARNING: the A/B household split migration failed: %v", err)
 	}
 
 	// =========================================================================
