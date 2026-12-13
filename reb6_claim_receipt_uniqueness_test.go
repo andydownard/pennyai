@@ -547,8 +547,8 @@ func TestG32_FullyFreeConcurrentAcceptsReserveBudgetAndVerifyPays(t *testing.T) 
 	var spent, reserved, rebates int
 	server.db.QueryRow("SELECT budget_spent_cents, budget_reserved_cents FROM brand_deals WHERE id = ?", dealID).Scan(&spent, &reserved)
 	server.db.QueryRow("SELECT COUNT(*) FROM swap_rebates WHERE deal_id = ?", dealID).Scan(&rebates)
-	if spent != 0 || reserved != 650 || rebates != 1 {
-		t.Fatalf("after accepts: spent %d reserved %d rebates %d, want 0, 650, 1", spent, reserved, rebates)
+	if spent != 150 || reserved != 500 || rebates != 1 {
+		t.Fatalf("after accepts: spent %d reserved %d rebates %d, want 150, 500, 1", spent, reserved, rebates)
 	}
 
 	var rebateID int

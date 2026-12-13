@@ -173,19 +173,19 @@ func (s *Server) handleSwapAction(w http.ResponseWriter, req ParseAndAddRequest,
 		}
 		swapEventID, _ := result.LastInsertId()
 
-		// fully_free deals debit nothing on accept: they reserve the most the
-		// rebate can cost (max rebate + platform fee) for 24 hours (REB-10), and
-		// verification moves the reservation to spent. The conditional UPDATE
-		// counts every live reservation, so a budget for one rebate takes one
-		// accept however many arrive at once.
+		// fully_free deals spend the $1.50 fee at accept and reserve only the
+		// most the rebate can cost for 24 hours (REB-10); verification moves the
+		// reservation to spent and expiry gives back only the rebate. The
+		// conditional UPDATE counts every live reservation, so a budget for one
+		// rebate takes one accept however many arrive at once.
 		isFullyFree := dealType == "fully_free"
 		reserveCents := 0
 		if isFullyFree {
-			reserveCents = maxRebateCents + swapAcceptFeeCents // the ledger fee (owner decision: $1.50)
+			reserveCents = maxRebateCents
 			result, err := tx.Exec(
-				`UPDATE brand_deals SET budget_reserved_cents = budget_reserved_cents + ?
+				`UPDATE brand_deals SET budget_reserved_cents = budget_reserved_cents + ?, budget_spent_cents = budget_spent_cents + ?
 				 WHERE id = ? AND (total_budget_cents = 0 OR budget_spent_cents + budget_reserved_cents + ? <= total_budget_cents)`,
-				reserveCents, req.SwapDealID, reserveCents,
+				reserveCents, swapAcceptFeeCents, req.SwapDealID, reserveCents+swapAcceptFeeCents,
 			)
 			if err != nil {
 				log.Printf("[swaps] failed to reserve deal %d budget: %v", req.SwapDealID, err)
@@ -335,10 +335,11 @@ func (s *Server) handleSwapAction(w http.ResponseWriter, req ParseAndAddRequest,
 		// reserved_until is on the database clock, the clock the sweep compares
 		// against; NULL when the rebate holds nothing.
 		if _, err := tx.Exec(
-			`INSERT INTO swap_rebates (user_id, swap_event_id, deal_id, amount_cents, status, reserved_cents, reserved_until)
-			 VALUES (?, ?, ?, ?, ?, ?, CASE WHEN ? > 0 THEN NOW() + make_interval(secs => ?) END)`,
+			`INSERT INTO swap_rebates (user_id, swap_event_id, deal_id, amount_cents, status, reserved_cents, reserved_until,
+			                           accept_fee_cents, fee_booked)
+			 VALUES (?, ?, ?, ?, ?, ?, CASE WHEN ? > 0 THEN NOW() + make_interval(secs => ?) END, ?, ?)`,
 			session.UserID, swapEventID, req.SwapDealID, rebateAmount, rebateStatus, reserveCents,
-			reserveCents, fullyFreeReservationTTL.Seconds(),
+			reserveCents, fullyFreeReservationTTL.Seconds(), swapAcceptFeeCents, 1,
 		); err != nil {
 			log.Printf("[swaps] failed to insert rebate: %v", err)
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to process swap"})

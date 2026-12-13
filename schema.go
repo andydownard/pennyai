@@ -1453,9 +1453,6 @@ func initDB(db *sql.DB) error {
 	} {
 		addColumnIfNotExists(db, "brand_deals", c.col, c.def)
 	}
-	// The fee is the ledger's $1.50 on every deal (owner decision); the column
-	// mirrors it so budget floors use the same number. Idempotent.
-	db.Exec("UPDATE brand_deals SET platform_fee_cents = $1 WHERE platform_fee_cents <> $1", swapAcceptFeeCents)
 	// swap_rebates: receipt verification fields for fully_free
 	for _, c := range []struct{ col, def string }{
 		{"verified_amount_cents", "INTEGER NOT NULL DEFAULT 0"},

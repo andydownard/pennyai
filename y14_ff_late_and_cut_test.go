@@ -239,11 +239,11 @@ func TestY14_A0_CrossUser(t *testing.T) {
 	// A's receipt run as B: B does not own it.
 	server.verifySwapPurchases(b.id, y14Receipt(t, server, a.id, "Acme Organic Milk", 450))
 
-	if r := y14LoadRebate(t, server, rebateA); r.status != "pending_purchase" || r.reserved != 650 {
-		t.Fatalf("A's rebate after B's scans: %+v, want pending_purchase holding 650", r)
+	if r := y14LoadRebate(t, server, rebateA); r.status != "pending_purchase" || r.reserved != 500 {
+		t.Fatalf("A's rebate after B's scans: %+v, want pending_purchase holding 500", r)
 	}
-	if m := reb10Deal(t, server, dealID); m.spent != 0 || m.reserved != 650 {
-		t.Errorf("deal money: spent %d reserved %d, want 0 and 650", m.spent, m.reserved)
+	if m := reb10Deal(t, server, dealID); m.spent != 150 || m.reserved != 500 {
+		t.Errorf("deal money: spent %d reserved %d, want 150 and 500", m.spent, m.reserved)
 	}
 	var claims int
 	server.db.QueryRow("SELECT COUNT(*) FROM swap_claims").Scan(&claims)
@@ -286,8 +286,8 @@ func y14LateRefused(t *testing.T, server *Server) (int, reb10Shopper, int) {
 	dealID := createFullyFreeDeal(t, server, "Acme", "Acme Organic Milk", "milk", 500, 1300)
 	s, rebateID := y14AcceptedRebate(t, server, dealID)
 	reb10Expire(t, server, rebateID)
-	// Others' paid swaps: 700 of the 1300 is spent.
-	server.db.Exec("UPDATE brand_deals SET budget_spent_cents = 700 WHERE id = ?", dealID)
+	// Others' paid swaps: 900 of the 1300 is spent: 400 free, short of the 500 rebate.
+	server.db.Exec("UPDATE brand_deals SET budget_spent_cents = 900 WHERE id = ?", dealID)
 	return dealID, s, rebateID
 }
 
@@ -298,7 +298,7 @@ func TestY14_A1_LateRefusalEndsRebate(t *testing.T) {
 	dealID, s, rebateID := y14LateRefused(t, server)
 	seedVerifiedReceiptClaim(t, server, s.id, rebateID, 500)
 	before := reb10Deal(t, server, dealID)
-	if before.reserved != 650 {
+	if before.reserved != 500 {
 		t.Fatalf("stale hold not counted: %+v", before)
 	}
 	code, body := reb10Verify(server, rebateID, s)
@@ -310,8 +310,8 @@ func TestY14_A1_LateRefusalEndsRebate(t *testing.T) {
 		t.Fatalf("rebate: %+v, want ended with no hold", r)
 	}
 	m := reb10Deal(t, server, dealID)
-	if m.spent != 700 || m.reserved != 0 {
-		t.Errorf("deal money: spent %d reserved %d, want 700 (unchanged) and 0 (stale 650 released)", m.spent, m.reserved)
+	if m.spent != 900 || m.reserved != 0 {
+		t.Errorf("deal money: spent %d reserved %d, want 900 (unchanged) and 0 (stale 500 released)", m.spent, m.reserved)
 	}
 	y14AssertInvariant(t, server, dealID)
 	var released *string
@@ -325,7 +325,7 @@ func TestY14_A1_LateRefusalEndsRebate(t *testing.T) {
 // money another shopper holds is untouched.
 func TestY14_A1_JobEndsRebateHeldByAnother(t *testing.T) {
 	server := newTestServer(t)
-	dealID := createFullyFreeDeal(t, server, "Acme", "Acme Organic Milk", "milk", 500, 650)
+	dealID := createFullyFreeDeal(t, server, "Acme", "Acme Organic Milk", "milk", 500, 800)
 	shoppers := reb10Shoppers(t, server, dealID, 2)
 	if code, body := reb10Accept(server, dealID, shoppers[0]); code != 201 {
 		t.Fatalf("accept 1: %d %v", code, body)
@@ -339,13 +339,13 @@ func TestY14_A1_JobEndsRebateHeldByAnother(t *testing.T) {
 	if r := y14LoadRebate(t, server, late); r.status != "ended" || r.reserved != 0 {
 		t.Fatalf("late rebate: %+v, want ended", r)
 	}
-	if m := reb10Deal(t, server, dealID); m.spent != 0 || m.reserved != 650 {
-		t.Errorf("deal money: spent %d reserved %d, want 0 and 650 (the other hold)", m.spent, m.reserved)
+	if m := reb10Deal(t, server, dealID); m.spent != 300 || m.reserved != 500 {
+		t.Errorf("deal money: spent %d reserved %d, want 300 and 500 (the other hold)", m.spent, m.reserved)
 	}
 	var other int
 	server.db.QueryRow("SELECT reserved_cents FROM swap_rebates WHERE user_id = ?", shoppers[1].id).Scan(&other)
-	if other != 650 {
-		t.Errorf("other shopper's hold %d, want 650", other)
+	if other != 500 {
+		t.Errorf("other shopper's hold %d, want 500", other)
 	}
 	y14AssertInvariant(t, server, dealID)
 }
@@ -389,8 +389,8 @@ func TestY14_A3_EndedIsTerminalAndFlipsOnce(t *testing.T) {
 			t.Errorf("round %d: %d refusals ended the rebate, want exactly 1 (codes %v)", round, refused, codes)
 		}
 		m := reb10Deal(t, server, dealID)
-		if m.spent != 700 || m.reserved != 0 {
-			t.Errorf("round %d: spent %d reserved %d, want 700 and 0", round, m.spent, m.reserved)
+		if m.spent != 900 || m.reserved != 0 {
+			t.Errorf("round %d: spent %d reserved %d, want 900 and 0", round, m.spent, m.reserved)
 		}
 		y14AssertInvariant(t, server, dealID)
 	}

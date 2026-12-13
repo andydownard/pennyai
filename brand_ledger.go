@@ -161,6 +161,25 @@ func initBrandLedgerSchema(db dbExecer) {
 	)`)
 	createIndexIfNotExists(db, "CREATE INDEX IF NOT EXISTS idx_receipt_uploads_user ON receipt_uploads(user_id)")
 	addColumnIfNotExists(db, "swap_rebates", "ended_reason", "TEXT NOT NULL DEFAULT ''")
+	// Accepted terms on the rebate: the fee charged at accept (-1: accepted
+	// before this, use the deal's stored fee) and whether the deal budget
+	// already spent it at accept (fully_free reserves only the rebate then).
+	addColumnIfNotExists(db, "swap_rebates", "accept_fee_cents", "INTEGER NOT NULL DEFAULT -1")
+	addColumnIfNotExists(db, "swap_rebates", "fee_booked", "INTEGER NOT NULL DEFAULT 0")
+	// A rebate_paid row is funded once the brand's collected deposits cover
+	// every fee and every earlier rebate (fees are collected first). Only a
+	// funded payment makes the shopper's rebate payable: Groflo never fronts
+	// brand money.
+	addColumnIfNotExists(db, "brand_transactions", "funded_at", "TIMESTAMPTZ DEFAULT NULL")
+	// One deposit attempt per brand and idempotency key.
+	db.Exec(`CREATE TABLE IF NOT EXISTS brand_deposit_requests (
+		brand_user_id INTEGER NOT NULL,
+		idem_key      TEXT NOT NULL,
+		amount_cents  INTEGER NOT NULL,
+		checkout_url  TEXT NOT NULL DEFAULT '',
+		created_at    TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+		PRIMARY KEY (brand_user_id, idem_key)
+	)`)
 }
 
 // ledgerDebit takes cents from the brand's balance in tx. With enforce, a
@@ -256,6 +275,9 @@ func ledgerSettle(tx *PGTx, swapEventID, provenCents int, enforce bool) (ledgerO
 		if _, err := tx.Exec("UPDATE brand_balance SET balance_cents = balance_cents + ? WHERE brand_user_id = ?", capCents-paid, brandUserID); err != nil {
 			return 0, 0, fmt.Errorf("return unused hold: %w", err)
 		}
+		if err := markFundedRebates(tx, brandUserID); err != nil {
+			return 0, 0, err
+		}
 		return ledgerPaid, paid, nil
 	}
 	// Expiry closed the hold first: pay late from the balance, or not at all.
@@ -271,7 +293,28 @@ func ledgerSettle(tx *PGTx, swapEventID, provenCents int, enforce bool) (ledgerO
 		}
 		return ledgerRefused, 0, nil
 	}
+	if err := markFundedRebates(tx, brandUserID); err != nil {
+		return 0, 0, err
+	}
 	return ledgerPaid, paid, nil
+}
+
+// markFundedRebates marks, inside q's transaction, every unfunded rebate_paid
+// row of the brand that its collected deposits now cover: deposits must cover
+// all fees first, then rebates in the order they were paid. Run after every
+// rebate payment and every deposit, so a rebate becomes payable as soon as
+// the brand's money for it has arrived.
+func markFundedRebates(q dbExecer, brandUserID int) error {
+	_, err := q.Exec(`UPDATE brand_transactions p SET funded_at = NOW()
+		WHERE p.brand_user_id = ? AND p.type = 'rebate_paid' AND p.funded_at IS NULL
+		  AND (SELECT COALESCE(SUM(d.amount_cents), 0) FROM brand_transactions d WHERE d.brand_user_id = p.brand_user_id AND d.type = 'deposit')
+		   >= (SELECT COALESCE(SUM(f.amount_cents), 0) FROM brand_transactions f WHERE f.brand_user_id = p.brand_user_id AND f.type = 'swap_fee')
+		    + (SELECT COALESCE(SUM(e.amount_cents), 0) FROM brand_transactions e WHERE e.brand_user_id = p.brand_user_id AND e.type = 'rebate_paid' AND e.id <= p.id)`,
+		brandUserID)
+	if err != nil {
+		return fmt.Errorf("mark funded rebates: %w", err)
+	}
+	return nil
 }
 
 // ledgerReleaseHold closes swapEventID's hold in full inside tx, if it is
@@ -305,6 +348,9 @@ func ledgerReleaseHold(tx *PGTx, swapEventID int, onlyExpired bool) (bool, error
 // release is its own transaction and closes the hold once. Returns how many
 // it released.
 func (s *Server) releaseExpiredLedgerHolds(brandUserID int) int {
+	if !s.moneyGuardsOK(nil) {
+		return 0
+	}
 	q := `SELECT h.swap_event_id FROM brand_transactions h WHERE ` + openHoldSQL + ` AND h.hold_expires_at <= NOW()
 		AND NOT ` + holdProtectedSQL("h.swap_event_id", "h.hold_expires_at")
 	args := []interface{}{}
@@ -366,6 +412,16 @@ func (s *Server) reconcileExpiredHolds(dealID int) {
 // funds, hold already released), the shopper's rebate is ended in tx with a
 // reason, so it is never paid.
 func (s *Server) settleSwapInTx(tx *PGTx, swapEventID int) (ledgerOutcome, error) {
+	// Lock the shopper's rebate first and require it is still pending: an
+	// ended (or paid) rebate never charges the brand.
+	var rebateID int
+	err := tx.QueryRow("SELECT id FROM swap_rebates WHERE swap_event_id = ? AND status = 'pending' FOR UPDATE", swapEventID).Scan(&rebateID)
+	if err == sql.ErrNoRows {
+		return ledgerAlready, nil
+	}
+	if err != nil {
+		return 0, fmt.Errorf("lock rebate: %w", err)
+	}
 	out, paid, err := ledgerSettle(tx, swapEventID, -1, s.config.BrandFundsRequired)
 	if err != nil {
 		return 0, err
@@ -392,17 +448,22 @@ func (s *Server) recordVerifiedClaim(receiptID, swapEventID, dealID int, userID,
 	if !s.moneyGuardsOK(nil) {
 		return 0, errors.New("money-critical indexes missing")
 	}
+	// Lapsed holds are released before any decision about this deal's money.
+	s.reconcileExpiredHolds(dealID)
 	tx, err := s.db.Begin()
 	if err != nil {
 		return 0, err
 	}
 	defer tx.Rollback()
+	// Proof is a priced line on a receipt that arrived at or after the
+	// acceptance; an unpriced line never consumes the swap's one claim.
 	res, err := tx.Exec(`INSERT INTO swap_claims (receipt_id, swap_event_id, deal_id, user_id, status, verified_at, payout_held_until, line_item_id)
 		SELECT ?, ?, ?, ?, 'verified', CURRENT_TIMESTAMP, ?, ?
 		WHERE EXISTS (SELECT 1 FROM receipts r JOIN swap_events se ON se.id = ? AND se.user_id = r.user_id
 		              WHERE r.id = ? AND `+receiptArrivalSQL("r")+` >= se.created_at)
+		  AND EXISTS (SELECT 1 FROM receipt_line_items li WHERE li.id = ? AND li.receipt_id = ? AND li.price_cents > 0)
 		ON CONFLICT DO NOTHING`,
-		receiptID, swapEventID, dealID, userID, payoutHeldUntil, lineItemID, swapEventID, receiptID)
+		receiptID, swapEventID, dealID, userID, payoutHeldUntil, lineItemID, swapEventID, receiptID, lineItemID, receiptID)
 	if err != nil {
 		return 0, err
 	}
@@ -410,11 +471,10 @@ func (s *Server) recordVerifiedClaim(receiptID, swapEventID, dealID int, userID,
 	if err != nil || n != 1 {
 		return n, err
 	}
-	var dealType string
-	if err := tx.QueryRow("SELECT deal_type FROM brand_deals WHERE id = ?", dealID).Scan(&dealType); err != nil {
-		return 0, err
-	}
-	if dealType != "fully_free" {
+	// Routed by the accepted terms, not the deal's type now: a fully_free
+	// acceptance has a pending_purchase rebate and is settled by its
+	// verification afterwards.
+	if !acceptedFullyFree(tx, swapEventID) {
 		if _, err := s.settleSwapInTx(tx, swapEventID); err != nil {
 			return 0, err
 		}
@@ -430,12 +490,13 @@ func (s *Server) onSwapPurchaseProven(userID string, swapEventID int) {
 	if !s.moneyGuardsOK(nil) {
 		return
 	}
-	var dealType string
-	if err := s.db.QueryRow(`SELECT bd.deal_type FROM swap_events se JOIN brand_deals bd ON bd.id = se.deal_id
-		WHERE se.id = ? AND se.user_id = ? AND se.action = 'accepted'`, swapEventID, userID).Scan(&dealType); err != nil {
+	var dealID int
+	if err := s.db.QueryRow(`SELECT deal_id FROM swap_events WHERE id = ? AND user_id = ? AND action = 'accepted'`,
+		swapEventID, userID).Scan(&dealID); err != nil {
 		return
 	}
-	if dealType == "fully_free" {
+	s.reconcileExpiredHolds(dealID)
+	if acceptedFullyFree(s.db, swapEventID) {
 		s.verifyFullyFreeRebatesForEvent(userID, swapEventID)
 		return
 	}
@@ -466,6 +527,9 @@ func (s *Server) onSwapPurchaseProven(userID string, swapEventID int) {
 // ended, or a fully_free rebate still pending_purchase. Returns how many it
 // tried.
 func (s *Server) retryProvenSettlements() int {
+	if !s.moneyGuardsOK(nil) {
+		return 0
+	}
 	rows, err := s.db.Query(`SELECT DISTINCT sc.swap_event_id, sc.user_id FROM swap_claims sc
 		WHERE sc.status = 'verified' AND (
 		  (EXISTS (SELECT 1 FROM brand_transactions h WHERE h.swap_event_id = sc.swap_event_id AND h.type = 'rebate_hold')
@@ -495,17 +559,30 @@ func (s *Server) retryProvenSettlements() int {
 	return len(todo)
 }
 
+// acceptedFullyFree reports whether the acceptance was a fully_free one: its
+// rebate is pending_purchase. (A settled one, either way, needs nothing more:
+// both settle paths act only on a rebate still pending.)
+func acceptedFullyFree(q dbExecer, swapEventID int) bool {
+	var n int
+	q.QueryRow("SELECT COUNT(*) FROM swap_rebates WHERE swap_event_id = ? AND status = 'pending_purchase'", swapEventID).Scan(&n)
+	return n > 0
+}
+
 // brandFunding is a brand's (or one deal's) money. Available is the stored
-// balance, what an accept checks; OwedCents is how far it is below zero.
+// balance, what an accept checks. Collected is what the brand deposited; owed
+// is what its fees and paid rebates exceed that by (collected from the next
+// deposit, fees first); unfunded rebates are not payable to shoppers yet.
 type brandFunding struct {
-	DepositedCents   int `json:"deposited_cents"`
-	SpentCents       int `json:"spent_cents"`
-	HeldCents        int `json:"held_cents"`
-	AvailableCents   int `json:"available_cents"`
-	OwedCents        int `json:"owed_cents"`
-	FeesCents        int `json:"fees_cents"`
-	RebatesPaidCents int `json:"rebates_paid_cents"`
-	ReleasedCents    int `json:"released_cents"`
+	DepositedCents       int `json:"deposited_cents"`
+	CollectedCents       int `json:"collected_cents"`
+	SpentCents           int `json:"spent_cents"`
+	HeldCents            int `json:"held_cents"`
+	AvailableCents       int `json:"available_cents"`
+	OwedCents            int `json:"owed_cents"`
+	UnfundedRebatesCents int `json:"unfunded_rebates_cents"`
+	FeesCents            int `json:"fees_cents"`
+	RebatesPaidCents     int `json:"rebates_paid_cents"`
+	ReleasedCents        int `json:"released_cents"`
 	// ledgerAvailable is what the entries derive; it equals AvailableCents
 	// for the whole brand (logged at boot when it does not).
 	ledgerAvailable int
@@ -527,9 +604,10 @@ func (s *Server) brandFundingTotals(brandUserID, dealID int) (brandFunding, erro
 		COALESCE(SUM(CASE WHEN h.type = 'swap_fee' THEN h.amount_cents END), 0),
 		COALESCE(SUM(CASE WHEN h.type = 'rebate_paid' THEN h.amount_cents END), 0),
 		COALESCE(SUM(CASE WHEN h.type = 'hold_release' THEN h.amount_cents END), 0),
-		COALESCE(SUM(CASE WHEN `+openHoldSQL+` THEN h.amount_cents END), 0)
+		COALESCE(SUM(CASE WHEN `+openHoldSQL+` THEN h.amount_cents END), 0),
+		COALESCE(SUM(CASE WHEN h.type = 'rebate_paid' AND h.funded_at IS NULL THEN h.amount_cents END), 0)
 		FROM brand_transactions h WHERE `+where, args...).
-		Scan(&f.DepositedCents, &f.FeesCents, &f.RebatesPaidCents, &f.ReleasedCents, &f.HeldCents)
+		Scan(&f.DepositedCents, &f.FeesCents, &f.RebatesPaidCents, &f.ReleasedCents, &f.HeldCents, &f.UnfundedRebatesCents)
 	if err != nil {
 		return f, err
 	}
@@ -541,8 +619,9 @@ func (s *Server) brandFundingTotals(brandUserID, dealID int) (brandFunding, erro
 		s.db.QueryRow("SELECT balance_cents FROM brand_balance WHERE brand_user_id = ?", brandUserID).Scan(&bal)
 		f.AvailableCents = int(bal.Int64)
 	}
-	if f.AvailableCents < 0 {
-		f.OwedCents = -f.AvailableCents
+	f.CollectedCents = f.DepositedCents
+	if owed := f.SpentCents - f.DepositedCents; owed > 0 {
+		f.OwedCents = owed
 	}
 	return f, nil
 }

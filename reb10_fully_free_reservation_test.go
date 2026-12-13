@@ -149,8 +149,8 @@ func TestREB10_ConcurrentAcceptsReserveOnlyWhatBudgetCovers(t *testing.T) {
 		t.Errorf("rows: %d rebates, %d accepted events, %d free items; want 1, 1, 1 (refused accepts write nothing)", rebates, accepted, freeItems)
 	}
 	m := reb10Deal(t, server, dealID)
-	if m.spent != 0 || m.reserved != 650 {
-		t.Errorf("deal money: spent %d reserved %d, want 0 and 650 (reserved, not spent)", m.spent, m.reserved)
+	if m.spent != 150 || m.reserved != 500 {
+		t.Errorf("deal money: spent %d reserved %d, want 150 (fee) and 500 (reserved, not spent)", m.spent, m.reserved)
 	}
 	if held := reb10HeldSum(t, server, dealID); held != m.reserved {
 		t.Errorf("rebate rows hold %d, deal says %d reserved", held, m.reserved)
@@ -172,14 +172,14 @@ func TestREB10_AcceptRefusedWhenReservationsFillBudget(t *testing.T) {
 	if err := server.db.QueryRow("SELECT reserved_cents, reserved_until FROM swap_rebates WHERE user_id = ?", shoppers[0].id).Scan(&held, &until); err != nil {
 		t.Fatalf("load reservation: %v", err)
 	}
-	if held != 650 {
-		t.Errorf("rebate holds %d, want 650 (500 rebate + 150 fee)", held)
+	if held != 500 {
+		t.Errorf("rebate holds %d, want 500 (the rebate; the fee is spent)", held)
 	}
 	if d := time.Until(until); d < 23*time.Hour || d > 25*time.Hour {
 		t.Errorf("reserved_until is %v from now, want 24h", d)
 	}
-	if m := reb10Deal(t, server, dealID); m.reserved != 1300 || m.spent != 0 {
-		t.Errorf("deal money: spent %d reserved %d, want 0 and 1300", m.spent, m.reserved)
+	if m := reb10Deal(t, server, dealID); m.reserved != 1000 || m.spent != 300 {
+		t.Errorf("deal money: spent %d reserved %d, want 300 and 1000", m.spent, m.reserved)
 	}
 }
 
@@ -302,11 +302,11 @@ func TestREB10_ExpiryReleasesExactlyOnce(t *testing.T) {
 	if heldExpired != 0 || releasedAt == nil {
 		t.Errorf("expired rebate: holds %d, released_at %v; want 0 and set", heldExpired, releasedAt)
 	}
-	if heldLive != 650 {
-		t.Errorf("live rebate holds %d, want 650 (never released early)", heldLive)
+	if heldLive != 500 {
+		t.Errorf("live rebate holds %d, want 500 (never released early)", heldLive)
 	}
-	if m := reb10Deal(t, server, dealID); m.reserved != 650 || m.spent != 0 {
-		t.Errorf("deal money: spent %d reserved %d, want 0 and 650", m.spent, m.reserved)
+	if m := reb10Deal(t, server, dealID); m.reserved != 500 || m.spent != 300 {
+		t.Errorf("deal money: spent %d reserved %d, want 300 and 500", m.spent, m.reserved)
 	}
 	// The rebate itself stays pending_purchase.
 	var status string
@@ -337,8 +337,8 @@ func TestREB10_ConcurrentSweepsReleaseOnce(t *testing.T) {
 	if total != 1 {
 		t.Errorf("concurrent sweeps released %d reservations, want 1", total)
 	}
-	if m := reb10Deal(t, server, dealID); m.reserved != 0 || m.spent != 0 {
-		t.Errorf("deal money: spent %d reserved %d, want 0 and 0", m.spent, m.reserved)
+	if m := reb10Deal(t, server, dealID); m.reserved != 0 || m.spent != 150 {
+		t.Errorf("deal money: spent %d reserved %d, want 150 (the fee stays spent) and 0", m.spent, m.reserved)
 	}
 }
 
@@ -413,7 +413,7 @@ func TestREB10_VerifyAfterExpiryWithFreeBudget(t *testing.T) {
 // and the other shopper's reservation is untouched.
 func TestREB10_VerifyAfterExpiryWhenBudgetReservedByAnother(t *testing.T) {
 	server := newTestServer(t)
-	dealID := createFullyFreeDeal(t, server, "Acme", "Acme Organic Milk", "milk", 500, 650)
+	dealID := createFullyFreeDeal(t, server, "Acme", "Acme Organic Milk", "milk", 500, 800)
 	shoppers := reb10Shoppers(t, server, dealID, 2)
 	if code, body := reb10Accept(server, dealID, shoppers[0]); code != 201 {
 		t.Fatalf("accept 1: %d %v", code, body)
@@ -436,13 +436,13 @@ func TestREB10_VerifyAfterExpiryWhenBudgetReservedByAnother(t *testing.T) {
 	if status != "ended" {
 		t.Errorf("late rebate status %q, want ended", status)
 	}
-	if m := reb10Deal(t, server, dealID); m.spent != 0 || m.reserved != 650 {
-		t.Errorf("deal money: spent %d reserved %d, want 0 and 650", m.spent, m.reserved)
+	if m := reb10Deal(t, server, dealID); m.spent != 300 || m.reserved != 500 {
+		t.Errorf("deal money: spent %d reserved %d, want 300 and 500", m.spent, m.reserved)
 	}
 	var otherHeld int
 	server.db.QueryRow("SELECT reserved_cents FROM swap_rebates WHERE user_id = ?", shoppers[1].id).Scan(&otherHeld)
-	if otherHeld != 650 {
-		t.Errorf("other shopper's reservation %d, want 650", otherHeld)
+	if otherHeld != 500 {
+		t.Errorf("other shopper's reservation %d, want 500", otherHeld)
 	}
 }
 
@@ -459,11 +459,11 @@ func TestREB10_CrossUserVerifyLeavesReservation(t *testing.T) {
 	if code, _ := reb10Verify(server, rebateID, shoppers[1]); code != http.StatusForbidden {
 		t.Fatalf("other user's verify: %d, want 403", code)
 	}
-	if m := reb10Deal(t, server, dealID); m.spent != 0 || m.reserved != 650 {
-		t.Errorf("deal money: spent %d reserved %d, want 0 and 650", m.spent, m.reserved)
+	if m := reb10Deal(t, server, dealID); m.spent != 150 || m.reserved != 500 {
+		t.Errorf("deal money: spent %d reserved %d, want 150 and 500", m.spent, m.reserved)
 	}
-	if held := reb10HeldSum(t, server, dealID); held != 650 {
-		t.Errorf("rebate rows hold %d, want 650", held)
+	if held := reb10HeldSum(t, server, dealID); held != 500 {
+		t.Errorf("rebate rows hold %d, want 500", held)
 	}
 }
 
@@ -503,8 +503,8 @@ func TestREB10_CrossBrandReservationsAndViews(t *testing.T) {
 		}
 		return 0, 0, false
 	}
-	if r, sp, ok := dealReserved(cookieA, dealA); !ok || r != 650 || sp != 0 {
-		t.Errorf("brand A deal view: reserved %v (present %v) spent %v, want 650 and 0", r, ok, sp)
+	if r, sp, ok := dealReserved(cookieA, dealA); !ok || r != 500 || sp != 150 {
+		t.Errorf("brand A deal view: reserved %v (present %v) spent %v, want 500 and 150", r, ok, sp)
 	}
 	if r, _, ok := dealReserved(cookieB, dealB); !ok || r != 0 {
 		t.Errorf("brand B deal view: reserved %v (present %v), want 0", r, ok)
@@ -521,8 +521,8 @@ func TestREB10_CrossBrandReservationsAndViews(t *testing.T) {
 		return parseJSON(rr)
 	}
 	a, b := dash(cookieA), dash(cookieB)
-	if a["total_reserved_cents"] != float64(650) || a["total_spent_cents"] != float64(0) {
-		t.Errorf("brand A dashboard: reserved %v spent %v, want 650 and 0", a["total_reserved_cents"], a["total_spent_cents"])
+	if a["total_reserved_cents"] != float64(500) || a["total_spent_cents"] != float64(150) {
+		t.Errorf("brand A dashboard: reserved %v spent %v, want 500 and 150", a["total_reserved_cents"], a["total_spent_cents"])
 	}
 	if b["total_reserved_cents"] != float64(0) {
 		t.Errorf("brand B dashboard: reserved %v, want 0", b["total_reserved_cents"])
@@ -560,8 +560,8 @@ func TestREB10_AdminViewsShowReserved(t *testing.T) {
 	for _, d := range deals {
 		if int(d["id"].(float64)) == dealID {
 			found = true
-			if d["budget_reserved_cents"] != float64(650) || d["budget_spent_cents"] != float64(0) {
-				t.Errorf("admin deal: reserved %v spent %v, want 650 and 0", d["budget_reserved_cents"], d["budget_spent_cents"])
+			if d["budget_reserved_cents"] != float64(500) || d["budget_spent_cents"] != float64(150) {
+				t.Errorf("admin deal: reserved %v spent %v, want 500 and 150", d["budget_reserved_cents"], d["budget_spent_cents"])
 			}
 		}
 	}
@@ -573,8 +573,8 @@ func TestREB10_AdminViewsShowReserved(t *testing.T) {
 	if rr.Code != 200 {
 		t.Fatalf("admin dashboard: %d %s", rr.Code, rr.Body.String())
 	}
-	if got := parseJSON(rr)["fully_free_reserved_cents"]; got != float64(650) {
-		t.Errorf("admin dashboard fully_free_reserved_cents: %v, want 650", got)
+	if got := parseJSON(rr)["fully_free_reserved_cents"]; got != float64(500) {
+		t.Errorf("admin dashboard fully_free_reserved_cents: %v, want 500", got)
 	}
 }
 
@@ -650,8 +650,8 @@ func TestREB10_LegacyPendingRebatesHaveNoReservation(t *testing.T) {
 	if code, body := reb10Verify(server, legacyID, shoppers[0]); code != 400 {
 		t.Fatalf("legacy verify against a reserved budget: %d %v, want 400", code, body)
 	}
-	if m := reb10Deal(t, server, dealID); m.spent != 0 || m.reserved != 650 {
-		t.Errorf("deal money: spent %d reserved %d, want 0 and 650", m.spent, m.reserved)
+	if m := reb10Deal(t, server, dealID); m.spent != 150 || m.reserved != 500 {
+		t.Errorf("deal money: spent %d reserved %d, want 150 and 500", m.spent, m.reserved)
 	}
 }
 
@@ -685,8 +685,8 @@ func TestREB10_OtherDealsAndUnlimitedBudget(t *testing.T) {
 			t.Fatalf("unlimited accept %d: %d %v", i, code, body)
 		}
 	}
-	if m := reb10Deal(t, server, dealID); m.reserved != 1950 || m.spent != 0 {
-		t.Errorf("unlimited deal: spent %d reserved %d, want 0 and 1950", m.spent, m.reserved)
+	if m := reb10Deal(t, server, dealID); m.reserved != 1500 || m.spent != 450 {
+		t.Errorf("unlimited deal: spent %d reserved %d, want 450 and 1500", m.spent, m.reserved)
 	}
 
 	var skuID int

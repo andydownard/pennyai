@@ -357,7 +357,7 @@ func TestBrandPortal_Deposit(t *testing.T) {
 	// Deposit $100 (10000 cents)
 	rr := doRequest(server.handleBrandDeposit, "POST", "/brand/deposit", map[string]interface{}{
 		"amount_cents": 10000,
-		"stripe_token": "tok_test_abc123",
+		"idempotency_key": "tok_test_abc123",
 	}, []*http.Cookie{cookie})
 	if rr.Code != http.StatusOK {
 		t.Fatalf("Deposit: expected 200, got %d: %s", rr.Code, rr.Body.String())
@@ -378,7 +378,7 @@ func TestBrandPortal_Deposit(t *testing.T) {
 	// Deposit another $50 (5000 cents) and verify cumulative
 	doRequest(server.handleBrandDeposit, "POST", "/brand/deposit", map[string]interface{}{
 		"amount_cents": 5000,
-		"stripe_token": "tok_test_def456",
+		"idempotency_key": "tok_test_def456",
 	}, []*http.Cookie{cookie})
 
 	rr = doRequest(server.handleBrandMe, "GET", "/brand/me", nil, []*http.Cookie{cookie})
@@ -396,7 +396,7 @@ func TestBrandPortal_DepositMinimum(t *testing.T) {
 	// Try to deposit $49.99 (4999 cents) - below $50 minimum
 	rr := doRequest(server.handleBrandDeposit, "POST", "/brand/deposit", map[string]interface{}{
 		"amount_cents": 4999,
-		"stripe_token": "tok_test_small",
+		"idempotency_key": "tok_test_small",
 	}, []*http.Cookie{cookie})
 	if rr.Code != http.StatusBadRequest {
 		t.Errorf("Deposit below minimum: expected 400, got %d: %s", rr.Code, rr.Body.String())
@@ -417,7 +417,7 @@ func TestBrandPortal_DepositMinimum(t *testing.T) {
 	// Deposit exactly $50 (5000 cents) should succeed
 	rr = doRequest(server.handleBrandDeposit, "POST", "/brand/deposit", map[string]interface{}{
 		"amount_cents": 5000,
-		"stripe_token": "tok_test_exact",
+		"idempotency_key": "tok_test_exact",
 	}, []*http.Cookie{cookie})
 	if rr.Code != http.StatusOK {
 		t.Errorf("Deposit at minimum: expected 200, got %d", rr.Code)

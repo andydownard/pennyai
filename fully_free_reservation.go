@@ -58,6 +58,9 @@ const fullyFreeReservationSweepEvery = 5 * time.Minute
 // released concurrently fails the re-check and is skipped. Returns the number
 // released. Safe to run any number of times, concurrently.
 func (s *Server) releaseExpiredFullyFreeReservations(dealID int) int {
+	if !s.moneyGuardsOK(nil) {
+		return 0
+	}
 	// A lapsed hold whose shopper sent a receipt before it lapsed, and that
 	// receipt is still being read, is kept until the read resolves (release
 	// review #4).

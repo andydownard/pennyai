@@ -167,10 +167,10 @@ type ffVerifyResult struct {
 // status = 'pending_purchase', so concurrent callers verify or end it once.
 func (s *Server) verifyFullyFreeRebate(userID string, rebateID int) (ffVerifyResult, error) {
 	var rebateUserID, rebateStatus string
-	var dealID, swapEventID, acceptedCapCents int
+	var dealID, swapEventID, acceptedCapCents, acceptFeeCents, feeBooked int
 	err := s.db.QueryRow(
-		"SELECT user_id, deal_id, status, swap_event_id, amount_cents FROM swap_rebates WHERE id = ?", rebateID,
-	).Scan(&rebateUserID, &dealID, &rebateStatus, &swapEventID, &acceptedCapCents)
+		"SELECT user_id, deal_id, status, swap_event_id, amount_cents, accept_fee_cents, fee_booked FROM swap_rebates WHERE id = ?", rebateID,
+	).Scan(&rebateUserID, &dealID, &rebateStatus, &swapEventID, &acceptedCapCents, &acceptFeeCents, &feeBooked)
 	if err == sql.ErrNoRows {
 		return ffVerifyResult{outcome: ffNotFound}, nil
 	}
@@ -186,16 +186,22 @@ func (s *Server) verifyFullyFreeRebate(userID string, rebateID int) (ffVerifyRes
 		return ffVerifyResult{outcome: ffNotPending}, nil
 	}
 
+	// The terms are the ones accepted: a pending_purchase rebate is a
+	// fully_free acceptance whatever the deal says now, its cap is the
+	// rebate row's amount, and its fee is the one recorded at accept.
 	var maxRebateCents, platformFeeCents, budgetTotal int
-	var dealType, offerBrand, offerProduct string
+	var offerBrand, offerProduct string
 	if err := s.db.QueryRow(
-		"SELECT deal_type, max_rebate_cents, platform_fee_cents, total_budget_cents, offer_brand, offer_product FROM brand_deals WHERE id = ?",
+		"SELECT max_rebate_cents, platform_fee_cents, total_budget_cents, offer_brand, offer_product FROM brand_deals WHERE id = ?",
 		dealID,
-	).Scan(&dealType, &maxRebateCents, &platformFeeCents, &budgetTotal, &offerBrand, &offerProduct); err != nil {
+	).Scan(&maxRebateCents, &platformFeeCents, &budgetTotal, &offerBrand, &offerProduct); err != nil {
 		return ffVerifyResult{}, fmt.Errorf("load deal: %w", err)
 	}
-	if dealType != "fully_free" {
-		return ffVerifyResult{outcome: ffNotFullyFree}, nil
+	if acceptedCapCents > 0 {
+		maxRebateCents = acceptedCapCents
+	}
+	if acceptFeeCents >= 0 {
+		platformFeeCents = acceptFeeCents
 	}
 
 	// Server proof of purchase (REB-5): the cheapest qualifying line on a
@@ -208,15 +214,15 @@ func (s *Server) verifyFullyFreeRebate(userID string, rebateID int) (ffVerifyRes
 		return ffVerifyResult{outcome: ffNoProof}, nil
 	}
 	actualRebate := receiptPrice
-	// The cap is the one accepted (the rebate row's amount, set at accept),
-	// not whatever the deal says now (review: immutable acceptance terms).
-	if acceptedCapCents > 0 && acceptedCapCents < maxRebateCents {
-		maxRebateCents = acceptedCapCents
-	}
 	if actualRebate > maxRebateCents {
 		actualRebate = maxRebateCents
 	}
-	totalDebit := actualRebate + swapAcceptFeeCents // the ledger fee, as at accept
+	// The fee was spent at accept on current rebates; a rebate accepted
+	// before that holds it in its reservation, at the fee it was accepted at.
+	totalDebit := actualRebate
+	if feeBooked == 0 {
+		totalDebit += platformFeeCents
+	}
 
 	if !s.moneyGuardsOK(nil) {
 		return ffVerifyResult{}, errors.New("money-critical indexes missing")

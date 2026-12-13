@@ -630,10 +630,12 @@ const payableRebateSQL = `(((sr.status = 'pending' AND EXISTS (SELECT 1 FROM swa
 	AND sc.payout_held_until IS NOT NULL AND sc.payout_held_until <= NOW()))
 	OR (sr.status = 'verified' AND sr.verified_at IS NOT NULL AND sr.verified_at <= ?))
 	AND (NOT EXISTS (SELECT 1 FROM brand_transactions bh WHERE bh.swap_event_id = sr.swap_event_id AND bh.type = 'rebate_hold')
-	     OR EXISTS (SELECT 1 FROM brand_transactions bp WHERE bp.swap_event_id = sr.swap_event_id AND bp.type = 'rebate_paid')))`
+	     OR EXISTS (SELECT 1 FROM brand_transactions bp WHERE bp.swap_event_id = sr.swap_event_id AND bp.type = 'rebate_paid'
+	                AND bp.funded_at IS NOT NULL)))`
 // The last clause: a rebate whose acceptance holds brand money is payable only
-// once the brand has paid it (a rebate_paid ledger row). A shopper is never
-// paid what the brand did not pay.
+// once the brand has paid it from collected deposits (a funded rebate_paid
+// ledger row). Groflo never fronts brand money: while the brand owes, the
+// rebate stays coming, and it becomes payable when a deposit covers it.
 
 // rebateHoldCutoff returns the latest verified_at that is past the hold, in
 // the format handleFullyFreeVerify writes.
@@ -722,6 +724,9 @@ func (s *Server) handleAdminPayouts(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, payouts)
 
 	case http.MethodPost:
+		if !s.moneyGuardsOK(w) {
+			return
+		}
 		if checkRateLimitBucket(&adminPayoutLimiter, adminPayoutKey{s, admin.UserID}, adminPayoutWindow, adminPayoutMax) {
 			writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "Too many payout requests. Try again later."})
 			return

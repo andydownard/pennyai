@@ -45,8 +45,8 @@ func TestREB5_VerifyWithoutReceiptClaimRejected(t *testing.T) {
 	if status != "pending_purchase" {
 		t.Errorf("rebate status: got %q, want pending_purchase", status)
 	}
-	if spent != 0 {
-		t.Errorf("budget_spent_cents: got %d, want 0", spent)
+	if spent != 150 {
+		t.Errorf("budget_spent_cents: got %d, want 150 (the accept's fee only)", spent)
 	}
 }
 
@@ -108,8 +108,8 @@ func TestREB5_VerifyRejectsClaimWithoutMatchingLine(t *testing.T) {
 		t.Fatalf("verify with no matching line: got %d %v, want 409", code, body)
 	}
 	status, spent, _ := reb5State(t, server, dealID, rebateID)
-	if status != "pending_purchase" || spent != 0 {
-		t.Errorf("state changed: status %q spent %d, want pending_purchase 0", status, spent)
+	if status != "pending_purchase" || spent != 150 {
+		t.Errorf("state changed: status %q spent %d, want pending_purchase 150 (the accept's fee)", status, spent)
 	}
 }
 
@@ -125,8 +125,8 @@ func TestREB5_VerifyIgnoresAnotherUsersClaim(t *testing.T) {
 		t.Fatalf("verify with only another user's claim: got %d %v, want 409", code, body)
 	}
 	status, spent, _ := reb5State(t, server, dealID, rebateID)
-	if status != "pending_purchase" || spent != 0 {
-		t.Errorf("state changed: status %q spent %d, want pending_purchase 0", status, spent)
+	if status != "pending_purchase" || spent != 150 {
+		t.Errorf("state changed: status %q spent %d, want pending_purchase 150 (the accept's fee)", status, spent)
 	}
 }
 
@@ -176,8 +176,8 @@ func TestREB5_VerifyOtherUsersRebateForbidden(t *testing.T) {
 		t.Fatalf("user-2 verifying user-1's rebate: got %d %v, want 403", code, body)
 	}
 	status, spent, _ := reb5State(t, server, dealID, rebateID)
-	if status != "pending_purchase" || spent != 0 {
-		t.Errorf("state changed: status %q spent %d, want pending_purchase 0", status, spent)
+	if status != "pending_purchase" || spent != 150 {
+		t.Errorf("state changed: status %q spent %d, want pending_purchase 150 (the accept's fee)", status, spent)
 	}
 }
 
@@ -191,8 +191,8 @@ func TestREB5_VerifyRequiresSession(t *testing.T) {
 		t.Fatalf("no session: got %d, want 401", code)
 	}
 	status, spent, _ := reb5State(t, server, dealID, rebateID)
-	if status != "pending_purchase" || spent != 0 {
-		t.Errorf("state changed: status %q spent %d, want pending_purchase 0", status, spent)
+	if status != "pending_purchase" || spent != 150 {
+		t.Errorf("state changed: status %q spent %d, want pending_purchase 150 (the accept's fee)", status, spent)
 	}
 }
 

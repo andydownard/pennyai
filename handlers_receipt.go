@@ -411,7 +411,7 @@ func (s *Server) verifySwapPurchases(userID string, receiptID int) int {
 func (s *Server) verifyFullyFreeRebatesForEvent(userID string, swapEventID int) {
 	rows, err := s.db.Query(
 		`SELECT sr.id FROM swap_rebates sr JOIN brand_deals bd ON bd.id = sr.deal_id
-		 WHERE sr.swap_event_id = ? AND sr.user_id = ? AND sr.status = 'pending_purchase' AND bd.deal_type = 'fully_free'`,
+		 WHERE sr.swap_event_id = ? AND sr.user_id = ? AND sr.status = 'pending_purchase'`,
 		swapEventID, userID)
 	if err != nil {
 		log.Printf("[receipt] fully_free rebate lookup for swap event %d failed: %v", swapEventID, err)

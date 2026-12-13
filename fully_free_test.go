@@ -61,11 +61,12 @@ func TestFullyFree_AcceptNoBudgetDebit(t *testing.T) {
 		t.Errorf("expected action swap_accepted, got %s", resp.Action)
 	}
 
-	// Key assertion: budget should NOT be debited on accept for fully_free
+	// Key assertion: on accept a fully_free deal spends only the $1.50 fee;
+	// the rebate is reserved, not spent.
 	var spent int
 	server.db.QueryRow("SELECT budget_spent_cents FROM brand_deals WHERE id = ?", dealID).Scan(&spent)
-	if spent != 0 {
-		t.Errorf("expected budget_spent_cents 0 (no debit on accept for fully_free), got %d", spent)
+	if spent != 150 {
+		t.Errorf("expected budget_spent_cents 150 (the fee only on accept for fully_free), got %d", spent)
 	}
 
 	// Verify rebate was created with 'pending_purchase' status

@@ -217,6 +217,11 @@ func (s *Server) creditTestDepositToDeal(brandUserID string, amountCents, dealID
 		VALUES (?, 'deposit', ?, 'Balance deposit (test)', '', NULLIF(?, 0))`, brandUserID, amountCents, dealID); err != nil {
 		return fmt.Errorf("recording ledger row: %w", err)
 	}
+	if id, err := strconv.Atoi(brandUserID); err == nil {
+		if err := markFundedRebates(tx, id); err != nil {
+			return err
+		}
+	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("committing deposit: %w", err)
 	}
@@ -242,13 +247,13 @@ func (s *Server) handleBrandDeposit(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		AmountCents    int    `json:"amount_cents"`
 		DealID         int    `json:"deal_id"`         // optional: the deal this deposit funds (statement attribution)
-		IdempotencyKey string `json:"idempotency_key"` // optional; the Idempotency-Key header wins
+		IdempotencyKey string `json:"idempotency_key"` // the Idempotency-Key header wins; one is required
 	}
 	if !decodeJSON(w, r, &req) {
 		return
 	}
-	// One deposit per brand and key: a replayed request reuses Stripe's
-	// session (Stripe idempotency) or, in TEST_MODE, credits once.
+	// One deposit per brand and key (required below): a replayed request gets
+	// the same Checkout session, or in TEST_MODE credits once.
 	idemKey := strings.TrimSpace(r.Header.Get("Idempotency-Key"))
 	if idemKey == "" {
 		idemKey = strings.TrimSpace(req.IdempotencyKey)
@@ -270,6 +275,37 @@ func (s *Server) handleBrandDeposit(w http.ResponseWriter, r *http.Request) {
 	// If Stripe is configured, create a Checkout Session (redirect flow).
 	// Otherwise, fall back to direct credit (dev/test mode).
 	if s.config.StripeSecretKey != "" {
+		if idemKey == "" {
+			writeBadRequest(w, "Idempotency-Key is required")
+			return
+		}
+		// Claim the key first. A replay returns the session already made; a
+		// replay while the first is still talking to Stripe is a conflict.
+		res, err := s.db.Exec(`INSERT INTO brand_deposit_requests (brand_user_id, idem_key, amount_cents)
+			VALUES (?, ?, ?) ON CONFLICT DO NOTHING`, bs.BrandUserID, idemKey, req.AmountCents)
+		if err != nil {
+			dbError(w, err, "Failed to start deposit")
+			return
+		}
+		if n, _ := res.RowsAffected(); n != 1 {
+			var url string
+			var amount int
+			s.db.QueryRow("SELECT checkout_url, amount_cents FROM brand_deposit_requests WHERE brand_user_id = ? AND idem_key = ?",
+				bs.BrandUserID, idemKey).Scan(&url, &amount)
+			if url == "" || amount != req.AmountCents {
+				writeConflict(w, "This deposit is already in progress.")
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]interface{}{"checkout_url": url})
+			return
+		}
+		released := false
+		release := func() {
+			if !released {
+				released = true
+				s.db.Exec("DELETE FROM brand_deposit_requests WHERE brand_user_id = ? AND idem_key = ? AND checkout_url = ''", bs.BrandUserID, idemKey)
+			}
+		}
 		// Stripe returns to the live app host (FIX_LIST 42): brands.groflo.io
 		// has no host. The Origin header is not trusted for this.
 		baseURL := brandDepositReturnURL(s.config)
@@ -277,13 +313,12 @@ func (s *Server) handleBrandDeposit(w http.ResponseWriter, r *http.Request) {
 
 		httpReq, _ := http.NewRequest("POST", "https://api.stripe.com/v1/checkout/sessions", strings.NewReader(form.Encode()))
 		httpReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-		if idemKey != "" {
-			httpReq.Header.Set("Idempotency-Key", "groflo-deposit-"+bs.BrandUserID+"-"+idemKey)
-		}
+		httpReq.Header.Set("Idempotency-Key", "groflo-deposit-"+bs.BrandUserID+"-"+idemKey)
 		httpReq.SetBasicAuth(s.config.StripeSecretKey, "")
 
 		resp, err := stripeHTTPClient.Do(httpReq)
 		if err != nil {
+			release()
 			log.Printf("[stripe] checkout session request failed: %v", err)
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Payment service unavailable"})
 			return
@@ -295,11 +330,13 @@ func (s *Server) handleBrandDeposit(w http.ResponseWriter, r *http.Request) {
 			URL string `json:"url"`
 		}
 		if err := json.NewDecoder(resp.Body).Decode(&session); err != nil || session.URL == "" {
+			release()
 			log.Printf("[stripe] failed to parse checkout session response (status %d): %v", resp.StatusCode, err)
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Payment service error"})
 			return
 		}
 
+		s.db.Exec("UPDATE brand_deposit_requests SET checkout_url = ? WHERE brand_user_id = ? AND idem_key = ?", session.URL, bs.BrandUserID, idemKey)
 		log.Printf("[brand-portal] created Stripe checkout session %s for brand user %s (%d cents)", session.ID, bs.BrandUserID, req.AmountCents)
 		writeJSON(w, http.StatusOK, map[string]interface{}{
 			"checkout_url": session.URL,
@@ -315,15 +352,14 @@ func (s *Server) handleBrandDeposit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Test-only fallback: credit directly, balance and ledger in one transaction.
-	var err error
-	if idemKey != "" {
-		// The key is the deposit's unique id, so a replay credits nothing more.
-		err = s.creditBrandDeposit(bs.BrandUserID, "test:"+bs.BrandUserID+":"+idemKey, req.AmountCents, req.DealID)
-	} else {
-		err = s.creditTestDepositToDeal(bs.BrandUserID, req.AmountCents, req.DealID)
+	// Test-only fallback: credit directly, balance and ledger in one
+	// transaction. The key is the deposit's unique id, so a replay credits
+	// nothing more.
+	if idemKey == "" {
+		writeBadRequest(w, "Idempotency-Key is required")
+		return
 	}
-	if err != nil {
+	if err := s.creditBrandDeposit(bs.BrandUserID, "test:"+bs.BrandUserID+":"+idemKey, req.AmountCents, req.DealID); err != nil {
 		log.Printf("[brand-portal] test deposit for brand user %s failed: %v", bs.BrandUserID, err)
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to process deposit"})
 		return
@@ -520,6 +556,13 @@ func (s *Server) creditBrandDeposit(brandUserID, stripeID string, amountCents, d
 	}
 	if credited != 1 {
 		return fmt.Errorf("balance credit affected %d rows, want 1", credited)
+	}
+	// Owed fees first, then owed rebates: anything this deposit now covers
+	// becomes payable to its shopper.
+	if id, err := strconv.Atoi(brandUserID); err == nil {
+		if err := markFundedRebates(tx, id); err != nil {
+			return err
+		}
 	}
 
 	if err := tx.Commit(); err != nil {

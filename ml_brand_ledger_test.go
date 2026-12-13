@@ -79,6 +79,25 @@ func mlEventID(t *testing.T, server *Server, dealID int, userID string) int {
 	return mlCount(t, server, "SELECT id FROM swap_events WHERE deal_id = ? AND user_id = ? AND action = 'accepted'", dealID, userID)
 }
 
+var mlDepositSeq int64
+
+// depositBody is a deposit request with a fresh idempotency key, which the
+// server requires.
+func depositBody(amountCents int) map[string]interface{} {
+	return map[string]interface{}{"amount_cents": amountCents, "idempotency_key": fmt.Sprintf("test-%d", atomic.AddInt64(&mlDepositSeq, 1))}
+}
+
+// mlLine adds a receipt line at priceCents and returns its id.
+func mlLine(t *testing.T, server *Server, receiptID, priceCents int) int {
+	t.Helper()
+	var id int
+	if err := server.db.QueryRow(`INSERT INTO receipt_line_items (receipt_id, raw_text, price_cents, matched_name, confidence)
+		VALUES (?, 'Acme Organic Milk', ?, 'Acme Organic Milk', 'high') RETURNING id`, receiptID, priceCents).Scan(&id); err != nil {
+		t.Fatalf("insert line: %v", err)
+	}
+	return id
+}
+
 // mlProve records the verified claim the receipt pipeline writes for ev.
 func mlProve(t *testing.T, server *Server, userID string, dealID, ev int) {
 	t.Helper()
@@ -140,8 +159,8 @@ func TestLedger_FundsGateOffChargesAndShowsOwed(t *testing.T) {
 	}
 	mlAssertBalanced(t, server, brandID)
 	body := parseJSON(doRequest(server.handleBrandFunding, "GET", "/brand/funding", nil, []*http.Cookie{cookie}))
-	if body["available_cents"] != float64(-350) || body["owed_cents"] != float64(350) {
-		t.Errorf("funding %v, want available -350 owed 350", body)
+	if body["available_cents"] != float64(-350) || body["owed_cents"] != float64(150) || body["held_cents"] != float64(200) {
+		t.Errorf("funding %v, want available -350, owed 150 (the fee), held 200", body)
 	}
 	server.db.Exec("INSERT INTO users (id, penny_slider) VALUES ('ml-off-offer', 0)")
 	reb10ItemSeq++
@@ -415,11 +434,15 @@ func TestLedger_ClaimSettlesAtomicallyAndNeedsLaterReceipt(t *testing.T) {
 	ev := mlEventID(t, server, dealID, s.id)
 	var oldReceipt, newReceipt int
 	server.db.QueryRow("INSERT INTO receipts (user_id, image_hash, arrived_at) VALUES (?, 'old', NOW() - INTERVAL '1 hour') RETURNING id", s.id).Scan(&oldReceipt)
-	if n, err := server.recordVerifiedClaim(oldReceipt, ev, dealID, s.id, "2099-01-01 00:00:00", 0); err != nil || n != 0 {
+	if n, err := server.recordVerifiedClaim(oldReceipt, ev, dealID, s.id, "2099-01-01 00:00:00", mlLine(t, server, oldReceipt, 399)); err != nil || n != 0 {
 		t.Errorf("old receipt claim: n=%d err=%v, want 0", n, err)
 	}
 	server.db.QueryRow("INSERT INTO receipts (user_id, image_hash) VALUES (?, 'new') RETURNING id", s.id).Scan(&newReceipt)
-	if n, err := server.recordVerifiedClaim(newReceipt, ev, dealID, s.id, "2099-01-01 00:00:00", 0); err != nil || n != 1 {
+	// An unpriced line does not consume the swap's one claim.
+	if n, err := server.recordVerifiedClaim(newReceipt, ev, dealID, s.id, "2099-01-01 00:00:00", mlLine(t, server, newReceipt, 0)); err != nil || n != 0 {
+		t.Errorf("unpriced line claim: n=%d err=%v, want 0", n, err)
+	}
+	if n, err := server.recordVerifiedClaim(newReceipt, ev, dealID, s.id, "2099-01-01 00:00:00", mlLine(t, server, newReceipt, 399)); err != nil || n != 1 {
 		t.Fatalf("new receipt claim: n=%d err=%v, want 1", n, err)
 	}
 	if n := mlCount(t, server, "SELECT COUNT(*) FROM brand_transactions WHERE swap_event_id = ? AND type = 'rebate_paid' AND amount_cents = 200", ev); n != 1 {
@@ -488,6 +511,149 @@ func TestLedger_MissingMoneyIndexesFailClosed(t *testing.T) {
 	}
 }
 
+// Re-review (1): Groflo never fronts brand money. With the gate off, a brand
+// with no deposits gets swaps and settles proofs, but the shopper's rebate is
+// not payable until a deposit covers the fees (collected first) and then the
+// rebate; it becomes payable on that deposit with nothing else to do.
+func TestLedger_RebateNotPayableUntilBrandFundsIt(t *testing.T) {
+	server := newTestServer(t)
+	cookie, brandID := mlFundedBrand(t, server, "front@ml.com", 0)
+	dealID := mlSkuDeal(t, server, brandID, 200, 0)
+	s := reb10Shoppers(t, server, dealID, 1)[0]
+	if code, body := reb10Accept(server, dealID, s); code != 201 {
+		t.Fatalf("accept: %d %v", code, body)
+	}
+	ev := mlEventID(t, server, dealID, s.id)
+	mlProve(t, server, s.id, dealID, ev)
+	server.onSwapPurchaseProven(s.id, ev)
+	server.db.Exec("UPDATE swap_claims SET payout_held_until = NOW() - INTERVAL '1 day' WHERE swap_event_id = ?", ev)
+	payable := func() int {
+		return mlCount(t, server, "SELECT COUNT(*) FROM swap_rebates sr WHERE sr.swap_event_id = ? AND "+payableRebateSQL, ev, rebateHoldCutoff())
+	}
+	if n := payable(); n != 0 {
+		t.Fatalf("payable while the brand owes: %d", n)
+	}
+	body := parseJSON(doRequest(server.handleBrandFunding, "GET", "/brand/funding", nil, []*http.Cookie{cookie}))
+	if body["owed_cents"] != float64(350) || body["unfunded_rebates_cents"] != float64(200) || body["collected_cents"] != float64(0) {
+		t.Errorf("funding %v, want owed 350, unfunded 200, collected 0", body)
+	}
+	// 300 covers the 150 fee first, not the 200 rebate.
+	server.creditBrandDeposit(fmt.Sprint(brandID), "pi_front_1", 300, 0)
+	if n := payable(); n != 0 {
+		t.Errorf("payable after a deposit that covers only the fee: %d", n)
+	}
+	server.creditBrandDeposit(fmt.Sprint(brandID), "pi_front_2", 50, 0)
+	if n := payable(); n != 1 {
+		t.Errorf("not payable after deposits cover fee and rebate: %d", n)
+	}
+	mlAssertBalanced(t, server, brandID)
+}
+
+// Re-review (2): a fully_free accept spends the $1.50 fee and reserves only
+// the rebate; expiry gives back only the rebate.
+func TestLedger_FullyFreeFeeSpentAtAccept(t *testing.T) {
+	server := newTestServer(t)
+	dealID := createFullyFreeDeal(t, server, "Acme", "Acme Organic Milk", "milk", 500, 1300)
+	s := reb10Shoppers(t, server, dealID, 1)[0]
+	if code, body := reb10Accept(server, dealID, s); code != 201 {
+		t.Fatalf("accept: %d %v", code, body)
+	}
+	if m := reb10Deal(t, server, dealID); m.spent != 150 || m.reserved != 500 {
+		t.Errorf("after accept: spent %d reserved %d, want 150 and 500", m.spent, m.reserved)
+	}
+	reb10Expire(t, server, reb10RebateID(t, server, dealID, s.id))
+	server.releaseExpiredFullyFreeReservations(dealID)
+	if m := reb10Deal(t, server, dealID); m.spent != 150 || m.reserved != 0 {
+		t.Errorf("after expiry: spent %d reserved %d, want 150 and 0", m.spent, m.reserved)
+	}
+}
+
+// Re-review (4): a reservation made before this change keeps its accepted
+// fee: it is not charged the new $1.50 retroactively.
+func TestLedger_LegacyReservationKeepsItsFee(t *testing.T) {
+	server := newTestServer(t)
+	dealID := createFullyFreeDeal(t, server, "Acme", "Acme Organic Milk", "milk", 500, 600)
+	server.db.Exec("UPDATE brand_deals SET platform_fee_cents = 100 WHERE id = ?", dealID)
+	s := reb10Shoppers(t, server, dealID, 1)[0]
+	var ev int
+	server.db.QueryRow("INSERT INTO swap_events (user_id, deal_id, item_id, action) VALUES (?, ?, ?, 'accepted') RETURNING id", s.id, dealID, s.itemID).Scan(&ev)
+	var rebateID int
+	server.db.QueryRow(`INSERT INTO swap_rebates (user_id, swap_event_id, deal_id, amount_cents, status, reserved_cents, reserved_until)
+		VALUES (?, ?, ?, 500, 'pending_purchase', 600, NOW() + INTERVAL '1 day') RETURNING id`, s.id, ev, dealID).Scan(&rebateID)
+	server.db.Exec("UPDATE brand_deals SET budget_reserved_cents = 600 WHERE id = ?", dealID)
+	seedVerifiedReceiptClaim(t, server, s.id, rebateID, 500)
+	if code, body := reb10Verify(server, rebateID, s); code != 200 {
+		t.Fatalf("legacy verify: %d %v, want 200", code, body)
+	}
+	if m := reb10Deal(t, server, dealID); m.spent != 600 || m.reserved != 0 {
+		t.Errorf("legacy: spent %d reserved %d, want 600 (500 + its 100 fee) and 0", m.spent, m.reserved)
+	}
+}
+
+// Re-review (3): an ended rebate never charges the brand, even if money
+// arrives later and the proof is retried.
+func TestLedger_EndedRebateNeverCharges(t *testing.T) {
+	server := newTestServer(t)
+	server.config.BrandFundsRequired = true
+	_, brandID := mlFundedBrand(t, server, "ended@ml.com", 0)
+	server.creditTestDeposit(fmt.Sprint(brandID), 350)
+	dealID := mlSkuDeal(t, server, brandID, 200, 0)
+	s := reb10Shoppers(t, server, dealID, 1)[0]
+	reb10Accept(server, dealID, s)
+	ev := mlEventID(t, server, dealID, s.id)
+	server.db.Exec("UPDATE brand_transactions SET hold_expires_at = NOW() - INTERVAL '1 minute' WHERE type = 'rebate_hold'")
+	server.releaseExpiredLedgerHolds(0)
+	server.db.Exec("UPDATE brand_balance SET balance_cents = 0 WHERE brand_user_id = ?", brandID)
+	server.db.Exec("INSERT INTO brand_transactions (brand_user_id, type, amount_cents, description) VALUES (?, 'swap_fee', 200, 'test spend')", brandID)
+	mlProve(t, server, s.id, dealID, ev)
+	server.onSwapPurchaseProven(s.id, ev) // refused: ended
+	server.creditTestDeposit(fmt.Sprint(brandID), 5000)
+	server.onSwapPurchaseProven(s.id, ev)
+	server.retryProvenSettlements()
+	if n := mlCount(t, server, "SELECT COUNT(*) FROM brand_transactions WHERE swap_event_id = ? AND type = 'rebate_paid'", ev); n != 0 {
+		t.Errorf("ended rebate charged the brand: %d rows", n)
+	}
+	mlAssertBalanced(t, server, brandID)
+}
+
+// Re-review (5): with a money index missing, background releases, retries and
+// admin payouts move nothing.
+func TestLedger_GuardCoversBackgroundAndPayouts(t *testing.T) {
+	server := newTestServer(t)
+	_, brandID := mlFundedBrand(t, server, "guard@ml.com", 5000)
+	dealID := mlSkuDeal(t, server, brandID, 200, 0)
+	s := reb10Shoppers(t, server, dealID, 1)[0]
+	reb10Accept(server, dealID, s)
+	server.db.Exec("UPDATE brand_transactions SET hold_expires_at = NOW() - INTERVAL '1 minute' WHERE type = 'rebate_hold'")
+	server.moneyIndexesMissing = []string{"idx_brand_transactions_event_type"}
+	if n := server.releaseExpiredLedgerHolds(0); n != 0 {
+		t.Errorf("released %d holds with a missing index", n)
+	}
+	if n := server.releaseExpiredFullyFreeReservations(0); n != 0 {
+		t.Errorf("released %d reservations with a missing index", n)
+	}
+	if n := server.retryProvenSettlements(); n != 0 {
+		t.Errorf("retried %d with a missing index", n)
+	}
+	admin := loginAdmin(t, server)
+	if rr := doRequest(server.handleAdminPayouts, "POST", "/api/admin/payouts", map[string]interface{}{"user_id": s.id}, []*http.Cookie{admin}); rr.Code != 503 {
+		t.Errorf("admin payout with a missing index: %d, want 503", rr.Code)
+	}
+}
+
+// Re-review (6): a deposit needs an idempotency key.
+func TestLedger_DepositRequiresKey(t *testing.T) {
+	server := newTestServer(t)
+	server.config.TestMode = true
+	cookie, brandID := mlFundedBrand(t, server, "nokey@ml.com", 0)
+	if rr := doRequest(server.handleBrandDeposit, "POST", "/brand/deposit", map[string]interface{}{"amount_cents": 6000}, []*http.Cookie{cookie}); rr.Code != 400 {
+		t.Errorf("deposit without a key: %d, want 400", rr.Code)
+	}
+	if bal := mlBalance(t, server, brandID); bal != 0 {
+		t.Errorf("credited %d without a key", bal)
+	}
+}
+
 // Review: a replayed deposit with the same key credits once.
 func TestLedger_DepositIdempotencyKey(t *testing.T) {
 	server := newTestServer(t)
@@ -529,7 +695,7 @@ func TestLedger_DepositAttributedToDeal(t *testing.T) {
 	server.config.TestMode = true
 	cookie, brandID := mlFundedBrand(t, server, "dep@ml.com", 0)
 	dealID := mlSkuDeal(t, server, brandID, 200, 0)
-	rr := doRequest(server.handleBrandDeposit, "POST", "/brand/deposit", map[string]interface{}{"amount_cents": 6000, "deal_id": dealID}, []*http.Cookie{cookie})
+	rr := doRequest(server.handleBrandDeposit, "POST", "/brand/deposit", map[string]interface{}{"amount_cents": 6000, "deal_id": dealID, "idempotency_key": "dep-deal"}, []*http.Cookie{cookie})
 	if rr.Code != 200 {
 		t.Fatalf("deposit: %d %s", rr.Code, rr.Body.String())
 	}
@@ -541,7 +707,7 @@ func TestLedger_DepositAttributedToDeal(t *testing.T) {
 		t.Errorf("deal deposits %v, want 13000", body["deposited_cents"])
 	}
 	other, otherID := mlFundedBrand(t, server, "dep2@ml.com", 0)
-	rr = doRequest(server.handleBrandDeposit, "POST", "/brand/deposit", map[string]interface{}{"amount_cents": 6000, "deal_id": dealID}, []*http.Cookie{other})
+	rr = doRequest(server.handleBrandDeposit, "POST", "/brand/deposit", map[string]interface{}{"amount_cents": 6000, "deal_id": dealID, "idempotency_key": "dep-deal"}, []*http.Cookie{other})
 	if rr.Code != 404 {
 		t.Errorf("deposit to another brand's deal: %d, want 404", rr.Code)
 	}
@@ -686,9 +852,7 @@ func TestLedger_OnTimeReceiptProtectsHold(t *testing.T) {
 	var receiptID int
 	server.db.QueryRow(`INSERT INTO receipts (user_id, image_hash, arrived_at)
 		VALUES (?, 'ontime', (SELECT arrived_at FROM receipt_uploads WHERE id = ?)) RETURNING id`, a.id, uploadID).Scan(&receiptID)
-	server.db.Exec(`INSERT INTO receipt_line_items (receipt_id, raw_text, price_cents, matched_name, confidence)
-		VALUES (?, 'Acme Organic Milk', 400, 'Acme Organic Milk', 'high')`, receiptID)
-	if n, err := server.recordVerifiedClaim(receiptID, ev, dealID, a.id, "2099-01-01 00:00:00", 0); err != nil || n != 1 {
+	if n, err := server.recordVerifiedClaim(receiptID, ev, dealID, a.id, "2099-01-01 00:00:00", mlLine(t, server, receiptID, 400)); err != nil || n != 1 {
 		t.Fatalf("claim: n=%d err=%v", n, err)
 	}
 	server.endReceiptUpload(uploadID)

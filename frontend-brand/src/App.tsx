@@ -1372,6 +1372,9 @@ function DepositForm({ user, onDeposited, onCancel }: { user: BrandUser | null; 
   const [amount, setAmount] = useState(100)
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState('')
+  // One key per deposit attempt: a retry of the same attempt (double submit,
+  // network retry) reuses it, so the server credits or charges it once.
+  const depositKeyRef = useRef(crypto.randomUUID())
 
   const handleDeposit = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -1380,8 +1383,10 @@ function DepositForm({ user, onDeposited, onCancel }: { user: BrandUser | null; 
     try {
       const data = await api<{ checkout_url?: string; message?: string }>('/brand/deposit', {
         method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'Idempotency-Key': depositKeyRef.current },
         body: JSON.stringify({ amount_cents: amount * 100 }),
       })
+      depositKeyRef.current = crypto.randomUUID() // the next deposit is a new attempt
       if (data.checkout_url) {
         // Stripe Checkout redirect
         window.location.href = data.checkout_url
