@@ -158,6 +158,13 @@ export function useChatState(options: UseChatStateOptions) {
     }, 25)
   }
 
+  // Penny's invite buttons. The invite sheet lives on Share & Earn, so opening it from the
+  // list goes there first; on its own it opened nothing on the list (FIX_LIST row 50).
+  const openInviteSheet = () => {
+    optRef.current.setScreen('settings-share')
+    optRef.current.handleOpenInviteSheet()
+  }
+
   // --- Process parse result (shared by HTTP response and SSE command-result) ---
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const processParseResult = (data: any) => {
@@ -192,7 +199,7 @@ export function useChatState(options: UseChatStateOptions) {
       if (pennyMsg) {
         typePennyHome(pennyMsg, [{
           label: 'Invite',
-          onClick: () => optRef.current.handleOpenInviteSheet(),
+          onClick: openInviteSheet,
         }])
       }
     } else if (action === 'save') {
@@ -448,7 +455,7 @@ export function useChatState(options: UseChatStateOptions) {
         syncOnboardingFlags()
         setTimeout(() => {
           typePennyHome("Want your household on this list too?", asQuestion([
-            { label: 'Yes, invite them', onClick: () => optRef.current.handleOpenInviteSheet() },
+            { label: 'Yes, invite them', onClick: openInviteSheet },
             { label: 'Just me for now', onClick: () => typePennyHome("Got it — solo mission!") },
           ]))
         }, 3000)

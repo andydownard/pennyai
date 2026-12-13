@@ -66,6 +66,8 @@ After a join, Penny says "Welcome aboard, <name>! You're all sharing one list no
 
 When the invite sheet opens it mints the household `/join/<code>` link (FE-6, W9, 2026-12-05), one request at a time; until it arrives the sheet says "Creating link…". The QR code and the share button use the same link, so scanning lands on the join prompt, never on a Share & Earn link. An unshared link is reused for up to 24 hours; once shared or copied it is dropped, and the next open mints a new one. A link belongs to the person who minted it: if someone else signs in on the same page, it is not shown again.
 
+The sheet is drawn on Share & Earn. Penny's invite buttons on the list ("Yes, invite them" after the third item, and "Invite" when someone asks her to share) open Share & Earn with the sheet up (FIX_LIST row 50, 2026-12-13); before, they opened nothing.
+
 ### Join prompt
 
 A `/join/<code>` link and a shared-list invite both open the same prompt; nothing joins until the person taps (FE-4, FE-25, L19, panel GO WITH CONDITIONS, 2026-12-02). `/join` lands on home with the prompt. Its title is "<name> wants to shop together!", or "Shop together!" when the invite names no one (a `/join` link never does).
