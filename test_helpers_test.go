@@ -252,6 +252,21 @@ func loginUser(t *testing.T, server *Server, phone string) (*http.Cookie, string
 	return &http.Cookie{Name: "session", Value: token}, user.ID
 }
 
+// loginPhonelessUser creates a user with no phone, as /auth/test-login does,
+// and returns a session cookie for it (no phone numbers, per AGENTS.md).
+func loginPhonelessUser(t *testing.T, server *Server, name string) (*http.Cookie, string) {
+	t.Helper()
+	user, err := createPhonelessTestUser(server.db, name)
+	if err != nil {
+		t.Fatalf("createPhonelessTestUser: %v", err)
+	}
+	token, err := server.sessions.CreateSession(user.ID, "", "test")
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	return &http.Cookie{Name: "session", Value: token}, user.ID
+}
+
 // emailWebhookPath is /api/email with the test server's webhook secret.
 var emailWebhookPath = "/api/email?secret=" + url.QueryEscape(testEmailWebhookSecret)
 

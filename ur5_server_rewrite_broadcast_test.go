@@ -30,7 +30,7 @@ func ur5AwaitListUpdate(t *testing.T, c *sseClient) {
 
 func TestRetryEnrichItems_BroadcastsListUpdate(t *testing.T) {
 	server := newTestServer(t)
-	_, userID := loginUser(t, server, "5552990501")
+	_, userID := loginPhonelessUser(t, server, "UR5 01")
 	itemID := createListItem(t, server.db, userID, "yoghurt", "Other")
 	server.db.Exec("UPDATE list_items SET needs_enrichment = 1 WHERE id = ?", itemID)
 	// The model stub answers 500 at once: the retry gives up and clears the
@@ -50,7 +50,7 @@ func TestRetryEnrichItems_BroadcastsListUpdate(t *testing.T) {
 
 func TestRetryEnrichItems_NothingPendingNoBroadcast(t *testing.T) {
 	server := newTestServer(t)
-	_, userID := loginUser(t, server, "5552990502")
+	_, userID := loginPhonelessUser(t, server, "UR5 02")
 	createListItem(t, server.db, userID, "Milk", "Dairy & Eggs")
 	stream := l28Stream(server, userID)
 
@@ -65,7 +65,7 @@ func TestRetryEnrichItems_NothingPendingNoBroadcast(t *testing.T) {
 
 func TestBrandResolve_BroadcastsListUpdate(t *testing.T) {
 	server := newTestServer(t)
-	cookie, userID := loginUser(t, server, "5552990503")
+	cookie, userID := loginPhonelessUser(t, server, "UR5 03")
 	itemID := createListItem(t, server.db, userID, "Yogurt", "Dairy & Eggs")
 	stream := l28Stream(server, userID)
 
@@ -80,7 +80,7 @@ func TestBrandResolve_BroadcastsListUpdate(t *testing.T) {
 // The 409 names no one: the change may have come from the server itself.
 func TestListDelete_VersionConflictMessageIsNeutral(t *testing.T) {
 	server := newTestServer(t)
-	cookie, userID := loginUser(t, server, "5552990504")
+	cookie, userID := loginPhonelessUser(t, server, "UR5 04")
 	itemID := createListItem(t, server.db, userID, "Bread", "Bakery & Deli")
 
 	rr := doRequest(server.handleList, "DELETE", fmt.Sprintf("/api/list/%d?version=1", itemID), nil, []*http.Cookie{cookie})
