@@ -214,6 +214,10 @@ func (s *Server) handleCashOut(w http.ResponseWriter, r *http.Request) {
 			WHERE user_id = ? AND status = 'sending' ORDER BY id DESC LIMIT 1`, session.UserID).
 			Scan(&open.PayoutID, &open.TotalCents, &open.VenmoUsername)
 		if qerr == sql.ErrNoRows {
+			if err := tx.Commit(); err != nil { // keeps a username the shopper just typed
+				dbError(w, err, "Cash out failed")
+				return
+			}
 			writeJSON(w, http.StatusConflict, map[string]string{"error": "Nothing to cash out right now."})
 			return
 		}

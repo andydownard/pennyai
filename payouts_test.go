@@ -202,6 +202,21 @@ func TestPayout_CashOutWithNothingDue(t *testing.T) {
 	}
 }
 
+func TestPayout_UsernameSavedEvenWithNothingDue(t *testing.T) {
+	server := newTestServer(t)
+	cookie, userID := loginUser(t, server, "5557300021")
+
+	code, body := payCashOut(t, server, cookie, map[string]interface{}{"venmo_username": "alexm"})
+	if code != http.StatusConflict {
+		t.Errorf("cash out: got %d %v, want 409", code, body)
+	}
+	var saved string
+	server.db.QueryRow("SELECT venmo_username FROM users WHERE id = ?", userID).Scan(&saved)
+	if saved != "alexm" {
+		t.Errorf("saved username: got %q, want alexm", saved)
+	}
+}
+
 func TestPayout_CashOutRejectsChangedTotal(t *testing.T) {
 	server := newTestServer(t)
 	cookie, userID := loginUser(t, server, "5557300006")
