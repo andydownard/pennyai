@@ -527,7 +527,6 @@ func TestUpdateDeal_AcceptAfterReReviewRefused(t *testing.T) {
 	cookie := brn9Brand(t, server, "LindaCo")
 	dealID := createTestDeal(t, server, cookie)
 	server.db.Exec("INSERT INTO users (id) VALUES ('linda')")
-	server.db.Exec("UPDATE users SET penny_deals = 1") // Show sponsored deals on (opt-in)
 	token, _ := server.sessions.CreateSession("linda", "", "clerk")
 	shopper := []*http.Cookie{{Name: "session", Value: token}}
 	server.db.Exec("INSERT INTO list_items (id, user_id, name, department) VALUES (1, 'linda', 'Competitor Cola 12pk', 'Beverages')")
@@ -566,7 +565,6 @@ func TestFullyFree_AcceptedRebateSurvivesReReview(t *testing.T) {
 	server.db.Exec("UPDATE brand_deals SET status = 'active', review_status = 'approved' WHERE id = ?", dealID)
 
 	server.db.Exec("INSERT INTO users (id, clerk_user_id, created_at) VALUES ('user-1', 'clerk-user-1', datetime('now', '-4 days'))")
-	server.db.Exec("UPDATE users SET penny_deals = 1") // Show sponsored deals on (opt-in)
 	token, _ := server.sessions.CreateSession("user-1", "", "clerk")
 	shopper := []*http.Cookie{{Name: "session", Value: token}}
 	server.db.Exec("INSERT INTO list_items (id, user_id, name, department) VALUES (1, 'user-1', 'Milk', 'Dairy')")

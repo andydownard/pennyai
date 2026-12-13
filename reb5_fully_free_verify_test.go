@@ -116,7 +116,6 @@ func TestREB5_VerifyRejectsClaimWithoutMatchingLine(t *testing.T) {
 func TestREB5_VerifyIgnoresAnotherUsersClaim(t *testing.T) {
 	server := newTestServer(t)
 	server.db.Exec("INSERT INTO users (id, clerk_user_id, created_at) VALUES ('user-2', 'clerk-user-2', datetime('now', '-4 days'))")
-	server.db.Exec("UPDATE users SET penny_deals = 1") // Show sponsored deals on (opt-in)
 	dealID, rebateID, cookies := acceptedFullyFreeRebate(t, server, 500, 50000)
 	// user-2 holds a verified claim on user-1's swap event; it is not user-1's proof.
 	seedVerifiedReceiptClaim(t, server, "user-2", rebateID, 299)
@@ -166,7 +165,6 @@ func TestREB5_VerifyTwiceDebitsOnce(t *testing.T) {
 func TestREB5_VerifyOtherUsersRebateForbidden(t *testing.T) {
 	server := newTestServer(t)
 	server.db.Exec("INSERT INTO users (id, clerk_user_id, created_at) VALUES ('user-2', 'clerk-user-2', datetime('now', '-4 days'))")
-	server.db.Exec("UPDATE users SET penny_deals = 1") // Show sponsored deals on (opt-in)
 	token2, _ := server.sessions.CreateSession("user-2", "", "clerk")
 	cookies2 := []*http.Cookie{{Name: "session", Value: token2}}
 	dealID, rebateID, _ := acceptedFullyFreeRebate(t, server, 500, 50000)

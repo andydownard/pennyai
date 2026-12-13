@@ -23,7 +23,6 @@ func TestSwaps_DealMatchingBasic(t *testing.T) {
 
 	// Create user and session
 	server.db.Exec("INSERT INTO users (id, phone) VALUES ('user-1', '5551234567')")
-	server.db.Exec("UPDATE users SET penny_deals = 1") // Show sponsored deals on (opt-in)
 	token, _ := server.sessions.CreateSession("user-1", "5551234567", "phone")
 	cookies := []*http.Cookie{{Name: "session", Value: token}}
 
@@ -67,7 +66,6 @@ func TestSwaps_AcceptSwap(t *testing.T) {
 	server := newTestServer(t)
 
 	server.db.Exec("INSERT INTO users (id, phone) VALUES ('user-1', '5551234567')")
-	server.db.Exec("UPDATE users SET penny_deals = 1") // Show sponsored deals on (opt-in)
 	token, _ := server.sessions.CreateSession("user-1", "5551234567", "phone")
 	cookies := []*http.Cookie{{Name: "session", Value: token}}
 
@@ -118,7 +116,6 @@ func TestSwaps_DeclineAndSuppression(t *testing.T) {
 	server := newTestServer(t)
 
 	server.db.Exec("INSERT INTO users (id, phone) VALUES ('user-1', '5551234567')")
-	server.db.Exec("UPDATE users SET penny_deals = 1") // Show sponsored deals on (opt-in)
 	token, _ := server.sessions.CreateSession("user-1", "5551234567", "phone")
 	cookies := []*http.Cookie{{Name: "session", Value: token}}
 
@@ -169,7 +166,6 @@ func TestSwaps_SliderSavingsEndShowsDeals(t *testing.T) {
 
 	// Create user with slider = 100 (savings)
 	server.db.Exec("INSERT INTO users (id, phone, penny_slider, penny_autotune) VALUES ('user-1', '5551234567', 100, 0)")
-	server.db.Exec("UPDATE users SET penny_deals = 1") // Show sponsored deals on (opt-in)
 	token, _ := server.sessions.CreateSession("user-1", "5551234567", "phone")
 	cookies := []*http.Cookie{{Name: "session", Value: token}}
 
@@ -196,7 +192,6 @@ func TestSwaps_BudgetExhaustedAutopauses(t *testing.T) {
 	server := newTestServer(t)
 
 	server.db.Exec("INSERT INTO users (id, phone) VALUES ('user-1', '5551234567')")
-	server.db.Exec("UPDATE users SET penny_deals = 1") // Show sponsored deals on (opt-in)
 	token, _ := server.sessions.CreateSession("user-1", "5551234567", "phone")
 	cookies := []*http.Cookie{{Name: "session", Value: token}}
 
@@ -228,7 +223,6 @@ func TestSwaps_FrequencyCapLimitsPendingOffers(t *testing.T) {
 	server := newTestServer(t)
 
 	server.db.Exec("INSERT INTO users (id, phone) VALUES ('user-1', '5551234567')")
-	server.db.Exec("UPDATE users SET penny_deals = 1") // Show sponsored deals on (opt-in)
 	token, _ := server.sessions.CreateSession("user-1", "5551234567", "phone")
 	cookies := []*http.Cookie{{Name: "session", Value: token}}
 
@@ -275,7 +269,6 @@ func TestSwaps_FrequencyCapResetsAfterDecline(t *testing.T) {
 	server := newTestServer(t)
 
 	server.db.Exec("INSERT INTO users (id, phone) VALUES ('user-1', '5551234567')")
-	server.db.Exec("UPDATE users SET penny_deals = 1") // Show sponsored deals on (opt-in)
 	token, _ := server.sessions.CreateSession("user-1", "5551234567", "phone")
 	cookies := []*http.Cookie{{Name: "session", Value: token}}
 
@@ -344,7 +337,6 @@ func TestDoneShopping_Action(t *testing.T) {
 	server := newTestServer(t)
 
 	server.db.Exec("INSERT INTO users (id, phone) VALUES ('user-1', '5551234567')")
-	server.db.Exec("UPDATE users SET penny_deals = 1") // Show sponsored deals on (opt-in)
 	token, _ := server.sessions.CreateSession("user-1", "5551234567", "phone")
 	cookies := []*http.Cookie{{Name: "session", Value: token}}
 
@@ -384,7 +376,6 @@ func TestAdminDeals_CRUD(t *testing.T) {
 
 	// Create admin user
 	server.db.Exec("INSERT INTO users (id, phone, clerk_user_id) VALUES ('user-1', '3104861833', 'user_test_admin')")
-	server.db.Exec("UPDATE users SET penny_deals = 1") // Show sponsored deals on (opt-in)
 	token, _ := server.sessions.CreateSession("user-1", "3104861833", "phone")
 	cookies := []*http.Cookie{{Name: "session", Value: token}}
 
@@ -469,7 +460,6 @@ func TestAdminDeals_RequiresAdmin(t *testing.T) {
 
 	// Non-admin user
 	server.db.Exec("INSERT INTO users (id, phone) VALUES ('user-1', '5551234567')")
-	server.db.Exec("UPDATE users SET penny_deals = 1") // Show sponsored deals on (opt-in)
 	token, _ := server.sessions.CreateSession("user-1", "5551234567", "phone")
 	cookies := []*http.Cookie{{Name: "session", Value: token}}
 
@@ -483,7 +473,6 @@ func TestAdminDeals_RejectsNegativeValues(t *testing.T) {
 	server := newTestServer(t)
 
 	server.db.Exec("INSERT INTO users (id, phone, clerk_user_id) VALUES ('user-1', '3104861833', 'user_test_admin')")
-	server.db.Exec("UPDATE users SET penny_deals = 1") // Show sponsored deals on (opt-in)
 	token, _ := server.sessions.CreateSession("user-1", "3104861833", "phone")
 	cookies := []*http.Cookie{{Name: "session", Value: token}}
 
@@ -516,7 +505,6 @@ func TestSwaps_RebateCreatedOnAccept(t *testing.T) {
 	server := newTestServer(t)
 
 	server.db.Exec("INSERT INTO users (id, phone) VALUES ('user-1', '5551234567')")
-	server.db.Exec("UPDATE users SET penny_deals = 1") // Show sponsored deals on (opt-in)
 	token, _ := server.sessions.CreateSession("user-1", "5551234567", "phone")
 	cookies := []*http.Cookie{{Name: "session", Value: token}}
 
@@ -560,7 +548,6 @@ func TestSwaps_RebateAppearsInSettings(t *testing.T) {
 	server := newTestServer(t)
 
 	server.db.Exec("INSERT INTO users (id, phone, swap_credits_cents) VALUES ('user-1', '5551234567', 350)")
-	server.db.Exec("UPDATE users SET penny_deals = 1") // Show sponsored deals on (opt-in)
 	token, _ := server.sessions.CreateSession("user-1", "5551234567", "phone")
 	cookies := []*http.Cookie{{Name: "session", Value: token}}
 
@@ -579,7 +566,6 @@ func TestRebates_ReturnsHistory(t *testing.T) {
 	server := newTestServer(t)
 
 	server.db.Exec("INSERT INTO users (id, phone) VALUES ('user-1', '5551234567')")
-	server.db.Exec("UPDATE users SET penny_deals = 1") // Show sponsored deals on (opt-in)
 	token, _ := server.sessions.CreateSession("user-1", "5551234567", "phone")
 	cookies := []*http.Cookie{{Name: "session", Value: token}}
 
@@ -647,7 +633,6 @@ func TestRebates_EmptyForNewUser(t *testing.T) {
 	server := newTestServer(t)
 
 	server.db.Exec("INSERT INTO users (id, phone) VALUES ('user-1', '5551234567')")
-	server.db.Exec("UPDATE users SET penny_deals = 1") // Show sponsored deals on (opt-in)
 	token, _ := server.sessions.CreateSession("user-1", "5551234567", "phone")
 	cookies := []*http.Cookie{{Name: "session", Value: token}}
 
@@ -670,7 +655,6 @@ func TestSwaps_AcceptIncludesCumulativeTotal(t *testing.T) {
 	server := newTestServer(t)
 
 	server.db.Exec("INSERT INTO users (id, phone, swap_credits_cents) VALUES ('user-1', '5551234567', 500)")
-	server.db.Exec("UPDATE users SET penny_deals = 1") // Show sponsored deals on (opt-in)
 	token, _ := server.sessions.CreateSession("user-1", "5551234567", "phone")
 	cookies := []*http.Cookie{{Name: "session", Value: token}}
 
@@ -703,7 +687,6 @@ func TestSwaps_PendingSwapIncludesPriceData(t *testing.T) {
 	server := newTestServer(t)
 
 	server.db.Exec("INSERT INTO users (id, phone) VALUES ('user-1', '5551234567')")
-	server.db.Exec("UPDATE users SET penny_deals = 1") // Show sponsored deals on (opt-in)
 	token, _ := server.sessions.CreateSession("user-1", "5551234567", "phone")
 	cookies := []*http.Cookie{{Name: "session", Value: token}}
 
@@ -752,7 +735,6 @@ func TestSwaps_WhyBulletsParsed(t *testing.T) {
 	server := newTestServer(t)
 
 	server.db.Exec("INSERT INTO users (id, phone) VALUES ('user-1', '5551234567')")
-	server.db.Exec("UPDATE users SET penny_deals = 1") // Show sponsored deals on (opt-in)
 	token, _ := server.sessions.CreateSession("user-1", "5551234567", "phone")
 	cookies := []*http.Cookie{{Name: "session", Value: token}}
 
@@ -785,7 +767,6 @@ func TestSwaps_AllergenWarningIncluded(t *testing.T) {
 	server := newTestServer(t)
 
 	server.db.Exec("INSERT INTO users (id, phone) VALUES ('user-1', '5551234567')")
-	server.db.Exec("UPDATE users SET penny_deals = 1") // Show sponsored deals on (opt-in)
 	token, _ := server.sessions.CreateSession("user-1", "5551234567", "phone")
 	cookies := []*http.Cookie{{Name: "session", Value: token}}
 
@@ -816,7 +797,6 @@ func TestSwaps_PendingSwapGracefulDegradation(t *testing.T) {
 	server := newTestServer(t)
 
 	server.db.Exec("INSERT INTO users (id, phone) VALUES ('user-1', '5551234567')")
-	server.db.Exec("UPDATE users SET penny_deals = 1") // Show sponsored deals on (opt-in)
 	token, _ := server.sessions.CreateSession("user-1", "5551234567", "phone")
 	cookies := []*http.Cookie{{Name: "session", Value: token}}
 
@@ -945,7 +925,6 @@ func TestSwaps_InvalidDealIDReturnsError(t *testing.T) {
 	server := newTestServer(t)
 
 	server.db.Exec("INSERT INTO users (id, phone) VALUES ('user-1', '5551234567')")
-	server.db.Exec("UPDATE users SET penny_deals = 1") // Show sponsored deals on (opt-in)
 	token, _ := server.sessions.CreateSession("user-1", "5551234567", "phone")
 	cookies := []*http.Cookie{{Name: "session", Value: token}}
 
@@ -969,7 +948,6 @@ func TestSwaps_DoubleAcceptBlocked(t *testing.T) {
 	server := newTestServer(t)
 
 	server.db.Exec("INSERT INTO users (id, phone) VALUES ('user-1', '5551234567')")
-	server.db.Exec("UPDATE users SET penny_deals = 1") // Show sponsored deals on (opt-in)
 	token, _ := server.sessions.CreateSession("user-1", "5551234567", "phone")
 	cookies := []*http.Cookie{{Name: "session", Value: token}}
 
@@ -1018,7 +996,6 @@ func TestSwaps_ConcurrentAcceptBlocked(t *testing.T) {
 	server := newTestServer(t)
 
 	server.db.Exec("INSERT INTO users (id, phone) VALUES ('user-1', '5551234567')")
-	server.db.Exec("UPDATE users SET penny_deals = 1") // Show sponsored deals on (opt-in)
 	token, _ := server.sessions.CreateSession("user-1", "5551234567", "phone")
 	cookies := []*http.Cookie{{Name: "session", Value: token}}
 	server.db.Exec("INSERT INTO list_items (id, user_id, name, brand, department) VALUES (1, 'user-1', 'Peanut Butter', 'Skippy', 'Pantry & Dry Goods')")
@@ -1083,7 +1060,6 @@ func TestSwaps_AcceptWithPreSeededEventBlocked(t *testing.T) {
 	server := newTestServer(t)
 
 	server.db.Exec("INSERT INTO users (id, phone) VALUES ('user-1', '5551234567')")
-	server.db.Exec("UPDATE users SET penny_deals = 1") // Show sponsored deals on (opt-in)
 	token, _ := server.sessions.CreateSession("user-1", "5551234567", "phone")
 	cookies := []*http.Cookie{{Name: "session", Value: token}}
 	server.db.Exec("INSERT INTO list_items (id, user_id, name, brand, department) VALUES (1, 'user-1', 'Peanut Butter', 'Skippy', 'Pantry & Dry Goods')")
@@ -1126,7 +1102,6 @@ func TestSwaps_AcceptWithPreSeededEventBlocked(t *testing.T) {
 func TestSwaps_OneAcceptUniqueIndex(t *testing.T) {
 	server := newTestServer(t)
 	server.db.Exec("INSERT INTO users (id, phone) VALUES ('user-1', '5551234567')")
-	server.db.Exec("UPDATE users SET penny_deals = 1") // Show sponsored deals on (opt-in)
 
 	var dealID int
 	server.db.QueryRow("SELECT id FROM brand_deals WHERE competitor_product = 'skippy'").Scan(&dealID)
@@ -1159,9 +1134,7 @@ func TestSwaps_CrossUserAcceptBlocked(t *testing.T) {
 
 	// User 1 owns the item
 	server.db.Exec("INSERT INTO users (id, phone) VALUES ('user-1', '5551234567')")
-	server.db.Exec("UPDATE users SET penny_deals = 1") // Show sponsored deals on (opt-in)
 	server.db.Exec("INSERT INTO users (id, phone) VALUES ('user-2', '5559876543')")
-	server.db.Exec("UPDATE users SET penny_deals = 1") // Show sponsored deals on (opt-in)
 	server.db.Exec("INSERT INTO list_items (id, user_id, name, brand, department) VALUES (1, 'user-1', 'Peanut Butter', 'Skippy', 'Pantry & Dry Goods')")
 
 	// User 2 tries to accept swap on User 1's item (not in same household)
@@ -1197,7 +1170,6 @@ func TestSwaps_BudgetExhaustionBlocksAccept(t *testing.T) {
 	server := newTestServer(t)
 
 	server.db.Exec("INSERT INTO users (id, phone) VALUES ('user-1', '5551234567')")
-	server.db.Exec("UPDATE users SET penny_deals = 1") // Show sponsored deals on (opt-in)
 	token, _ := server.sessions.CreateSession("user-1", "5551234567", "phone")
 	cookies := []*http.Cookie{{Name: "session", Value: token}}
 
@@ -1225,7 +1197,6 @@ func TestSwaps_BudgetExhaustionBlocksAccept(t *testing.T) {
 	// Second accept from a DIFFERENT user — should fail (deal paused/budget exhausted)
 	// (Same user would be blocked by per-campaign limit; use user 2 to test budget enforcement)
 	server.db.Exec("INSERT INTO users (id, phone) VALUES ('user-2', '5559998888')")
-	server.db.Exec("UPDATE users SET penny_deals = 1") // Show sponsored deals on (opt-in)
 	token2, _ := server.sessions.CreateSession("user-2", "5559998888", "phone")
 	cookies2 := []*http.Cookie{{Name: "session", Value: token2}}
 	server.db.Exec("INSERT INTO list_items (id, user_id, name, brand, department) VALUES (2, 'user-2', 'Peanut Butter 2', 'Skippy', 'Pantry & Dry Goods')")
@@ -1248,7 +1219,6 @@ func TestSwaps_OneSwapPerUserPerCampaign(t *testing.T) {
 	server := newTestServer(t)
 
 	server.db.Exec("INSERT INTO users (id, phone) VALUES ('user-1', '5551234567')")
-	server.db.Exec("UPDATE users SET penny_deals = 1") // Show sponsored deals on (opt-in)
 	token, _ := server.sessions.CreateSession("user-1", "5551234567", "phone")
 	cookies := []*http.Cookie{{Name: "session", Value: token}}
 
@@ -1289,7 +1259,6 @@ func TestSwaps_BOGOAcceptSetsQuantity(t *testing.T) {
 	server := newTestServer(t)
 
 	server.db.Exec("INSERT INTO users (id, phone) VALUES ('user-1', '5551234567')")
-	server.db.Exec("UPDATE users SET penny_deals = 1") // Show sponsored deals on (opt-in)
 	token, _ := server.sessions.CreateSession("user-1", "5551234567", "phone")
 	cookies := []*http.Cookie{{Name: "session", Value: token}}
 
@@ -1332,7 +1301,6 @@ func TestSwaps_TrialAcceptAddsItem(t *testing.T) {
 	server := newTestServer(t)
 
 	server.db.Exec("INSERT INTO users (id, phone) VALUES ('user-1', '5551234567')")
-	server.db.Exec("UPDATE users SET penny_deals = 1") // Show sponsored deals on (opt-in)
 	token, _ := server.sessions.CreateSession("user-1", "5551234567", "phone")
 	cookies := []*http.Cookie{{Name: "session", Value: token}}
 
@@ -1378,7 +1346,6 @@ func TestSwaps_SeasonalDealIncludesEndsAt(t *testing.T) {
 	server := newTestServer(t)
 
 	server.db.Exec("INSERT INTO users (id, phone) VALUES ('user-1', '5551234567')")
-	server.db.Exec("UPDATE users SET penny_deals = 1") // Show sponsored deals on (opt-in)
 	token, _ := server.sessions.CreateSession("user-1", "5551234567", "phone")
 	cookies := []*http.Cookie{{Name: "session", Value: token}}
 
@@ -1411,7 +1378,6 @@ func TestSwaps_NewDealTypesInAdminGET(t *testing.T) {
 
 	// Use the admin phone directly
 	server.db.Exec("INSERT INTO users (id, phone, clerk_user_id) VALUES ('user-1', '3104861833', 'user_test_admin')")
-	server.db.Exec("UPDATE users SET penny_deals = 1") // Show sponsored deals on (opt-in)
 	token, _ := server.sessions.CreateSession("user-1", "3104861833", "phone")
 	cookies := []*http.Cookie{{Name: "session", Value: token}}
 
@@ -1506,7 +1472,6 @@ func TestWrapped_WithSwapRebates(t *testing.T) {
 
 	// Create user directly
 	server.db.Exec("INSERT INTO users (id, phone) VALUES ('user-100', '+15551234567')")
-	server.db.Exec("UPDATE users SET penny_deals = 1") // Show sponsored deals on (opt-in)
 	token, _ := server.sessions.CreateSession("user-100", "+15551234567", "phone")
 	cookie := &http.Cookie{Name: "session", Value: token}
 
@@ -1606,7 +1571,6 @@ func TestWrapped_ResponseShape(t *testing.T) {
 func TestDeclineReasonCaptured(t *testing.T) {
 	server := newTestServer(t)
 	server.db.Exec("INSERT INTO users (id, phone, penny_slider) VALUES ('user-100', '+15551234567', 0)")
-	server.db.Exec("UPDATE users SET penny_deals = 1") // Show sponsored deals on (opt-in)
 
 	// Create a deal
 	server.db.Exec(`INSERT INTO brand_deals (id, competitor_product, offer_brand, offer_product, discount_cents, total_budget_cents, status)
@@ -1685,7 +1649,6 @@ func TestPreferenceReset(t *testing.T) {
 func TestAllergenHardFilter_BlocksSwap(t *testing.T) {
 	server := newTestServer(t)
 	server.db.Exec("INSERT INTO users (id, phone, penny_slider) VALUES ('user-100', '+15551234567', 0)")
-	server.db.Exec("UPDATE users SET penny_deals = 1") // Show sponsored deals on (opt-in)
 
 	// Set up a dairy allergen
 	server.db.Exec(`INSERT INTO user_dietary_profiles (user_id, allergens, diets) VALUES ('user-100', '["dairy"]', '[]')`)
@@ -1717,7 +1680,6 @@ func TestAllergenHardFilter_BlocksSwap(t *testing.T) {
 func TestAllergenHardFilter_NoProfile(t *testing.T) {
 	server := newTestServer(t)
 	server.db.Exec("INSERT INTO users (id, phone, penny_slider) VALUES ('user-100', '+15551234567', 0)")
-	server.db.Exec("UPDATE users SET penny_deals = 1") // Show sponsored deals on (opt-in)
 
 	// No dietary profile — deals should work normally
 	server.db.Exec(`INSERT INTO brand_deals (id, competitor_product, offer_brand, offer_product, discount_cents, total_budget_cents, status, allergen_notes)
@@ -1821,7 +1783,6 @@ func TestOptimizeDeal_MissingBullets(t *testing.T) {
 
 	// Add 15 swap events (offered + declined) to get past low-impression threshold
 	server.db.Exec("INSERT INTO users (id, phone) VALUES ('user-1', '+15551234567')")
-	server.db.Exec("UPDATE users SET penny_deals = 1") // Show sponsored deals on (opt-in)
 	for i := 0; i < 15; i++ {
 		server.db.Exec("INSERT INTO swap_events (user_id, deal_id, action) VALUES ('user-1', ?, 'offered')", dealID64)
 		server.db.Exec("INSERT INTO swap_events (user_id, deal_id, action, decline_reason) VALUES ('user-1', ?, 'declined', 'price')", dealID64)
@@ -1878,7 +1839,6 @@ func TestSwapEvent_TimeToActionAndWhyTapped(t *testing.T) {
 	if err != nil {
 		// Need parent rows for foreign keys
 		server.db.Exec("INSERT INTO users (id, phone) VALUES ('user-1', '+15551234567')")
-		server.db.Exec("UPDATE users SET penny_deals = 1") // Show sponsored deals on (opt-in)
 		server.db.Exec(`INSERT INTO brand_deals (id, competitor_product, offer_brand, offer_product, discount_cents, status)
 			VALUES (1, 'test', 'TestBrand', 'TestProduct', 50, 'active')`)
 		_, err = server.db.Exec(`INSERT INTO swap_events (user_id, deal_id, action, time_to_action_ms, why_tapped)
@@ -1890,7 +1850,6 @@ func TestSwapEvent_TimeToActionAndWhyTapped(t *testing.T) {
 
 	// Insert with enrichment values
 	server.db.Exec("INSERT INTO users (id, phone) VALUES ('user-2', '+15559999999')")
-	server.db.Exec("UPDATE users SET penny_deals = 1") // Show sponsored deals on (opt-in)
 	_, err = server.db.Exec(`INSERT INTO swap_events (user_id, deal_id, action, time_to_action_ms, why_tapped)
 		VALUES ('user-2', 1, 'accepted', 4500, 1)`)
 	if err != nil {
@@ -2253,7 +2212,6 @@ func TestAuction_HighestBidScoreWins(t *testing.T) {
 
 	// Create user
 	server.db.Exec("INSERT INTO users (id, phone) VALUES ('user-1', '5551234567')")
-	server.db.Exec("UPDATE users SET penny_deals = 1") // Show sponsored deals on (opt-in)
 	token, _ := server.sessions.CreateSession("user-1", "5551234567", "phone")
 	cookies := []*http.Cookie{{Name: "session", Value: token}}
 
@@ -2305,7 +2263,6 @@ func TestAuction_OutbidEventsLogged(t *testing.T) {
 	server := newTestServer(t)
 
 	server.db.Exec("INSERT INTO users (id, phone) VALUES ('user-1', '5551234567')")
-	server.db.Exec("UPDATE users SET penny_deals = 1") // Show sponsored deals on (opt-in)
 	token, _ := server.sessions.CreateSession("user-1", "5551234567", "phone")
 	cookies := []*http.Cookie{{Name: "session", Value: token}}
 
@@ -2362,7 +2319,6 @@ func TestAuction_SingleCandidate_NoOutbidEvents(t *testing.T) {
 	server := newTestServer(t)
 
 	server.db.Exec("INSERT INTO users (id, phone) VALUES ('user-1', '5551234567')")
-	server.db.Exec("UPDATE users SET penny_deals = 1") // Show sponsored deals on (opt-in)
 	token, _ := server.sessions.CreateSession("user-1", "5551234567", "phone")
 	cookies := []*http.Cookie{{Name: "session", Value: token}}
 
@@ -2408,7 +2364,6 @@ func TestAuction_PredictionWeightedBidding(t *testing.T) {
 	server := newTestServer(t)
 
 	server.db.Exec("INSERT INTO users (id, phone) VALUES ('user-1', '5551234567')")
-	server.db.Exec("UPDATE users SET penny_deals = 1") // Show sponsored deals on (opt-in)
 	token, _ := server.sessions.CreateSession("user-1", "5551234567", "phone")
 	cookies := []*http.Cookie{{Name: "session", Value: token}}
 
@@ -2470,7 +2425,6 @@ func TestAuction_PredictionWeightedBidding(t *testing.T) {
 func TestStorePriceAverages_Basic(t *testing.T) {
 	server := newTestServer(t)
 	server.db.Exec("INSERT INTO users (id, phone) VALUES ('user-1', '5551234567')")
-	server.db.Exec("UPDATE users SET penny_deals = 1") // Show sponsored deals on (opt-in)
 	token, _ := server.sessions.CreateSession("user-1", "5551234567", "phone")
 	cookies := []*http.Cookie{{Name: "session", Value: token}}
 
@@ -2517,7 +2471,6 @@ func TestStorePriceAverages_Basic(t *testing.T) {
 func TestStorePriceAverages_FilterByProduct(t *testing.T) {
 	server := newTestServer(t)
 	server.db.Exec("INSERT INTO users (id, phone) VALUES ('user-1', '5551234567')")
-	server.db.Exec("UPDATE users SET penny_deals = 1") // Show sponsored deals on (opt-in)
 	token, _ := server.sessions.CreateSession("user-1", "5551234567", "phone")
 	cookies := []*http.Cookie{{Name: "session", Value: token}}
 
@@ -2541,7 +2494,6 @@ func TestStorePriceAverages_FilterByProduct(t *testing.T) {
 func TestPriceComparison_AcrossStores(t *testing.T) {
 	server := newTestServer(t)
 	server.db.Exec("INSERT INTO users (id, phone) VALUES ('user-1', '5551234567')")
-	server.db.Exec("UPDATE users SET penny_deals = 1") // Show sponsored deals on (opt-in)
 	token, _ := server.sessions.CreateSession("user-1", "5551234567", "phone")
 	cookies := []*http.Cookie{{Name: "session", Value: token}}
 
@@ -2575,7 +2527,6 @@ func TestPriceComparison_AcrossStores(t *testing.T) {
 func TestPriceComparison_RequiresProduct(t *testing.T) {
 	server := newTestServer(t)
 	server.db.Exec("INSERT INTO users (id, phone) VALUES ('user-1', '5551234567')")
-	server.db.Exec("UPDATE users SET penny_deals = 1") // Show sponsored deals on (opt-in)
 	token, _ := server.sessions.CreateSession("user-1", "5551234567", "phone")
 	cookies := []*http.Cookie{{Name: "session", Value: token}}
 
@@ -2588,7 +2539,6 @@ func TestPriceComparison_RequiresProduct(t *testing.T) {
 func TestRegionalSwapPerformance_AdminOnly(t *testing.T) {
 	server := newTestServer(t)
 	server.db.Exec("INSERT INTO users (id, phone) VALUES ('user-1', '5551234567')")
-	server.db.Exec("UPDATE users SET penny_deals = 1") // Show sponsored deals on (opt-in)
 	token, _ := server.sessions.CreateSession("user-1", "5551234567", "phone")
 	cookies := []*http.Cookie{{Name: "session", Value: token}}
 
@@ -2609,7 +2559,6 @@ func TestRegionalSwapPerformance_ReturnsData(t *testing.T) {
 
 	// Create user with trip linked to store
 	server.db.Exec("INSERT INTO users (id, phone) VALUES ('user-2', '5559876543')")
-	server.db.Exec("UPDATE users SET penny_deals = 1") // Show sponsored deals on (opt-in)
 	server.db.Exec("INSERT INTO households (id) VALUES (1)")
 	server.db.Exec("INSERT INTO shopping_trips (user_id, household_id, trip_date, store_id) VALUES ('user-2', 1, '2026-03-08', ?)", storeID)
 
@@ -2634,7 +2583,6 @@ func TestStoreAwarePricing_EnrichesSwapCard(t *testing.T) {
 	server := newTestServer(t)
 
 	server.db.Exec("INSERT INTO users (id, phone) VALUES ('user-1', '5551234567')")
-	server.db.Exec("UPDATE users SET penny_deals = 1") // Show sponsored deals on (opt-in)
 	token, _ := server.sessions.CreateSession("user-1", "5551234567", "phone")
 	cookies := []*http.Cookie{{Name: "session", Value: token}}
 
@@ -2708,7 +2656,6 @@ func TestProductDescription_InSwapResponse(t *testing.T) {
 	server := newTestServer(t)
 
 	server.db.Exec("INSERT INTO users (id, phone) VALUES ('user-1', '5551234567')")
-	server.db.Exec("UPDATE users SET penny_deals = 1") // Show sponsored deals on (opt-in)
 	token, _ := server.sessions.CreateSession("user-1", "5551234567", "phone")
 	cookies := []*http.Cookie{{Name: "session", Value: token}}
 
@@ -2756,7 +2703,6 @@ func TestProductDescription_EmptyGracefulDegradation(t *testing.T) {
 	server := newTestServer(t)
 
 	server.db.Exec("INSERT INTO users (id, phone) VALUES ('user-1', '5551234567')")
-	server.db.Exec("UPDATE users SET penny_deals = 1") // Show sponsored deals on (opt-in)
 	token, _ := server.sessions.CreateSession("user-1", "5551234567", "phone")
 	cookies := []*http.Cookie{{Name: "session", Value: token}}
 
@@ -2822,7 +2768,6 @@ func TestConversationDepthColumn_Exists(t *testing.T) {
 
 	// Insert a swap event with conversation_depth
 	server.db.Exec("INSERT INTO users (id, phone) VALUES ('user-1', '5551234567')")
-	server.db.Exec("UPDATE users SET penny_deals = 1") // Show sponsored deals on (opt-in)
 	_, err := server.db.Exec(
 		"INSERT INTO swap_events (user_id, deal_id, action, conversation_depth) VALUES ('user-1', 1, 'offered', 3)")
 	if err != nil {

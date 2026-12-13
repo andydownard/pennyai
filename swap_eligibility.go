@@ -70,6 +70,43 @@ func dealMatchesItem(competitorProduct, itemBrand, itemName string) bool {
 		strings.Contains(strings.ToLower(itemName), competitor)
 }
 
+// sponsoredDealsBackfill names the one-time data migration that turned "Show
+// sponsored deals" on for every user who existed before the default changed.
+const sponsoredDealsBackfill = "penny_deals_default_on_2026_12_13"
+
+// sponsoredDealsDefaultOn makes "Show sponsored deals" on by default (owner
+// decision 2026-12-13). New users get it from the column default. Existing
+// users are turned on once: the data_migrations row is claimed in the same
+// transaction as the update, so a later boot, or a concurrent one, never
+// flips back on a user who has since turned it off.
+func sponsoredDealsDefaultOn(db *sql.DB) error {
+	if _, err := db.Exec("ALTER TABLE users ALTER COLUMN penny_deals SET DEFAULT 1"); err != nil {
+		return err
+	}
+	if _, err := db.Exec(`CREATE TABLE IF NOT EXISTS data_migrations (
+		name       TEXT PRIMARY KEY,
+		applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+	)`); err != nil {
+		return err
+	}
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	res, err := tx.Exec("INSERT INTO data_migrations (name) VALUES ('" + sponsoredDealsBackfill + "') ON CONFLICT DO NOTHING")
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return nil // already applied
+	}
+	if _, err := tx.Exec("UPDATE users SET penny_deals = 1 WHERE penny_deals <> 1"); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 // householdAllergens returns the union of allergens declared by userID and
 // every member of userID's household, lowercased. Unlike
 // getHouseholdAllergens it reports read and parse errors, so a safety check

@@ -342,6 +342,7 @@ func (s *Server) processLearnings() {
 			COUNT(CASE WHEN se.action = 'declined' THEN 1 END) as declined
 		FROM swap_events se
 		JOIN brand_deals bd ON bd.id = se.deal_id
+		JOIN users u ON u.id = se.user_id AND COALESCE(u.penny_autotune, 0) = 1
 		WHERE se.created_at >= datetime('now', '-30 days')
 		GROUP BY bd.offer_brand
 	`)
@@ -373,11 +374,12 @@ func (s *Server) processLearnings() {
 	type storeRow struct{ store string; count int; avgTotal float64 }
 	var storeData []storeRow
 	sRows, err := s.db.Query(`
-		SELECT store_name, COUNT(*) as receipt_count,
-			COALESCE(AVG(total_cents), 0) as avg_total
-		FROM receipts
-		WHERE store_name != '' AND created_at >= datetime('now', '-60 days')
-		GROUP BY store_name
+		SELECT r.store_name, COUNT(*) as receipt_count,
+			COALESCE(AVG(r.total_cents), 0) as avg_total
+		FROM receipts r
+		JOIN users u ON u.id = r.user_id AND COALESCE(u.penny_autotune, 0) = 1
+		WHERE r.store_name != '' AND r.created_at >= datetime('now', '-60 days')
+		GROUP BY r.store_name
 		HAVING COUNT(*) >= 2
 	`)
 	if err == nil {

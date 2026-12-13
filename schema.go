@@ -86,6 +86,10 @@ func initDB(db *sql.DB) error {
 	} {
 		addColumnIfNotExists(db, "users", c.col, c.def)
 	}
+	// "Show sponsored deals" is on by default (owner decision 2026-12-13).
+	if err := sponsoredDealsDefaultOn(db); err != nil {
+		return fmt.Errorf("sponsored deals default: %w", err)
+	}
 
 	// One Clerk identity maps to at most one local user. A PARTIAL unique index
 	// (not a column UNIQUE constraint) so unlimited NULLs coexist — a column

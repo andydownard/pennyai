@@ -534,3 +534,78 @@ func TestCategoryIntel_TotalsOnlyWithFloor(t *testing.T) {
 		t.Errorf("per-brand counts leaked: %v", b)
 	}
 }
+
+// =============================================================================
+// Owner decision 2026-12-13: Show sponsored deals on by default, backfilled once
+// =============================================================================
+
+func TestSponsoredDeals_DefaultOnAndBackfilledOnce(t *testing.T) {
+	rawDB, pgdb := openTestDB(t)
+
+	// New users are on by default.
+	pgdb.Exec("INSERT INTO users (id) VALUES ('pt-new')")
+	var n int
+	pgdb.QueryRow("SELECT penny_deals FROM users WHERE id = 'pt-new'").Scan(&n)
+	if n != 1 {
+		t.Errorf("new user penny_deals = %d, want 1", n)
+	}
+
+	// A user from before the change, with the backfill not yet applied.
+	pgdb.Exec("INSERT INTO users (id, penny_deals) VALUES ('pt-old', 0)")
+	pgdb.Exec("DELETE FROM data_migrations WHERE name = ?", sponsoredDealsBackfill)
+	if err := sponsoredDealsDefaultOn(rawDB); err != nil {
+		t.Fatalf("backfill: %v", err)
+	}
+	pgdb.QueryRow("SELECT penny_deals FROM users WHERE id = 'pt-old'").Scan(&n)
+	if n != 1 {
+		t.Fatalf("existing user after backfill: penny_deals = %d, want 1", n)
+	}
+
+	// The user turns it off; later boots never flip it back.
+	pgdb.Exec("UPDATE users SET penny_deals = 0 WHERE id = 'pt-old'")
+	for i := 0; i < 2; i++ {
+		if err := sponsoredDealsDefaultOn(rawDB); err != nil {
+			t.Fatalf("re-run %d: %v", i, err)
+		}
+	}
+	pgdb.QueryRow("SELECT penny_deals FROM users WHERE id = 'pt-old'").Scan(&n)
+	if n != 0 {
+		t.Errorf("re-run flipped a user who turned deals off back on")
+	}
+	var c int
+	pgdb.QueryRow("SELECT COUNT(*) FROM data_migrations WHERE name = ?", sponsoredDealsBackfill).Scan(&c)
+	if c != 1 {
+		t.Errorf("data_migrations rows = %d, want 1", c)
+	}
+}
+
+// =============================================================================
+// Learning off: brand- and store-level aggregates exclude those users
+// =============================================================================
+
+func TestLearningOff_BrandAndStoreAggregatesExcludeUser(t *testing.T) {
+	server := newTestServer(t)
+	ptUser(t, server, "pt-off", 1, 0)
+	server.db.Exec(`INSERT INTO brand_deals (id, competitor_product, offer_brand, offer_product, discount_cents, total_budget_cents, status, allergen_notes)
+		VALUES (990, 'jif', 'Offbrand', 'Offbrand Butter', 150, 0, 'active', 'none')`)
+	server.db.Exec("INSERT INTO swap_events (user_id, deal_id, action) VALUES ('pt-off', 990, 'offered'), ('pt-off', 990, 'accepted')")
+	server.db.Exec("INSERT INTO receipts (user_id, image_hash, store_name, total_cents) VALUES ('pt-off', 'pt-r1', 'Offmart', 5000), ('pt-off', 'pt-r2', 'Offmart', 5000)")
+
+	server.processLearnings()
+	if n := ptCount(t, server, "SELECT COUNT(*) FROM penny_learnings WHERE scope = 'brand' AND key LIKE '%offbrand'"); n != 0 {
+		t.Errorf("learning off: brand learnings counted the user's swaps (%d rows)", n)
+	}
+	if n := ptCount(t, server, "SELECT COUNT(*) FROM penny_learnings WHERE scope = 'store' AND key = 'price_level:offmart'"); n != 0 {
+		t.Errorf("learning off: store learnings counted the user's receipts")
+	}
+
+	// Guard: with learning on, the same events are learned from.
+	server.db.Exec("UPDATE users SET penny_autotune = 1 WHERE id = 'pt-off'")
+	server.processLearnings()
+	if n := ptCount(t, server, "SELECT COUNT(*) FROM penny_learnings WHERE scope = 'brand' AND key = 'accept_rate:offbrand'"); n != 1 {
+		t.Errorf("learning on: brand accept_rate rows = %d, want 1", n)
+	}
+	if n := ptCount(t, server, "SELECT COUNT(*) FROM penny_learnings WHERE scope = 'store' AND key = 'price_level:offmart'"); n != 1 {
+		t.Errorf("learning on: store price_level rows = %d, want 1", n)
+	}
+}

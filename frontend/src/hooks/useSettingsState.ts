@@ -74,8 +74,8 @@ export function useSettingsState(options: UseSettingsStateOptions) {
   const [pennySlider, setPennySlider] = useState(35)
   const [pennyAutotune, setPennyAutotune] = useState(true)
   const [storeOrderEnabled, setStoreOrderEnabled] = useState(true)
-  // "Show sponsored deals" (penny_deals). Off until the server says otherwise.
-  const [pennyDeals, setPennyDeals] = useState(false)
+  // "Show sponsored deals" (penny_deals). On by default (owner decision 2026-12-13).
+  const [pennyDeals, setPennyDeals] = useState(true)
 
   // --- Auto-save refs ---
   const settingsSaveTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
