@@ -203,26 +203,7 @@ func (s *Server) handleLeaveHousehold(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// The leaver and the members left behind each carried the others'
-	// allergens in Penny's cached context.
-	if err := clearHouseholdContextCache(tx, session.UserID); err != nil {
-		dbError(w, err, "Failed to leave household")
-		return
-	}
-	if _, err := tx.Exec("DELETE FROM household_members WHERE user_id = ?", session.UserID); err != nil {
-		dbError(w, err, "Failed to leave household")
-		return
-	}
-	if _, err := tx.Exec("UPDATE users SET household_id = NULL WHERE id = ?", session.UserID); err != nil {
-		dbError(w, err, "Failed to leave household")
-		return
-	}
-	// The leaver's open invites die with the membership: nobody may join a
-	// household through someone who has left it.
-	if _, err := tx.Exec(
-		"UPDATE invites SET expires_at = CURRENT_TIMESTAMP WHERE created_by = ? AND used_by IS NULL AND expires_at > CURRENT_TIMESTAMP",
-		session.UserID,
-	); err != nil {
+	if err := detachFromHousehold(tx, session.UserID); err != nil {
 		dbError(w, err, "Failed to leave household")
 		return
 	}
@@ -239,6 +220,29 @@ func (s *Server) handleLeaveHousehold(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, http.StatusOK, map[string]interface{}{"success": true})
+}
+
+// detachFromHousehold takes userID out of their household inside tx, which
+// holds their users row lock. Leaving and deleting an account share it.
+func detachFromHousehold(tx dbExecer, userID string) error {
+	// The leaver and the members left behind each carried the others'
+	// allergens in Penny's cached context.
+	if err := clearHouseholdContextCache(tx, userID); err != nil {
+		return err
+	}
+	if _, err := tx.Exec("DELETE FROM household_members WHERE user_id = ?", userID); err != nil {
+		return err
+	}
+	if _, err := tx.Exec("UPDATE users SET household_id = NULL WHERE id = ?", userID); err != nil {
+		return err
+	}
+	// The leaver's open invites die with the membership: nobody may join a
+	// household through someone who has left it.
+	_, err := tx.Exec(
+		"UPDATE invites SET expires_at = CURRENT_TIMESTAMP WHERE created_by = ? AND used_by IS NULL AND expires_at > CURRENT_TIMESTAMP",
+		userID,
+	)
+	return err
 }
 
 // handleJoin handles POST /api/join
