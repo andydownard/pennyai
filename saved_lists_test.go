@@ -841,27 +841,22 @@ func TestSavedListsCreate_InvalidJSON(t *testing.T) {
 func TestSavedListsGet_DBError(t *testing.T) {
 	server := newTestServer(t)
 	cookie, _ := loginUser(t, server, "5551234567")
-	server.db.Close()
+	failDBAfterSignIn(t, server)
 
 	rr := doRequest(server.handleSavedLists, "GET", "/api/saved-lists", nil, []*http.Cookie{cookie})
-	if rr.Code == http.StatusOK {
-		t.Error("Expected error status when DB is closed")
-	}
+	wantDBFaultStatus(t, rr, http.StatusInternalServerError)
 }
 
 func TestSavedListsCreate_DBError(t *testing.T) {
 	server := newTestServer(t)
 	cookie, userID := loginUser(t, server, "5551234567")
 	server.db.Exec("INSERT INTO list_items (user_id, name, department, quantity) VALUES (?, 'Milk', 'Dairy', 1)", userID)
-	server.db.Close()
+	failDBAfterSignIn(t, server)
 
 	rr := doRequest(server.handleSavedLists, "POST", "/api/saved-lists",
 		map[string]string{"name": "Test"},
 		[]*http.Cookie{cookie})
-	// Could be 400 (collectListItems error) or 500
-	if rr.Code == http.StatusOK || rr.Code == http.StatusCreated {
-		t.Errorf("Expected error status, got %d", rr.Code)
-	}
+	wantDBFaultStatus(t, rr, http.StatusInternalServerError)
 }
 
 func TestSavedListUpdate_DBError(t *testing.T) {
@@ -870,13 +865,11 @@ func TestSavedListUpdate_DBError(t *testing.T) {
 	result, _ := server.db.Exec("INSERT INTO saved_lists (user_id, name) VALUES (?, 'Test')", userID)
 	listID, _ := result.LastInsertId()
 	server.db.Exec("INSERT INTO list_items (user_id, name, department, quantity) VALUES (?, 'Milk', 'Dairy', 1)", userID)
-	server.db.Close()
+	failDBAfterSignIn(t, server)
 
 	rr := doRequest(server.handleSavedLists, "PUT", fmt.Sprintf("/api/saved-lists/%d", listID),
 		nil, []*http.Cookie{cookie})
-	if rr.Code == http.StatusOK {
-		t.Error("Expected error status when DB is closed")
-	}
+	wantDBFaultStatus(t, rr, http.StatusInternalServerError)
 }
 
 func TestSavedListDelete_DBError(t *testing.T) {
@@ -884,13 +877,11 @@ func TestSavedListDelete_DBError(t *testing.T) {
 	cookie, userID := loginUser(t, server, "5551234567")
 	result, _ := server.db.Exec("INSERT INTO saved_lists (user_id, name) VALUES (?, 'Test')", userID)
 	listID, _ := result.LastInsertId()
-	server.db.Close()
+	failDBAfterSignIn(t, server)
 
 	rr := doRequest(server.handleSavedLists, "DELETE", fmt.Sprintf("/api/saved-lists/%d", listID),
 		nil, []*http.Cookie{cookie})
-	if rr.Code == http.StatusOK {
-		t.Error("Expected error status when DB is closed")
-	}
+	wantDBFaultStatus(t, rr, http.StatusInternalServerError)
 }
 
 func TestSavedListLoad_DBError(t *testing.T) {
@@ -898,13 +889,11 @@ func TestSavedListLoad_DBError(t *testing.T) {
 	cookie, userID := loginUser(t, server, "5551234567")
 	result, _ := server.db.Exec("INSERT INTO saved_lists (user_id, name) VALUES (?, 'Test')", userID)
 	listID, _ := result.LastInsertId()
-	server.db.Close()
+	failDBAfterSignIn(t, server)
 
 	rr := doRequest(server.handleSavedLists, "POST", fmt.Sprintf("/api/saved-lists/%d/load", listID),
 		nil, []*http.Cookie{cookie})
-	if rr.Code == http.StatusOK {
-		t.Error("Expected error status when DB is closed")
-	}
+	wantDBFaultStatus(t, rr, http.StatusInternalServerError)
 }
 
 func TestSavedListLoad_OverwriteClearsOldItems(t *testing.T) {

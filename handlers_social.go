@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"database/sql"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -273,8 +274,12 @@ func (s *Server) handleJoin(w http.ResponseWriter, r *http.Request) {
 		"SELECT id, household_id, created_by, expires_at, used_by FROM invites WHERE code = ?",
 		req.Code,
 	).Scan(&inviteID, &householdID, &createdBy, &expiresAt, &usedBy)
-	if err != nil {
+	if errors.Is(err, sql.ErrNoRows) {
 		writeNotFound(w, "That invite code doesn't look right. Please check and try again.")
+		return
+	}
+	if err != nil {
+		dbError(w, err, "We couldn't check that invite code. Please try again.")
 		return
 	}
 
