@@ -734,6 +734,14 @@ export function useListState(options: UseListStateOptions) {
     })
   }
 
+  // Before sign-out, which reloads the page and then drops the queue: send the
+  // queued check-offs now (flush) and report how many still wait, so the shopper
+  // can choose before any are lost (FIX_LIST row 25 review).
+  const syncPendingToggles = async (): Promise<number> => {
+    await flushRef.current()
+    return opsRef.current.length
+  }
+
   return {
     // State
     items, setItems,
@@ -770,5 +778,6 @@ export function useListState(options: UseListStateOptions) {
     pendingUndoMessage,
     handleClearList,
     handleDeptClick,
+    syncPendingToggles,
   }
 }

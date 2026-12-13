@@ -4,10 +4,12 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"hash/fnv"
 	"log"
 	"math"
 	"net/http"
 	"slices"
+	"strconv"
 	"sync"
 	"time"
 )
@@ -16,8 +18,8 @@ import (
 //
 // How it works:
 // 1. Create a test:    POST /api/admin/ab-tests  { name, variants, metric, min_sample, measurement_days }
-// 2. Assign variant:   GET  /api/ab/variant?test=swap_card_layout  (uses user_id % 100)
-// 3. Track event:      POST /api/ab/event  { test, event, value }
+// 2. Assign variant:   GET  /api/ab/variant?test=swap_card_layout  (by household, see abAssignment)
+// 3. Track event:      POST /api/ab/event  { test, event, value }  (value defaults to 1; 0 stays 0)
 // 4. Check results:    GET  /api/admin/ab-tests/:name/results
 // 5. Resolve:          POST /api/admin/ab-tests/:name/resolve  { winner }
 //
@@ -85,6 +87,32 @@ func initABTables(db dbExecer) error {
 	return nil
 }
 
+// abHouseholdSplit names the one-time data migration run when assignment moved
+// to households (FIX_LIST row 54; decided for Andy 2026-12-13), for the two
+// tests live then:
+//   - onboarding_v2 restarts: its measurement window starts again, and its
+//     events from the old per-person split are kept but renamed (":old_split"),
+//     so they no longer count as the key metric.
+//   - swap_cta_copy is paused: since PR 159 the swap card shows everyone the
+//     same words, so it measures nothing. A paused test serves no variant and
+//     records no events; its old events stay as they were.
+const abHouseholdSplit = "ab_tests_household_split_2026_12_13"
+
+func startABHouseholdSplit(db *sql.DB) error {
+	return runDataMigrationOnce(db, abHouseholdSplit, `
+		WITH paused AS (
+			UPDATE ab_tests SET status = 'paused'
+			WHERE status = 'active' AND name = 'swap_cta_copy'
+			RETURNING name
+		), restarted AS (
+			UPDATE ab_tests SET created_at = NOW()
+			WHERE status = 'active' AND name = 'onboarding_v2'
+			RETURNING name
+		)
+		UPDATE ab_events SET event = event || ':old_split'
+		WHERE test_name IN (SELECT name FROM restarted)`)
+}
+
 // ABTest represents an active A/B test
 type ABTest struct {
 	ID                  int       `json:"id"`
@@ -102,25 +130,48 @@ type ABTest struct {
 }
 
 // getVariant determines which variant a user sees for a given test.
-// Uses a hash of the user ID for deterministic assignment.
-// A resolved test serves its winner to everyone. Returns empty string if the
-// test does not exist, is not active (and not resolved with a winner), or the
-// user is not in the test.
+// Assignment is by household (abAssignment), so everyone on one list sees the
+// same variant. A resolved test serves its winner to everyone. Returns empty
+// string if the test does not exist, is not active (and not resolved with a
+// winner), or the user is not in the test.
 func getVariant(db dbExecer, testName string, userID string) (string, error) {
 	variant, _, err := abAssignment(db, testName, userID)
 	return variant, err
 }
 
+// abUnit is what a test assigns: the household, so two people sharing a list
+// never see two versions of one feature (FIX_LIST row 54). A person with no
+// household is their own unit.
+func abUnit(userID string, householdID int64) string {
+	if householdID > 0 {
+		return "h:" + strconv.FormatInt(householdID, 10)
+	}
+	return "u:" + userID
+}
+
+// abHash places a unit in a test. The test name salts it, so each test splits
+// households on its own; the same unit always lands in the same place.
+func abHash(testName, unit string) uint32 {
+	h := fnv.New32a()
+	h.Write([]byte(testName))
+	h.Write([]byte{0})
+	h.Write([]byte(unit))
+	return h.Sum32()
+}
+
 // abAssignment is getVariant plus the test's status, read in the same query, for
 // callers that must tell an active test from a resolved one. The status is empty
-// when the test does not exist.
+// when the test does not exist. The user's household is read in that query too.
 func abAssignment(db dbExecer, testName string, userID string) (variant, status string, err error) {
 	var variantsJSON, winner string
 	var trafficPct int
+	var householdID int64
 	err = db.QueryRow(
-		`SELECT variants, traffic_pct, status, COALESCE(winner,'') FROM ab_tests WHERE name = ?`,
-		testName,
-	).Scan(&variantsJSON, &trafficPct, &status, &winner)
+		`SELECT variants, traffic_pct, status, COALESCE(winner,''),
+		        COALESCE((SELECT household_id FROM users WHERE id = ?), 0)
+		 FROM ab_tests WHERE name = ?`,
+		userID, testName,
+	).Scan(&variantsJSON, &trafficPct, &status, &winner, &householdID)
 	if err == sql.ErrNoRows {
 		return "", "", nil // Test doesn't exist — default behavior
 	}
@@ -142,22 +193,13 @@ func abAssignment(db dbExecer, testName string, userID string) (variant, status 
 		return "", status, fmt.Errorf("test %s has fewer than 2 variants", testName)
 	}
 
-	// Hash user ID string to get deterministic bucket
-	h := 0
-	for _, c := range userID {
-		h = h*31 + int(c)
-	}
-	if h < 0 {
-		h = -h
-	}
-	bucket := h % 100
-	if bucket >= trafficPct {
+	h := abHash(testName, abUnit(userID, householdID))
+	if int(h%100) >= trafficPct {
 		return variants[0], status, nil // Control (outside traffic %)
 	}
 
 	// Deterministic variant assignment within traffic %
-	variantIdx := (h / 100) % len(variants)
-	return variants[variantIdx], status, nil
+	return variants[int(h/100%uint32(len(variants)))], status, nil
 }
 
 // abEventMaxValue bounds an event's value, so one row cannot decide a test.
@@ -376,9 +418,9 @@ func handleTrackABEvent(s *Server) http.HandlerFunc {
 		}
 
 		var req struct {
-			Test  string  `json:"test"`
-			Event string  `json:"event"`
-			Value float64 `json:"value"`
+			Test  string   `json:"test"`
+			Event string   `json:"event"`
+			Value *float64 `json:"value"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			writeBadRequest(w, "invalid JSON")
@@ -396,11 +438,13 @@ func handleTrackABEvent(s *Server) http.HandlerFunc {
 			writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "Too many requests. Try again later."})
 			return
 		}
-		if req.Value == 0 {
-			req.Value = 1.0
+		// A missing value counts as 1; a value sent is stored as sent, so 0 stays 0.
+		value := 1.0
+		if req.Value != nil {
+			value = *req.Value
 		}
 
-		if err := trackABEvent(s.db, req.Test, session.UserID, req.Event, req.Value); err != nil {
+		if err := trackABEvent(s.db, req.Test, session.UserID, req.Event, value); err != nil {
 			log.Printf("ab: trackEvent error: %v", err)
 		}
 

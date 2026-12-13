@@ -175,7 +175,7 @@ func TestFloor_DeclineReasonsAndRecommendations(t *testing.T) {
 	floorEvents(t, server, dealID, "declined", "NOW()", three[0], three[0], three[1])
 	body, raw := optimize(dealID)
 	metrics := body["metrics"].(map[string]interface{})
-	for k, v := range map[string]interface{}{"offered": nil, "accepted": 0.0, "declined": nil, "accept_rate": nil, "category_avg_rate": nil} {
+	for k, v := range map[string]interface{}{"offered": nil, "accepted": 0.0, "declined": nil, "accept_rate": nil, "category_avg_rate": 0.0, "category_avg_hidden": true} {
 		if got, ok := metrics[k]; !ok || got != v {
 			t.Errorf("metrics %s = %v (present %v), want %v", k, got, ok, v)
 		}
@@ -224,13 +224,16 @@ func TestFloor_CategoryAverageNeedsTwoOtherBrandsAndFiveShoppers(t *testing.T) {
 		rr := doRequest(server.handleOptimizeDeal, "GET", fmt.Sprintf("/brand/optimize/%d", dealID), nil, []*http.Cookie{cookie})
 		return parseJSON(rr)["metrics"].(map[string]interface{})["category_avg_rate"]
 	}
-	if got := avg(); got != nil {
-		t.Errorf("one other brand: category average %v, want null", got)
+	if got := avg(); got != 0.0 {
+		t.Errorf("one other brand: category average %v, want 0 (hidden)", got)
 	}
 	_, _, rivalY := floorBrandWithDeal(t, server, "floor-y@camp.com")
-	floorEvents(t, server, rivalY, "offered", "NOW()", "fc-6")
+	// Main's floor also needs two brands and five shoppers behind the accepts.
+	more := []string{"fc-6", "fc-7", "fc-8", "fc-9", "fc-10"}
+	floorEvents(t, server, rivalY, "offered", "NOW()", more...)
+	floorEvents(t, server, rivalY, "accepted", "NOW()", more[:2]...)
 	if got := avg(); got != 50.0 {
-		t.Errorf("two other brands, six shoppers, three accepted: category average %v, want 50", got)
+		t.Errorf("two other brands, ten offers, five accepted by five shoppers: category average %v, want 50", got)
 	}
 }
 
@@ -258,5 +261,29 @@ func TestFloor_WeeklyRecap(t *testing.T) {
 	d = server.brandDigestFor(fmt.Sprint(brandID), "Acme", time.Now())
 	if d.TotalOffered == nil || *d.TotalOffered != 6 || d.TotalAccepted == nil || *d.TotalAccepted != 5 || d.AcceptRate == nil || *d.AcceptRate != 83 {
 		t.Errorf("recap counts %v %v %v, want 6, 5, 83", d.TotalOffered, d.TotalAccepted, d.AcceptRate)
+	}
+}
+
+// Category alerts name one brand and give that brand's own rate, so a brand
+// sees only alerts about its own deals' brand. Alerts about a rival, and
+// category-wide alerts (which one rival's volume can drive), are admin only.
+func TestFloor_CategoryAlertsOnlyOwnBrand(t *testing.T) {
+	server := newTestServer(t)
+	cookie, _, dealID := floorBrandWithDeal(t, server, "floor-alert-own@camp.com")
+	_, _, rivalID := floorBrandWithDeal(t, server, "floor-alert-rival@camp.com")
+	server.db.Exec(`UPDATE brand_deals SET offer_brand = 'OwnCo', category_id = 7 WHERE id = ?`, dealID)
+	server.db.Exec(`UPDATE brand_deals SET offer_brand = 'RivalCo', category_id = 7 WHERE id = ?`, rivalID)
+	for _, b := range []string{"OwnCo", "RivalCo", ""} {
+		if _, err := server.db.Exec(`INSERT INTO category_alerts (alert_type, brand, category_id, severity, message, data_json) VALUES ('rate_drop', ?, 7, 'high', ?, '{}')`, b, b+" alert"); err != nil {
+			t.Fatalf("seed alert %q: %v", b, err)
+		}
+	}
+	rr := doRequest(server.handleCategoryAlerts, "GET", "/brand/category-alerts", nil, []*http.Cookie{cookie})
+	var got []map[string]interface{}
+	if err := json.Unmarshal(rr.Body.Bytes(), &got); err != nil {
+		t.Fatalf("decode %s: %v", rr.Body.String(), err)
+	}
+	if len(got) != 1 || got[0]["brand"] != "OwnCo" {
+		t.Errorf("brand sees %v, want only its own OwnCo alert", got)
 	}
 }

@@ -7,7 +7,7 @@
 - **Frontend**: React/TypeScript single-page app (`App.tsx` + components), Vite build
 - **Backend**: Same Go server as consumer app, routes prefixed with `/brand/`
 - **Auth**: Email/password with `brand_users` table (separate from consumer `users`)
-- **Build output**: `../static-brand/`, built with Vite `base: '/brand/'` and served by Go under `/brand/` (`registerBrandPortal` in `brand_portal_static.go`): files as-is, other extensionless paths get `index.html`, dot paths and missing files get 404. Brand API routes are registered more specifically and always win. A `brand(s).*` host, if ever attached, still serves the portal at its root.
+- **Build output**: `../static-brand/`, built with Vite `base: '/brand/'` and served by Go under `/brand/` (`registerBrandPortal` in `brand_portal_static.go`) by the consumer app's one rule (`serveSPA` in `static_files.go`): built files as-is; dot paths, missing `/assets/` files and scanner extensions (`.env`, `.json`, `.zip` and the like) get 404; any other path gets `index.html`. Brand API routes are registered more specifically and always win. A `brand(s).*` host, if ever attached, still serves the portal at its root.
 - **Session cookie**: `brand_session`, `Path=/brand`, so the consumer app on the same host never receives it.
 - **Dev server**: `http://localhost:5174/brand/`, proxies the brand API paths to the Go backend at `:8080`
 

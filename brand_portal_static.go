@@ -3,9 +3,7 @@ package main
 import (
 	"net/http"
 	"os"
-	"path"
 	"path/filepath"
-	"strings"
 )
 
 // The brand portal is served at {APP_BASE_URL}/brand on the app host (owner
@@ -19,39 +17,21 @@ func (s *Server) brandPortalURL() string {
 	return s.config.AppBaseURL + "/brand/"
 }
 
-// registerBrandPortal serves the portal build in dir under /brand/. ServeMux
+// registerBrandPortal serves the portal build in dir under /brand/ by the
+// consumer app's rule (serveSPA), with the portal's own index page. ServeMux
 // redirects a bare "/brand" to "/brand/", so the consumer app never answers a
 // /brand path.
 func registerBrandPortal(mux *http.ServeMux, dir string) {
-	fs := http.StripPrefix("/brand", http.FileServer(http.Dir(dir)))
+	portal := http.StripPrefix("/brand", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		serveSPA(w, r, dir, func(w http.ResponseWriter, r *http.Request) { serveBrandIndex(w, r, dir) })
+	}))
 	mux.HandleFunc("/brand/", func(w http.ResponseWriter, r *http.Request) {
 		// Anything but a page load is an API call no route matched.
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {
 			writeNotFound(w, "Not found")
 			return
 		}
-		rel := path.Clean("/" + strings.TrimPrefix(r.URL.Path, "/brand"))
-		if rel == "/index.html" {
-			serveBrandIndex(w, r, dir)
-			return
-		}
-		if info, err := os.Stat(filepath.Join(dir, filepath.FromSlash(rel))); err == nil && !info.IsDir() {
-			if strings.HasPrefix(rel, "/assets/") {
-				w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
-			} else {
-				w.Header().Set("Cache-Control", "no-cache")
-			}
-			fs.ServeHTTP(w, r)
-			return
-		}
-		// Scanner probes and missing files (a dot segment or a file
-		// extension) are 404, not the portal page.
-		base := path.Base(rel)
-		if strings.Contains(rel, "/.") || strings.Contains(base, ".") {
-			http.NotFound(w, r)
-			return
-		}
-		serveBrandIndex(w, r, dir)
+		portal.ServeHTTP(w, r)
 	})
 }
 

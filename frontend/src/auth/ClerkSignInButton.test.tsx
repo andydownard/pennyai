@@ -64,6 +64,15 @@ describe('ClerkSignInButton', () => {
     expect(window.location.assign).toHaveBeenCalledWith('https://primary.example/sign-in?built=1')
   })
 
+  // Leaving for Rally is a deliberate sign-in: on the way back the exchange runs.
+  it('lifts the sign-out mark before leaving for Rally', () => {
+    localStorage.setItem('groflo_signed_out', '1')
+    render(<ClerkSignInButton />)
+    screen.getByRole('button').click()
+    expect(localStorage.getItem('groflo_signed_out')).toBeNull()
+    expect(window.location.assign).toHaveBeenCalledTimes(1)
+  })
+
   describe('while signing out', () => {
     it('shows one disabled button, not the signed-in pair, until Rally has let go', async () => {
       authState = { isLoaded: true, isSignedIn: true }
@@ -130,6 +139,17 @@ describe('ClerkSignInButton', () => {
       expect(runner).toHaveBeenCalledTimes(1)
       expect(buildSignInUrl).not.toHaveBeenCalled()
       expect(window.location.assign).not.toHaveBeenCalled()
+    })
+
+    // The tap is the deliberate sign-in that lifts the device's sign-out mark.
+    it('the tap starts clean and lifts the sign-out mark', () => {
+      localStorage.setItem('groflo_signed_out', '1')
+      localStorage.setItem('ob_name', '1')
+      setClerkExchangeRunner(vi.fn(async () => {}))
+      render(<ClerkSignInButton />)
+      screen.getByRole('button', { name: 'Continue with Rally' }).click()
+      expect(localStorage.getItem('groflo_signed_out')).toBeNull()
+      expect(localStorage.getItem('ob_name')).toBeNull()
     })
 
     it('lets a different person sign in by ending the Rally session', () => {

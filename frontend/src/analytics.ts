@@ -30,3 +30,10 @@ export function identify(userId: string) {
     if (posthog.__loaded) posthog.identify(String(userId))
   }).catch(() => { /* analytics should never break the app */ })
 }
+
+/** At sign-out: the next person on this device starts as a new, anonymous visitor. */
+export function resetAnalytics() {
+  loadPosthog().then(posthog => {
+    if (posthog.__loaded) posthog.reset()
+  }).catch(() => { /* analytics should never break the app */ })
+}

@@ -91,11 +91,6 @@ const (
 
 // -------- Errors --------
 
-// ErrClerkDisabled is returned by strict callers when CLERK_ENABLED != "1".
-// VerifyClerkRequest does NOT return it — that path returns (nil, nil) so the
-// legacy session path runs untouched.
-var ErrClerkDisabled = errors.New("clerk disabled (CLERK_ENABLED != 1)")
-
 // errNoClerkToken signals "no Authorization Bearer header." Callers map it to
 // (nil, nil): the absence of a Clerk token is not a verification failure.
 var errNoClerkToken = errors.New("no clerk token on request")

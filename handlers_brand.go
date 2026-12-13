@@ -13,15 +13,14 @@ import (
 	"time"
 )
 
-
 // =============================================================================
 // BRAND DEALS (CRUD for brand portal users)
 // =============================================================================
 
 // Deal money bounds (BRN-9 defaults; Andy decides the real caps).
 const (
-	maxDealDiscountCents = 10000     // $100.00
-	maxDealBudgetCents   = 100000000 // $1,000,000.00
+	maxDealDiscountCents = 10000              // $100.00
+	maxDealBudgetCents   = 100000000          // $1,000,000.00
 	minPlatformFeeCents  = swapAcceptFeeCents // Groflo's $1.50 fee (owner decision)
 	maxDealPriceCents    = 100000             // $1,000.00 shelf price, a sanity cap
 )
@@ -298,11 +297,11 @@ func (s *Server) createBrandDeal(w http.ResponseWriter, r *http.Request, bs Bran
 		KeyBenefits          string `json:"key_benefits"`
 		BrandStory           string `json:"brand_story"`
 		// Fully Free Trial fields
-		MaxRebateCents         int    `json:"max_rebate_cents"`
-		PlatformFeeCents       int    `json:"platform_fee_cents"`
-		RequireVerifiedIdentity *int  `json:"require_verified_identity"`
-		ReceiptGraceDays       int    `json:"receipt_grace_days"`
-		UPC                    string `json:"upc"`
+		MaxRebateCents          int    `json:"max_rebate_cents"`
+		PlatformFeeCents        int    `json:"platform_fee_cents"`
+		RequireVerifiedIdentity *int   `json:"require_verified_identity"`
+		ReceiptGraceDays        int    `json:"receipt_grace_days"`
+		UPC                     string `json:"upc"`
 	}
 	if !decodeJSON(w, r, &req) {
 		return
@@ -812,19 +811,19 @@ func (s *Server) handleBrandDashboard(w http.ResponseWriter, r *http.Request) {
 	purchaseRate := shownPercent(verifiedPurchases, totalAccepted)
 
 	writeJSON(w, http.StatusOK, map[string]interface{}{
-		"total_deals":         totalDeals,
-		"active_deals":        activeDeals,
-		"total_swaps":         totalSwaps,
-		"total_accepted":      totalAccepted,
-		"total_declined":      totalDeclined,
-		"accept_rate":         acceptRate,
-		"total_spent_cents":   totalSpentCents,
+		"total_deals":          totalDeals,
+		"active_deals":         activeDeals,
+		"total_swaps":          totalSwaps,
+		"total_accepted":       totalAccepted,
+		"total_declined":       totalDeclined,
+		"accept_rate":          acceptRate,
+		"total_spent_cents":    totalSpentCents,
 		"total_reserved_cents": totalReservedCents,
-		"balance_cents":       balanceCents,
-		"daily":               daily,
-		"verified_purchases":  verifiedPurchases,
-		"pending_claims":      pendingClaims,
-		"purchase_rate":       purchaseRate,
+		"balance_cents":        balanceCents,
+		"daily":                daily,
+		"verified_purchases":   verifiedPurchases,
+		"pending_claims":       pendingClaims,
+		"purchase_rate":        purchaseRate,
 	})
 }
 
@@ -861,47 +860,27 @@ func (s *Server) handleCategoryIntel(w http.ResponseWriter, r *http.Request) {
 	// only when at least minAggregateShoppers different shoppers are behind
 	// that action.
 	likeTerm := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(strings.ToLower(category))
-	var accepted, offered, acceptShoppers, offerShoppers, acceptBrands, offerBrands int
-	if err := s.db.QueryRow(`
-		SELECT COUNT(CASE WHEN se.action = 'accepted' THEN 1 END),
-			   COUNT(CASE WHEN se.action = 'offered' THEN 1 END),
-			   COUNT(DISTINCT CASE WHEN se.action = 'accepted' THEN se.user_id END),
-			   COUNT(DISTINCT CASE WHEN se.action = 'offered' THEN se.user_id END),
-			   COUNT(DISTINCT CASE WHEN se.action = 'accepted' THEN bd.brand_user_id END),
-			   COUNT(DISTINCT CASE WHEN se.action = 'offered' THEN bd.brand_user_id END)
-		FROM brand_deals bd
-		JOIN swap_events se ON se.deal_id = bd.id AND se.action IN ('offered', 'accepted')
-		WHERE bd.competitor_product ILIKE ? ESCAPE '\' AND bd.status = 'active'
-		  AND bd.brand_user_id IS NOT NULL AND bd.brand_user_id <> ?`, "%"+likeTerm+"%", bs.BrandUserID,
-	).Scan(&accepted, &offered, &acceptShoppers, &offerShoppers, &acceptBrands, &offerBrands); err != nil {
+	// Each action has its own floors (brand_intel_floor.go). suppressed: the
+	// offer total is withheld (and so everything); swap_outs_suppressed: the
+	// accept total is.
+	totals, err := rivalCategoryTotals(s.db, bs.BrandUserID, scopeCompetitorLike, "%"+likeTerm+"%")
+	if err != nil {
 		dbError(w, err, "Failed to query category intel")
 		return
-	}
-	// Each action has its own floors: enough other brands and enough
-	// shoppers behind that action. suppressed: the offer total is withheld
-	// (and so everything); swap_outs_suppressed: the accept total is.
-	suppressed := offerBrands < minIntelBrands || offerShoppers < minAggregateShoppers
-	swapOutsSuppressed := suppressed || acceptBrands < minIntelBrands || acceptShoppers < minAggregateShoppers
-	if suppressed {
-		offered = 0
-	}
-	if swapOutsSuppressed {
-		accepted = 0
 	}
 
 	// top_brands and details stay in the reply, always empty, for clients
 	// that read them.
 	writeJSON(w, http.StatusOK, map[string]interface{}{
 		"category":             category,
-		"total_swap_outs":      accepted,
-		"total_offered":        offered,
-		"suppressed":           suppressed,
-		"swap_outs_suppressed": swapOutsSuppressed,
+		"total_swap_outs":      totals.Accepted,
+		"total_offered":        totals.Offered,
+		"suppressed":           !totals.OffersShown,
+		"swap_outs_suppressed": !totals.AcceptsShown,
 		"top_brands":           []struct{}{},
 		"details":              []struct{}{},
 	})
 }
-
 
 // =============================================================================
 // BUG REPORTS (consumer app endpoint)
@@ -973,7 +952,6 @@ func (s *Server) handleBugReport(w http.ResponseWriter, r *http.Request) {
 	log.Printf("[bug-report] user %s submitted bug report", session.UserID)
 	writeJSON(w, http.StatusCreated, map[string]string{"message": "Thank you! Your report has been submitted."})
 }
-
 
 // =============================================================================
 // OPTIMIZE THIS DEAL — AI-powered recommendations
@@ -1055,26 +1033,15 @@ func (s *Server) handleOptimizeDeal(w http.ResponseWriter, r *http.Request) {
 		dRows.Close()
 	}
 
-	// Category benchmark: other brands' deals for the same competitor product,
-	// shown only with the intel floors (at least minIntelBrands other brands
-	// and minAggregateShoppers shoppers offered), so it never describes one
-	// rival or a few shoppers.
-	var catOffered, catAccepted, catShoppers, catBrands int
-	s.db.QueryRow(`
-		SELECT COUNT(CASE WHEN se.action = 'offered' THEN 1 END),
-		       COUNT(CASE WHEN se.action = 'accepted' THEN 1 END),
-		       COUNT(DISTINCT CASE WHEN se.action = 'offered' THEN se.user_id END),
-		       COUNT(DISTINCT bd.brand_user_id)
-		FROM swap_events se
-		JOIN brand_deals bd ON bd.id = se.deal_id
-		WHERE LOWER(bd.competitor_product) = LOWER(?) AND bd.status != 'deleted'
-		  AND bd.brand_user_id IS NOT NULL AND bd.brand_user_id <> ?`,
-		competitorProduct, bs.BrandUserID).Scan(&catOffered, &catAccepted, &catShoppers, &catBrands)
-	var categoryAvgAcceptRate *float64
-	if catBrands >= minIntelBrands && catShoppers >= minAggregateShoppers && catOffered > 0 {
-		avg := float64(catAccepted) * 100 / float64(catOffered)
-		categoryAvgAcceptRate = &avg
+	// Category benchmark: other brands' live deals on the same competitor
+	// product, behind the intel floor (brand_intel_floor.go). A benchmark that
+	// cannot be read is hidden, like one that fails the floor.
+	bench, err := rivalCategoryTotals(s.db, bs.BrandUserID, scopeSameCompetitor, competitorProduct)
+	if err != nil {
+		log.Printf("[optimize] deal %d: category benchmark: %v", dealID, err)
 	}
+	benchRate, benchShown := bench.Rate()
+	categoryAvgAcceptRate := benchRate * 100
 
 	// Generate recommendations
 	acceptRate := 0.0
@@ -1203,12 +1170,12 @@ func (s *Server) handleOptimizeDeal(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Rule 7: Below category average (only with both rates shown)
-	if offered >= 10 && rateShown && categoryAvgAcceptRate != nil && *categoryAvgAcceptRate > 0 && acceptRate < *categoryAvgAcceptRate-10 {
+	if offered >= 10 && rateShown && benchShown && categoryAvgAcceptRate > 0 && acceptRate < categoryAvgAcceptRate-10 {
 		recs = append(recs, recommendation{
 			Priority:    "medium",
 			Category:    "targeting",
 			Title:       "Below category average",
-			Description: fmt.Sprintf("Your deal's acceptance rate (%.0f%%) is below the category average (%.0f%%). Review competitor deals in this category for positioning insights.", acceptRate, *categoryAvgAcceptRate),
+			Description: fmt.Sprintf("Your deal's acceptance rate (%.0f%%) is below the category average (%.0f%%). Review competitor deals in this category for positioning insights.", acceptRate, categoryAvgAcceptRate),
 		})
 	}
 
@@ -1235,19 +1202,19 @@ func (s *Server) handleOptimizeDeal(w http.ResponseWriter, r *http.Request) {
 		"offer_product": offerProduct,
 		"offer_brand":   offerBrand,
 		"metrics": map[string]interface{}{
-			"offered":            shownOffered,
-			"accepted":           shownAccepted,
-			"declined":           shownCount(declined, declinedBy),
-			"accept_rate":        shownAcceptRate,
-			"budget_utilization": budgetUtilization,
-			"category_avg_rate":  categoryAvgAcceptRate,
+			"offered":             shownOffered,
+			"accepted":            shownAccepted,
+			"declined":            shownCount(declined, declinedBy),
+			"accept_rate":         shownAcceptRate,
+			"budget_utilization":  budgetUtilization,
+			"category_avg_rate":   categoryAvgAcceptRate,
+			"category_avg_hidden": !benchShown,
 		},
-		"decline_reasons":    declineReasons,
-		"recommendations":    recs,
+		"decline_reasons":      declineReasons,
+		"recommendations":      recs,
 		"recommendation_count": len(recs),
 	})
 }
-
 
 // handlePricingTiers returns category pricing tiers so brands know the minimum
 // discount required per category. GET /brand/pricing-tiers — brand session required.
@@ -1332,18 +1299,25 @@ func (s *Server) handleCompetitiveIntel(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	// Step 2: For each deal, get swap event counts (offered/accepted)
+	// Step 2: For each deal, its own counts, and other brands' numbers next to
+	// them. Other brands' numbers are behind the intel floor
+	// (brand_intel_floor.go): a number that fails is 0 with its *_hidden flag
+	// set. The rank is against other brands' live deals only; below the floor
+	// only its band is given.
 	type dealIntel struct {
-		DealID             int     `json:"deal_id"`
-		OfferProduct       string  `json:"offer_product"`
-		CategoryName       string  `json:"category_name"`
-		ParentCategory     string  `json:"parent_category"`
-		YourAcceptanceRate float64 `json:"your_acceptance_rate"`
-		CategoryAvgRate    float64 `json:"category_avg_rate"`
-		CompetingDeals     int     `json:"competing_deals"`
-		CategoryRank       int     `json:"category_rank"`
-		TotalOffered       int     `json:"total_offered"`
-		TotalAccepted      int     `json:"total_accepted"`
+		DealID               int     `json:"deal_id"`
+		OfferProduct         string  `json:"offer_product"`
+		CategoryName         string  `json:"category_name"`
+		ParentCategory       string  `json:"parent_category"`
+		YourAcceptanceRate   float64 `json:"your_acceptance_rate"`
+		CategoryAvgRate      float64 `json:"category_avg_rate"`
+		CategoryAvgHidden    bool    `json:"category_avg_hidden"`
+		CompetingDeals       int     `json:"competing_deals"`
+		CompetingDealsHidden bool    `json:"competing_deals_hidden"`
+		CategoryRank         int     `json:"category_rank"`
+		CategoryRankBand     string  `json:"category_rank_band"`
+		TotalOffered         int     `json:"total_offered"`
+		TotalAccepted        int     `json:"total_accepted"`
 	}
 
 	// Build a set of category IDs we care about
@@ -1366,68 +1340,28 @@ func (s *Server) handleCompetitiveIntel(w http.ResponseWriter, r *http.Request) 
 		}
 	}
 
-	// Step 4: For each category, get the count of competing deals and aggregate acceptance rate
-	type catStats struct {
-		TotalDeals     int
-		TotalOffered   int
-		TotalAccepted  int
-		YourDeals      int
+	// Step 4: Other brands in each category: totals and each live deal's rate.
+	type catRivals struct {
+		totals rivalTotals
+		rates  []float64
 	}
-	catStatsMap := map[int]*catStats{}
-
+	rivals := map[int]catRivals{}
 	for catID := range catIDs {
-		var totalDeals, totalOffered, totalAccepted int
-		s.db.QueryRow(`
-			SELECT COUNT(DISTINCT bd.id)
-			FROM brand_deals bd
-			WHERE bd.category_id = ? AND bd.status != 'deleted'`, catID).Scan(&totalDeals)
-		s.db.QueryRow(`
-			SELECT COUNT(CASE WHEN se.action = 'offered' THEN 1 END),
-			       COUNT(CASE WHEN se.action = 'accepted' THEN 1 END)
-			FROM swap_events se
-			JOIN brand_deals bd ON bd.id = se.deal_id
-			WHERE bd.category_id = ? AND bd.status != 'deleted'`, catID).Scan(&totalOffered, &totalAccepted)
-		catStatsMap[catID] = &catStats{
-			TotalDeals:    totalDeals,
-			TotalOffered:  totalOffered,
-			TotalAccepted: totalAccepted,
+		totals, err := rivalCategoryTotals(s.db, bs.BrandUserID, scopeCategory, catID)
+		if err != nil {
+			dbError(w, err, "Failed to query category intel")
+			return
 		}
+		rates, err := rivalDealRates(s.db, bs.BrandUserID, catID)
+		if err != nil {
+			dbError(w, err, "Failed to query category intel")
+			return
+		}
+		rivals[catID] = catRivals{totals: totals, rates: rates}
 	}
 
 	// Step 5: Build results for each deal
 	var results []dealIntel
-	// Track per-category rank: collect all deal acceptance rates per category
-	type dealRate struct {
-		DealID int
-		Rate   float64
-	}
-	catDealRates := map[int][]dealRate{}
-
-	// Pre-compute acceptance rates for all deals in our categories
-	for catID := range catIDs {
-		rateRows, err := s.db.Query(`
-			SELECT bd.id,
-				COUNT(CASE WHEN se.action = 'offered' THEN 1 END) as offered,
-				COUNT(CASE WHEN se.action = 'accepted' THEN 1 END) as accepted
-			FROM brand_deals bd
-			LEFT JOIN swap_events se ON se.deal_id = bd.id
-			WHERE bd.category_id = ? AND bd.status != 'deleted'
-			GROUP BY bd.id`, catID)
-		if err != nil {
-			continue
-		}
-		for rateRows.Next() {
-			var id, offered, accepted int
-			rateRows.Scan(&id, &offered, &accepted)
-			rate := 0.0
-			if offered > 0 {
-				rate = float64(accepted) / float64(offered)
-			}
-			catDealRates[catID] = append(catDealRates[catID], dealRate{DealID: id, Rate: rate})
-		}
-		rateRows.Close()
-	}
-
 	for _, d := range deals {
 		var offered, accepted int
 		s.db.QueryRow(`
@@ -1440,76 +1374,79 @@ func (s *Server) handleCompetitiveIntel(w http.ResponseWriter, r *http.Request) 
 			yourRate = float64(accepted) / float64(offered)
 		}
 
-		catName := catNames[d.CategoryID]
-		parentCat := catParents[d.CategoryID]
-		catAvg := 0.0
-		competingDeals := 0
-		rank := 1
-
-		if cs, ok := catStatsMap[d.CategoryID]; ok {
-			if cs.TotalOffered > 0 {
-				catAvg = float64(cs.TotalAccepted) / float64(cs.TotalOffered)
-			}
-			competingDeals = cs.TotalDeals - 1 // exclude self
-			if competingDeals < 0 {
-				competingDeals = 0
-			}
-			cs.YourDeals++
+		di := dealIntel{
+			DealID:               d.DealID,
+			OfferProduct:         d.OfferProduct,
+			CategoryName:         catNames[d.CategoryID],
+			ParentCategory:       catParents[d.CategoryID],
+			YourAcceptanceRate:   yourRate,
+			CategoryAvgHidden:    true,
+			CompetingDealsHidden: true,
+			TotalOffered:         offered,
+			TotalAccepted:        accepted,
 		}
-
-		// Compute rank within category (1 = best)
-		if rates, ok := catDealRates[d.CategoryID]; ok {
-			rank = 1
-			for _, dr := range rates {
-				if dr.DealID != d.DealID && dr.Rate > yourRate {
+		if r, ok := rivals[d.CategoryID]; ok {
+			if rate, shown := r.totals.Rate(); shown {
+				di.CategoryAvgRate, di.CategoryAvgHidden = rate, false
+			}
+			if r.totals.OffersShown {
+				di.CompetingDeals, di.CompetingDealsHidden = r.totals.Deals, false
+			}
+			rank := 1 // 1 = best
+			for _, rate := range r.rates {
+				if rate > yourRate {
 					rank++
 				}
 			}
-		}
-
-		results = append(results, dealIntel{
-			DealID:             d.DealID,
-			OfferProduct:       d.OfferProduct,
-			CategoryName:       catName,
-			ParentCategory:     parentCat,
-			YourAcceptanceRate: yourRate,
-			CategoryAvgRate:    catAvg,
-			CompetingDeals:     competingDeals,
-			CategoryRank:       rank,
-			TotalOffered:       offered,
-			TotalAccepted:      accepted,
-		})
-	}
-
-	// Step 6: Build category summary keyed by parent_category
-	type catSummary struct {
-		TotalDeals       int     `json:"total_deals"`
-		AvgAcceptanceRate float64 `json:"avg_acceptance_rate"`
-		YourDeals        int     `json:"your_deals"`
-	}
-	categorySummary := map[string]*catSummary{}
-	for catID, cs := range catStatsMap {
-		parent := catParents[catID]
-		if parent == "" {
-			parent = catNames[catID]
-		}
-		if parent == "" {
-			continue
-		}
-		if _, exists := categorySummary[parent]; !exists {
-			categorySummary[parent] = &catSummary{}
-		}
-		categorySummary[parent].TotalDeals += cs.TotalDeals
-		categorySummary[parent].YourDeals += cs.YourDeals
-		if cs.TotalOffered > 0 {
-			// Weighted average: accumulate and average across categories with same parent
-			existingRate := categorySummary[parent].AvgAcceptanceRate
-			if existingRate == 0 {
-				categorySummary[parent].AvgAcceptanceRate = float64(cs.TotalAccepted) / float64(cs.TotalOffered)
-			} else {
-				categorySummary[parent].AvgAcceptanceRate = (existingRate + float64(cs.TotalAccepted)/float64(cs.TotalOffered)) / 2
+			di.CategoryRankBand = rankBand(rank)
+			if !di.CategoryAvgHidden {
+				di.CategoryRank = rank
 			}
 		}
+		results = append(results, di)
+	}
+
+	// Step 6: Build category summary keyed by parent_category (or the
+	// category's own name when it has no parent).
+	type catSummary struct {
+		TotalDeals          int     `json:"total_deals"`
+		TotalDealsHidden    bool    `json:"total_deals_hidden"`
+		AvgAcceptanceRate   float64 `json:"avg_acceptance_rate"`
+		AvgAcceptanceHidden bool    `json:"avg_acceptance_hidden"`
+		YourDeals           int     `json:"your_deals"`
+	}
+	type summaryScope struct {
+		scope string
+		arg   interface{}
+	}
+	categorySummary := map[string]*catSummary{}
+	scopes := map[string]summaryScope{}
+	for _, d := range deals {
+		if !catIDs[d.CategoryID] {
+			continue
+		}
+		key, sc := catParents[d.CategoryID], summaryScope{scopeParentCategory, catParents[d.CategoryID]}
+		if key == "" {
+			key, sc = catNames[d.CategoryID], summaryScope{scopeCategory, d.CategoryID}
+		}
+		if key == "" {
+			continue
+		}
+		if categorySummary[key] == nil {
+			categorySummary[key] = &catSummary{}
+			scopes[key] = sc
+		}
+		categorySummary[key].YourDeals++
+	}
+	for key, summary := range categorySummary {
+		totals, err := rivalCategoryTotals(s.db, bs.BrandUserID, scopes[key].scope, scopes[key].arg)
+		if err != nil {
+			dbError(w, err, "Failed to query category intel")
+			return
+		}
+		summary.TotalDeals, summary.TotalDealsHidden = totals.Deals, !totals.OffersShown
+		rate, shown := totals.Rate()
+		summary.AvgAcceptanceRate, summary.AvgAcceptanceHidden = rate, !shown
 	}
 
 	writeJSON(w, http.StatusOK, map[string]interface{}{
@@ -1548,79 +1485,54 @@ func (s *Server) handleCategoryReport(w http.ResponseWriter, r *http.Request) {
 		tier = "free"
 	}
 
-	// --- Basic counts (free + premium) ---
-	var totalDeals int
-	err = s.db.QueryRow(`
-		SELECT COUNT(*) FROM brand_deals bd
-		JOIN categories c ON c.id = bd.category_id
-		WHERE c.parent_category = ? AND bd.status != 'deleted'
-	`, parentCategory).Scan(&totalDeals)
+	// Other brands' live deals in this parent category, behind the intel floor
+	// (brand_intel_floor.go). The caller's own deals are left out. A number
+	// that fails its floor is 0 with its *_hidden flag set. total_swaps counts
+	// accepted swaps.
+	totals, err := rivalCategoryTotals(s.db, bs.BrandUserID, scopeParentCategory, parentCategory)
 	if err != nil {
 		dbError(w, err, "Failed to count deals")
 		return
 	}
-
-	var totalSwaps int
-	err = s.db.QueryRow(`
-		SELECT COUNT(*) FROM swap_events se
-		JOIN brand_deals bd ON bd.id = se.deal_id
-		JOIN categories c ON c.id = bd.category_id
-		WHERE c.parent_category = ?
-	`, parentCategory).Scan(&totalSwaps)
-	if err != nil {
-		dbError(w, err, "Failed to count swaps")
-		return
+	report := map[string]interface{}{
+		"category":           parentCategory,
+		"total_deals":        totals.Deals,
+		"total_deals_hidden": !totals.OffersShown,
+		"total_swaps":        totals.Accepted,
+		"total_swaps_hidden": !totals.AcceptsShown,
 	}
 
 	// Free tier: return basic counts only
 	if tier != "premium" {
-		writeJSON(w, http.StatusOK, map[string]interface{}{
-			"category":       parentCategory,
-			"tier":           "free",
-			"total_deals":    totalDeals,
-			"total_swaps":    totalSwaps,
-			"upgrade_prompt": "Upgrade to premium for acceptance rates, decline analysis, and price intelligence",
-		})
+		report["tier"] = "free"
+		report["upgrade_prompt"] = "Upgrade to premium for acceptance rates, decline analysis, and price intelligence"
+		writeJSON(w, http.StatusOK, report)
 		return
 	}
 
-	// --- Premium tier: full report ---
+	// --- Premium tier: full report, each number behind its own floor ---
+	report["tier"] = "premium"
+	rate, rateShown := totals.Rate()
+	report["avg_acceptance_rate"], report["avg_acceptance_hidden"] = rate, !rateShown
 
-	// Acceptance rate
-	var totalOffered, totalAccepted int
-	err = s.db.QueryRow(`
-		SELECT
-			COUNT(*) as offered,
-			COUNT(CASE WHEN se.action = 'accepted' THEN 1 END) as accepted
-		FROM swap_events se
-		JOIN brand_deals bd ON bd.id = se.deal_id
-		JOIN categories c ON c.id = bd.category_id
-		WHERE c.parent_category = ?
-	`, parentCategory).Scan(&totalOffered, &totalAccepted)
-	if err != nil {
-		dbError(w, err, "Failed to compute acceptance rate")
-		return
-	}
-	var avgAcceptanceRate float64
-	if totalOffered > 0 {
-		avgAcceptanceRate = float64(totalAccepted) / float64(totalOffered)
-	}
-
-	// Top decline reasons
+	// Top decline reasons. A reason is listed only when enough brands and
+	// shoppers stand behind it; the rest are left out, since the reason itself
+	// is shopper data.
 	type declineReason struct {
 		Reason string `json:"reason"`
 		Count  int    `json:"count"`
 	}
 	declineRows, err := s.db.Query(`
-		SELECT se.decline_reason, COUNT(*) as cnt
+		SELECT se.decline_reason, COUNT(*) AS cnt
 		FROM swap_events se
 		JOIN brand_deals bd ON bd.id = se.deal_id
-		JOIN categories c ON c.id = bd.category_id
-		WHERE c.parent_category = ? AND se.action = 'declined' AND se.decline_reason != ''
+		WHERE `+rivalLiveDeal+` AND `+scopeParentCategory+`
+		  AND se.action = 'declined' AND se.decline_reason != ''
 		GROUP BY se.decline_reason
-		ORDER BY cnt DESC
-		LIMIT 10
-	`, parentCategory)
+		HAVING COUNT(DISTINCT bd.brand_user_id) >= ? AND COUNT(DISTINCT se.user_id) >= ?
+		ORDER BY cnt DESC, se.decline_reason
+		LIMIT 10`,
+		bs.BrandUserID, parentCategory, minIntelBrands, minAggregateShoppers)
 	if err != nil {
 		dbError(w, err, "Failed to query decline reasons")
 		return
@@ -1632,97 +1544,101 @@ func (s *Server) handleCategoryReport(w http.ResponseWriter, r *http.Request) {
 		declineRows.Scan(&dr.Reason, &dr.Count)
 		topDeclineReasons = append(topDeclineReasons, dr)
 	}
+	report["top_decline_reasons"] = topDeclineReasons
 
-	// Average discount
+	// Average discount, over the deals the offer total covers.
 	var avgDiscountCents float64
-	err = s.db.QueryRow(`
-		SELECT COALESCE(AVG(bd.discount_cents), 0)
-		FROM brand_deals bd
-		JOIN categories c ON c.id = bd.category_id
-		WHERE c.parent_category = ? AND bd.status != 'deleted'
-	`, parentCategory).Scan(&avgDiscountCents)
-	if err != nil {
-		dbError(w, err, "Failed to compute avg discount")
-		return
+	if totals.OffersShown {
+		if err := s.db.QueryRow(`
+			SELECT COALESCE(AVG(bd.discount_cents), 0)
+			FROM brand_deals bd
+			WHERE `+rivalLiveDeal+` AND `+scopeParentCategory+`
+			  AND EXISTS (SELECT 1 FROM swap_events se WHERE se.deal_id = bd.id AND se.action = 'offered')`,
+			bs.BrandUserID, parentCategory).Scan(&avgDiscountCents); err != nil {
+			dbError(w, err, "Failed to compute avg discount")
+			return
+		}
 	}
+	report["avg_discount_cents"], report["avg_discount_hidden"] = avgDiscountCents, !totals.OffersShown
 
-	// Average time to action
+	// Average time to action, behind its own floor.
 	var avgTimeToActionMs float64
-	err = s.db.QueryRow(`
-		SELECT COALESCE(AVG(se.time_to_action_ms), 0)
+	var timeShoppers, timeBrands int
+	if err := s.db.QueryRow(`
+		SELECT COALESCE(AVG(se.time_to_action_ms), 0), COUNT(DISTINCT se.user_id), COUNT(DISTINCT bd.brand_user_id)
 		FROM swap_events se
 		JOIN brand_deals bd ON bd.id = se.deal_id
-		JOIN categories c ON c.id = bd.category_id
-		WHERE c.parent_category = ? AND se.time_to_action_ms > 0
-	`, parentCategory).Scan(&avgTimeToActionMs)
-	if err != nil {
+		WHERE `+rivalLiveDeal+` AND `+scopeParentCategory+` AND se.time_to_action_ms > 0`,
+		bs.BrandUserID, parentCategory).Scan(&avgTimeToActionMs, &timeShoppers, &timeBrands); err != nil {
 		dbError(w, err, "Failed to compute time to action")
 		return
 	}
+	timeShown := passesIntelFloor(timeBrands, timeShoppers)
+	if !timeShown {
+		avgTimeToActionMs = 0
+	}
+	report["avg_time_to_action_ms"], report["avg_time_to_action_hidden"] = avgTimeToActionMs, !timeShown
 
-	// Propagation rate
-	var propagationCount int
-	err = s.db.QueryRow(`
-		SELECT COUNT(*) FROM swap_propagations sp
+	// Propagation rate: propagations per accepted swap, when both pass.
+	var propagations, adopters, propagationBrands int
+	if err := s.db.QueryRow(`
+		SELECT COUNT(*), COUNT(DISTINCT sp.adopter_user_id), COUNT(DISTINCT bd.brand_user_id)
+		FROM swap_propagations sp
 		JOIN brand_deals bd ON bd.id = sp.deal_id
-		JOIN categories c ON c.id = bd.category_id
-		WHERE c.parent_category = ?
-	`, parentCategory).Scan(&propagationCount)
-	if err != nil {
+		WHERE `+rivalLiveDeal+` AND `+scopeParentCategory,
+		bs.BrandUserID, parentCategory).Scan(&propagations, &adopters, &propagationBrands); err != nil {
 		dbError(w, err, "Failed to compute propagation rate")
 		return
 	}
+	propagationShown := totals.AcceptsShown && totals.Accepted > 0 && passesIntelFloor(propagationBrands, adopters)
 	var propagationRate float64
-	if totalSwaps > 0 {
-		propagationRate = float64(propagationCount) / float64(totalSwaps)
+	if propagationShown {
+		propagationRate = float64(propagations) / float64(totals.Accepted)
 	}
+	report["propagation_rate"], report["propagation_hidden"] = propagationRate, !propagationShown
 
-	// Subcategory breakdown
+	// Subcategory breakdown: each subcategory where other brands run a live
+	// deal, by name, with its numbers behind the floor.
 	type subcategory struct {
-		Name           string  `json:"name"`
-		Deals          int     `json:"deals"`
-		AcceptanceRate float64 `json:"acceptance_rate"`
+		Name             string  `json:"name"`
+		Deals            int     `json:"deals"`
+		DealsHidden      bool    `json:"deals_hidden"`
+		AcceptanceRate   float64 `json:"acceptance_rate"`
+		AcceptanceHidden bool    `json:"acceptance_hidden"`
 	}
-	subRows, err := s.db.Query(`
-		SELECT c.name,
-			COUNT(DISTINCT bd.id) as deals,
-			COUNT(CASE WHEN se.action = 'accepted' THEN 1 END) as accepted,
-			COUNT(se.id) as total
-		FROM categories c
+	nameRows, err := s.db.Query(`
+		SELECT DISTINCT c.name FROM categories c
 		JOIN brand_deals bd ON bd.category_id = c.id
-		LEFT JOIN swap_events se ON se.deal_id = bd.id
-		WHERE c.parent_category = ? AND bd.status != 'deleted'
-		GROUP BY c.name
-		ORDER BY deals DESC
-	`, parentCategory)
+		WHERE `+rivalLiveDeal+` AND c.parent_category = ?
+		ORDER BY c.name`, bs.BrandUserID, parentCategory)
 	if err != nil {
 		dbError(w, err, "Failed to query subcategories")
 		return
 	}
-	defer subRows.Close()
-	subcategories := []subcategory{}
-	for subRows.Next() {
-		var sc subcategory
-		var accepted, total int
-		subRows.Scan(&sc.Name, &sc.Deals, &accepted, &total)
-		if total > 0 {
-			sc.AcceptanceRate = float64(accepted) / float64(total)
+	var names []string
+	for nameRows.Next() {
+		var name string
+		if nameRows.Scan(&name) == nil {
+			names = append(names, name)
 		}
-		subcategories = append(subcategories, sc)
 	}
+	nameRows.Close()
+	subcategories := []subcategory{}
+	for _, name := range names {
+		sub, err := rivalCategoryTotals(s.db, bs.BrandUserID, scopeSubcategory, parentCategory, name)
+		if err != nil {
+			dbError(w, err, "Failed to query subcategories")
+			return
+		}
+		subRate, subShown := sub.Rate()
+		subcategories = append(subcategories, subcategory{
+			Name: name, Deals: sub.Deals, DealsHidden: !sub.OffersShown,
+			AcceptanceRate: subRate, AcceptanceHidden: !subShown,
+		})
+	}
+	report["subcategories"] = subcategories
 
-	writeJSON(w, http.StatusOK, map[string]interface{}{
-		"category":              parentCategory,
-		"tier":                  "premium",
-		"total_deals":           totalDeals,
-		"total_swaps":           totalSwaps,
-		"avg_acceptance_rate":   avgAcceptanceRate,
-		"top_decline_reasons":   topDeclineReasons,
-		"avg_discount_cents":    avgDiscountCents,
-		"avg_time_to_action_ms": avgTimeToActionMs,
-		"propagation_rate":      propagationRate,
-		"subcategories":         subcategories,
-	})
+	writeJSON(w, http.StatusOK, report)
 }
 
 // handleBrandSubscription manages subscription tier.

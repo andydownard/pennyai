@@ -41,7 +41,7 @@ func (s *Server) handleClerkExchange(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if checkRateLimit(&s.clerkExchangeIPLimiter, getClientIP(r), clerkExchangeWindow, clerkExchangeMax) {
+	if checkRateLimitBucket(&s.clerkExchangeIPLimiter, getClientIP(r), clerkExchangeWindow, clerkExchangeMax) {
 		writeJSON(w, http.StatusTooManyRequests, map[string]string{
 			"error": "Too many sign-in attempts. Wait a few minutes and try again.",
 		})
