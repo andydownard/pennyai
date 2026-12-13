@@ -2,9 +2,11 @@ import { useState, useEffect, useCallback, useRef } from 'react'
 import { saveFieldError } from './fieldSave'
 import { parseDollarsToCents, tidyDollars, DOLLARS_HINT, formatCents } from './money'
 import {
-  statementRow, formatWhen, billingLine, campaignBanner, resultFigures, swapPreview,
-  type StatementLine, type Results, type BannerTone,
+  statementRow, formatWhen, billingLine, campaignBanner, paymentNotice, resultFigures, swapPreview,
+  type StatementLine, type Results, type BannerTone, type Banner, type DepositState,
 } from './campaign'
+import { countText, rateText } from './counts'
+import { attemptFor, clearAttempt, sessionStore } from './depositAttempt'
 
 // =============================================================================
 // DESIGN TOKENS
@@ -55,14 +57,16 @@ interface Deal {
   discount_cents: number
   daily_budget_cents: number
   budget_spent_cents: number
+  budget_reserved_cents: number // held for fully_free swaps awaiting a receipt
   status: string
   starts_at: string
   ends_at: string
   deal_type: string
-  offered: number
-  accepted: number
-  declined: number
-  accept_rate: number
+  // Shopper counts are null when the server withholds them (under 5 shoppers).
+  offered: number | null
+  accepted: number | null
+  declined: number | null
+  accept_rate: number | null
   created_at: string
   review_status?: string
   review_note?: string
@@ -72,19 +76,20 @@ interface Deal {
   competitor_price_cents?: number
 }
 
+// Shopper counts are null when the server withholds them (under 5 shoppers).
 interface DashboardData {
   total_deals: number
   active_deals: number
-  total_swaps: number
-  total_accepted: number
-  total_declined: number
-  accept_rate: number
+  total_swaps: number | null
+  total_accepted: number | null
+  total_declined: number | null
+  accept_rate: number | null
   total_spent_cents: number
   balance_cents: number
-  daily: { date: string; offered: number; accepted: number }[]
-  verified_purchases: number
-  pending_claims: number
-  purchase_rate: number
+  daily: { date: string; offered: number | null; accepted: number | null }[]
+  verified_purchases: number | null
+  pending_claims: number | null
+  purchase_rate: number | null
 }
 
 // GET /brand/funding: the brand's money as the server's ledger adds it up.
@@ -127,13 +132,14 @@ interface Transaction {
   created_at: string
 }
 
+// A day's counts are null when the server withholds them (under 5 shoppers).
 interface DealPerformanceDay {
   date: string
-  impressions: number
-  accepts: number
-  declines: number
-  revenue_cents: number
-  verified_count: number
+  impressions: number | null
+  accepts: number | null
+  declines: number | null
+  revenue_cents: number | null
+  verified_count: number | null
 }
 
 interface OptimizationRec {
@@ -145,7 +151,7 @@ interface OptimizationRec {
 
 interface DeclineReason {
   reason: string
-  count: number
+  count: number | null // null: under 5 shoppers, withheld
 }
 
 type Screen = 'landing' | 'login' | 'register' | 'dashboard' | 'deals' | 'create-deal' | 'deal-detail' | 'intel' | 'transactions' | 'deposit' | 'account'
@@ -169,8 +175,15 @@ class ApiError extends Error {
 // signs out the next one.
 let onAuthLost: (() => void) | null = null
 
+// signedInBrand is the brand the portal is showing. Every signed-in brand API
+// reply names its brand (X-Groflo-Brand). A reply for another brand, because
+// another account signed in on this browser, is dropped and the portal starts
+// over at sign-in, so one brand's data never shows under another's.
+let signedInBrand: string | null = null
+
 async function api<T>(path: string, opts?: RequestInit): Promise<T> {
   const lost = onAuthLost
+  const brand = signedInBrand
   let res: Response
   try {
     res = await fetch(path, {
@@ -181,12 +194,24 @@ async function api<T>(path: string, opts?: RequestInit): Promise<T> {
   } catch {
     throw new ApiError('Could not reach Groflo. Check your connection.', 0)
   }
+  const replyBrand = res.headers.get('X-Groflo-Brand')
+  if (brand && replyBrand && replyBrand !== brand) {
+    lost?.()
+    throw new ApiError('Another account signed in on this browser. Sign in again.', 401)
+  }
   if (!res.ok) {
     const body = await res.json().catch(() => ({}))
     if (res.status === 401) lost?.()
     throw new ApiError(body.error || `Request failed (${res.status})`, res.status)
   }
   return res.json()
+}
+
+// budgetUsed is what a deal's budget has taken: what it spent plus what
+// fully_free swaps hold until their receipts (the server counts both before
+// it takes another swap).
+function budgetUsed(d: Deal): number {
+  return d.budget_spent_cents + (d.budget_reserved_cents || 0)
 }
 
 function errorText(err: unknown): string {
@@ -220,12 +245,20 @@ export function App({ signedOutScreen, onSignedOut }: { signedOutScreen: Screen;
   const [signOut, setSignOut] = useState('')
   const [resendMsg, setResendMsg] = useState('')
 
-  // While signed in, a 401 means the session ended: start over at sign-in.
+  // While signed in, a 401 means the session ended, and a reply for another
+  // brand means another account signed in on this browser: start over at
+  // sign-in either way.
   useEffect(() => {
     if (!user) return
     const handler = () => { if (onAuthLost === handler) onSignedOut('login') }
     onAuthLost = handler
-    return () => { if (onAuthLost === handler) onAuthLost = null }
+    signedInBrand = String(user.brand_user_id)
+    return () => {
+      if (onAuthLost === handler) {
+        onAuthLost = null
+        signedInBrand = null
+      }
+    }
   }, [user, onSignedOut])
 
   // Dashboard data
@@ -239,9 +272,11 @@ export function App({ signedOutScreen, onSignedOut }: { signedOutScreen: Screen;
   // Deal detail
   const [selectedDealId, setSelectedDealId] = useState<number | null>(null)
   const [statement, setStatement] = useState<Statement | null>(null)
-  // The deal a payment was just made for (its page says so once).
-  const [paidDealId, setPaidDealId] = useState(0)
+  // A deposit just made for a deal: confirming until the server says it is
+  // credited (GET /brand/deposit-status), then received.
+  const [deposit, setDeposit] = useState<DepositState | null>(null)
   const [pausing, setPausing] = useState(false)
+  const pauseBusy = useRef(false)
   const [dealPerf, setDealPerf] = useState<DealPerformanceDay[]>([])
   const [dealRecs, setDealRecs] = useState<OptimizationRec[]>([])
   const [dealDeclineReasons, setDealDeclineReasons] = useState<DeclineReason[]>([])
@@ -309,17 +344,24 @@ export function App({ signedOutScreen, onSignedOut }: { signedOutScreen: Screen;
   useEffect(() => {
     const params = new URLSearchParams(window.location.search)
     const depositStatus = params.get('deposit')
-    // Checkout started on a deal's page returns to that page.
+    // Checkout started on a deal's page returns to that page, naming the
+    // attempt so the page can wait for the server to confirm that deposit.
     const dealParam = params.get('deal_id') || ''
     const depositDealId = /^\d{1,9}$/.test(dealParam) ? Number(dealParam) : 0
+    const attempt = params.get('attempt') || ''
 
     setBootError('')
     setLoading(true)
     api<BrandUser>('/brand/me')
       .then(u => {
         setUser(u)
+        if (depositStatus === 'success' && attempt) {
+          // Stripe took the payment: this attempt is done (a new deposit gets
+          // a new key) and its credit is confirmed by the server, not the URL.
+          clearAttempt(sessionStore(), attempt)
+        }
         if (depositStatus && depositDealId > 0) {
-          if (depositStatus === 'success') setPaidDealId(depositDealId)
+          if (depositStatus === 'success' && attempt) setDeposit({ dealId: depositDealId, key: attempt, status: 'confirming' })
           openDealDetail(depositDealId)
           window.history.replaceState({}, '', window.location.pathname)
         } else if (depositStatus === 'success') {
@@ -347,45 +389,88 @@ export function App({ signedOutScreen, onSignedOut }: { signedOutScreen: Screen;
       .finally(() => setLoading(false))
   }, [bootKey, signedOutScreen])
 
-  // Load dashboard data when screen changes
-  const loadDeals = useCallback(() => {
-    api<Deal[]>('/brand/deals').then(d => { setDeals(d); setDealsLoaded(true) }).catch(err => setLoadError(errorText(err)))
+  // latest lets only the newest answer for each kind of data write state, so
+  // a slow, older answer never overwrites a newer one (a reload racing a
+  // pause, say). It resolves once that answer is applied or dropped, so a
+  // caller can wait for its refresh.
+  const seq = useRef<Record<string, number>>({})
+  const latest = useCallback(<T,>(kind: string, req: Promise<T>, apply: (v: T) => void): Promise<void> => {
+    const n = (seq.current[kind] = (seq.current[kind] || 0) + 1)
+    return req.then(
+      v => { if (seq.current[kind] === n) apply(v) },
+      err => { if (seq.current[kind] === n) setLoadError(errorText(err)) },
+    )
   }, [])
+
+  // Load dashboard data when screen changes
+  const loadDeals = useCallback(
+    () => latest('deals', api<Deal[]>('/brand/deals'), d => { setDeals(d); setDealsLoaded(true) }),
+    [latest])
+  const loadFunding = useCallback(() => latest('funding', api<Funding>('/brand/funding'), setFunding), [latest])
+  const loadStatement = useCallback(
+    (dealId: number) => latest('statement', api<Statement>(`/brand/statement?deal_id=${dealId}`), setStatement),
+    [latest])
+  // refreshDeal reloads all the deal page shows and resolves once it is applied.
+  const refreshDeal = useCallback(
+    (dealId: number) => Promise.all([loadDeals(), loadFunding(), loadStatement(dealId)]).then(() => undefined),
+    [loadDeals, loadFunding, loadStatement])
 
   const loadDashboard = useCallback(() => {
     if (!user) return
     setLoadError('')
-    api<DashboardData>(`/brand/dashboard?days=${dashDays}`).then(setDashboard).catch(err => setLoadError(errorText(err)))
+    latest('dashboard', api<DashboardData>(`/brand/dashboard?days=${dashDays}`), setDashboard)
     loadDeals()
-  }, [user, dashDays, loadDeals])
+  }, [user, dashDays, latest, loadDeals])
 
   // An error belongs to the screen it happened on, and so does a payment notice.
   useEffect(() => {
     setLoadError('')
-    if (screen !== 'deal-detail') setPaidDealId(0)
+    if (screen !== 'deal-detail') setDeposit(null)
   }, [screen])
 
-  // Only the newest statement request may write state, so a slow answer for
-  // an earlier deal never shows under the current one.
-  const statementReq = useRef(0)
   useEffect(() => {
     if (!user) return
     if (screen === 'dashboard' || screen === 'deals') loadDashboard()
     if (screen === 'transactions') {
       setLoadError('')
-      api<Transaction[]>('/brand/transactions').then(setTransactions).catch(err => setLoadError(errorText(err)))
+      latest('transactions', api<Transaction[]>('/brand/transactions'), setTransactions)
+      loadFunding()
     }
-    if (screen === 'transactions' || screen === 'deal-detail') {
-      api<Funding>('/brand/funding').then(setFunding).catch(err => setLoadError(errorText(err)))
+    if (screen === 'deal-detail' && selectedDealId !== null) refreshDeal(selectedDealId)
+  }, [screen, user, latest, loadDashboard, loadFunding, refreshDeal, selectedDealId, reloadKey])
+
+  // While a deposit is confirming, ask the server about that deposit (and
+  // refresh the funds) every 3 seconds, every 15 after two minutes, until it
+  // is credited. "Payment received" is only ever the server's word.
+  const depositKey = deposit && deposit.status !== 'received' ? deposit.key : ''
+  useEffect(() => {
+    if (!depositKey || !deposit) return
+    const { dealId } = deposit
+    let stopped = false
+    let tries = 0
+    let timer = 0
+    const check = async () => {
+      tries++
+      try {
+        const s = await api<{ status: string; amount_cents: number }>(`/brand/deposit-status?key=${encodeURIComponent(depositKey)}`)
+        if (stopped) return
+        if (s.status === 'credited') {
+          await refreshDeal(dealId)
+          if (!stopped) setDeposit(d => (d && d.key === depositKey ? { ...d, status: 'received', amountCents: s.amount_cents } : d))
+          return
+        }
+        loadFunding()
+      } catch {
+        // Try again; a 401 has already signed the portal out.
+      }
+      if (stopped) return
+      if (tries === 40) setDeposit(d => (d && d.key === depositKey ? { ...d, status: 'slow' } : d))
+      timer = window.setTimeout(check, tries < 40 ? 3000 : 15000)
     }
-    if (screen === 'deal-detail' && selectedDealId !== null) {
-      loadDeals()
-      const req = ++statementReq.current
-      api<Statement>(`/brand/statement?deal_id=${selectedDealId}`)
-        .then(st => { if (req === statementReq.current) setStatement(st) })
-        .catch(err => { if (req === statementReq.current) setLoadError(errorText(err)) })
-    }
-  }, [screen, user, loadDashboard, loadDeals, selectedDealId, reloadKey])
+    timer = window.setTimeout(check, 0)
+    return () => { stopped = true; window.clearTimeout(timer) }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [depositKey])
 
   // Load deal detail data
   // Each detail load gets a number; only the newest one may write state, so a
@@ -432,13 +517,22 @@ export function App({ signedOutScreen, onSignedOut }: { signedOutScreen: Screen;
     }
   }
 
-  // Pause new swaps, or resume them, from the deal's page. The change is the
-  // news now, so a payment notice from before it is done.
-  const togglePause = (deal: Deal) => {
+  // Pause new swaps, or resume them, from the deal's page. The button stays
+  // busy until the deal, its statement and the funds are reloaded, so it
+  // never shows (or sends) a stale status.
+  const togglePause = async (deal: Deal) => {
+    if (pauseBusy.current) return
+    pauseBusy.current = true
     setPausing(true)
-    setPaidDealId(0)
-    dealAction(() => api(`/brand/deals/${deal.id}`, { method: 'PUT', body: JSON.stringify({ status: deal.status === 'paused' ? 'active' : 'paused' }) }))
-      .finally(() => setPausing(false))
+    try {
+      await api(`/brand/deals/${deal.id}`, { method: 'PUT', body: JSON.stringify({ status: deal.status === 'paused' ? 'active' : 'paused' }) })
+      await refreshDeal(deal.id)
+    } catch (err) {
+      setLoadError(errorText(err))
+    } finally {
+      pauseBusy.current = false
+      setPausing(false)
+    }
   }
 
   const saveDealField = useCallback(async (dealId: number, field: string, value: number) => {
@@ -814,27 +908,27 @@ export function App({ signedOutScreen, onSignedOut }: { signedOutScreen: Screen;
                   { label: 'Offered', value: dashboard.total_swaps, color: '#E3F2FD' },
                   { label: 'Accepted', value: dashboard.total_accepted, color: BRAND_LIGHT },
                   { label: 'Purchased', value: dashboard.verified_purchases, color: BRAND },
-                ].map((step, i) => {
-                  const maxVal = Math.max(dashboard.total_swaps, 1)
-                  const width = Math.max(((step.value / maxVal) * 100), 8)
+                ].map((step, i, steps) => {
+                  const maxVal = Math.max(...steps.map(s => s.value ?? 0), 1)
+                  const width = Math.max((((step.value ?? 0) / maxVal) * 100), 8)
                   return (
                     <div key={step.label} style={{ flex: 1, textAlign: 'center' }}>
                       <div style={{
                         height: '48px', backgroundColor: step.color, borderRadius: '6px',
                         display: 'flex', alignItems: 'center', justifyContent: 'center',
-                        width: `${width}%`, minWidth: '60px', margin: '0 auto',
-                        color: i === 2 ? WHITE : TEXT, fontFamily: FONT, fontSize: '18px', fontWeight: 700,
-                      }}>{step.value}</div>
-                      <div style={{ fontFamily: FONT, fontSize: '12px', color: TEXT_SEC, marginTop: '4px' }}>{step.label}</div>
+                        width: `${width}%`, minWidth: step.value === null ? '110px' : '60px', margin: '0 auto',
+                        color: i === 2 ? WHITE : TEXT, fontFamily: FONT, fontSize: step.value === null ? '13px' : '18px', fontWeight: 700,
+                      }}>{countText(step.value)}</div>
+                      <div style={{ fontFamily: FONT, fontSize: '13px', color: TEXT_SEC, marginTop: '4px' }}>{step.label}</div>
                     </div>
                   )
                 })}
               </div>
-              {dashboard.total_accepted > 0 && (
-                <div style={{ display: 'flex', gap: '24px', marginTop: '12px', fontFamily: FONT, fontSize: '13px', color: TEXT_SEC, justifyContent: 'center' }}>
-                  <span>Accept rate: <b style={{ color: dashboard.accept_rate >= 8 ? BRAND : TEXT }}>{dashboard.accept_rate}%</b></span>
-                  <span>Purchase rate: <b style={{ color: dashboard.purchase_rate >= 30 ? BRAND : TEXT }}>{dashboard.purchase_rate}%</b></span>
-                  <span>Pending claims: {dashboard.pending_claims}</span>
+              {dashboard.total_accepted !== 0 && (
+                <div style={{ display: 'flex', gap: '24px', marginTop: '12px', fontFamily: FONT, fontSize: '13px', color: TEXT_SEC, justifyContent: 'center', flexWrap: 'wrap' }}>
+                  <span>Accept rate: <b style={{ color: (dashboard.accept_rate ?? 0) >= 8 ? BRAND : TEXT }}>{rateText(dashboard.accept_rate)}</b></span>
+                  <span>Purchase rate: <b style={{ color: (dashboard.purchase_rate ?? 0) >= 30 ? BRAND : TEXT }}>{rateText(dashboard.purchase_rate)}</b></span>
+                  <span>Pending claims: {countText(dashboard.pending_claims)}</span>
                 </div>
               )}
             </div>
@@ -844,39 +938,26 @@ export function App({ signedOutScreen, onSignedOut }: { signedOutScreen: Screen;
               <MetricCard label="Active Deals" value={String(dashboard.active_deals)} />
               <MetricCard label="Total Spent" value={formatCents(dashboard.total_spent_cents)} />
               <MetricCard label="Balance" value={formatCents(dashboard.balance_cents)} />
-              <MetricCard label="Accept Rate" value={`${dashboard.accept_rate}%`} highlight={dashboard.accept_rate >= 8} />
+              <MetricCard label="Accept Rate" value={rateText(dashboard.accept_rate)} highlight={(dashboard.accept_rate ?? 0) >= 8} />
             </div>
 
             {/* Daily chart */}
             {dashboard.daily.length > 0 && (() => {
               const sorted = [...dashboard.daily].sort((a, b) => a.date.localeCompare(b.date))
-              const maxVal = Math.max(...sorted.map(x => x.offered), 1)
               // Show date labels every N bars to avoid overcrowding
               const labelEvery = sorted.length <= 14 ? 2 : sorted.length <= 30 ? 5 : 10
               return (
               <div style={{ ...cardStyle, marginTop: '16px' }}>
-                <div style={{ fontFamily: FONT, fontSize: '16px', fontWeight: 600, color: TEXT, marginBottom: '16px' }}>Swaps — Last {dashDays} Days</div>
-                <div style={{ display: 'flex', gap: '3px', alignItems: 'flex-end', height: '120px' }}>
-                  {sorted.map(d => (
-                    <div key={d.date} title={`${d.date}: ${d.offered} offered, ${d.accepted} accepted`} style={{ flex: 1, display: 'flex', flexDirection: 'column', alignItems: 'center' }}>
-                      <div style={{ width: '100%', backgroundColor: BRAND_LIGHT, borderRadius: '2px', height: `${(d.offered / maxVal) * 100}px`, position: 'relative', minHeight: d.offered > 0 ? '4px' : '0px' }}>
-                        <div style={{ position: 'absolute', bottom: 0, width: '100%', backgroundColor: BRAND, borderRadius: '2px', height: `${(d.accepted / maxVal) * 100}px`, minHeight: d.accepted > 0 ? '4px' : '0px' }} />
+                <div style={{ fontFamily: FONT, fontSize: '16px', fontWeight: 600, color: TEXT, marginBottom: '16px' }}>Swaps, last {dashDays} days</div>
+                <SwapBars days={sorted} footer={
+                  <div style={{ display: 'flex', gap: '3px', marginTop: '4px' }}>
+                    {sorted.map((d, i) => (
+                      <div key={d.date} style={{ flex: 1, textAlign: 'center', fontFamily: FONT, fontSize: '9px', color: TEXT_SEC }}>
+                        {i % labelEvery === 0 ? new Date(d.date + 'T12:00:00').toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) : ''}
                       </div>
-                    </div>
-                  ))}
-                </div>
-                {/* Date labels */}
-                <div style={{ display: 'flex', gap: '3px', marginTop: '4px' }}>
-                  {sorted.map((d, i) => (
-                    <div key={d.date} style={{ flex: 1, textAlign: 'center', fontFamily: FONT, fontSize: '9px', color: TEXT_SEC }}>
-                      {i % labelEvery === 0 ? new Date(d.date + 'T12:00:00').toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) : ''}
-                    </div>
-                  ))}
-                </div>
-                <div style={{ display: 'flex', gap: '16px', marginTop: '8px', fontFamily: FONT, fontSize: '12px', color: TEXT_SEC }}>
-                  <span><span style={{ display: 'inline-block', width: '8px', height: '8px', backgroundColor: BRAND_LIGHT, borderRadius: '2px', marginRight: '4px' }}></span>Offered</span>
-                  <span><span style={{ display: 'inline-block', width: '8px', height: '8px', backgroundColor: BRAND, borderRadius: '2px', marginRight: '4px' }}></span>Accepted</span>
-                </div>
+                    ))}
+                  </div>
+                } />
               </div>
               )
             })()}
@@ -930,11 +1011,11 @@ export function App({ signedOutScreen, onSignedOut }: { signedOutScreen: Screen;
                     {deal.daily_budget_cents > 0 && (
                       <div style={{ display: 'flex', alignItems: 'center', gap: '6px', marginTop: '4px' }}>
                         <div style={{ flex: 1, height: '4px', backgroundColor: BORDER, borderRadius: '2px', overflow: 'hidden', maxWidth: '120px' }}>
-                          <div style={{ height: '100%', borderRadius: '2px', width: `${Math.min((deal.budget_spent_cents / deal.daily_budget_cents) * 100, 100)}%`,
-                            backgroundColor: (deal.budget_spent_cents / deal.daily_budget_cents) > 0.9 ? '#E57373' : (deal.budget_spent_cents / deal.daily_budget_cents) > 0.7 ? '#FFB74D' : BRAND,
+                          <div style={{ height: '100%', borderRadius: '2px', width: `${Math.min((budgetUsed(deal) / deal.daily_budget_cents) * 100, 100)}%`,
+                            backgroundColor: (budgetUsed(deal) / deal.daily_budget_cents) > 0.9 ? '#E57373' : (budgetUsed(deal) / deal.daily_budget_cents) > 0.7 ? '#FFB74D' : BRAND,
                           }} />
                         </div>
-                        <span style={{ fontFamily: FONT, fontSize: '11px', color: TEXT_SEC }}>{Math.round((deal.budget_spent_cents / deal.daily_budget_cents) * 100)}% used</span>
+                        <span style={{ fontFamily: FONT, fontSize: '11px', color: TEXT_SEC }}>{Math.round((budgetUsed(deal) / deal.daily_budget_cents) * 100)}% used</span>
                       </div>
                     )}
                   </div>
@@ -946,11 +1027,11 @@ export function App({ signedOutScreen, onSignedOut }: { signedOutScreen: Screen;
                     )}
                   </div>
                 </div>
-                <div style={{ display: 'flex', gap: '24px', marginTop: '12px', fontFamily: FONT, fontSize: '13px', color: TEXT_SEC }}>
-                  <span>Offered: {deal.offered}</span>
-                  <span>Accepted: {deal.accepted}</span>
-                  <span>Declined: {deal.declined}</span>
-                  <span style={{ color: deal.accept_rate >= 8 ? BRAND : TEXT_SEC, fontWeight: deal.accept_rate >= 8 ? 600 : 400 }}>Rate: {deal.accept_rate}%</span>
+                <div style={{ display: 'flex', gap: '24px', marginTop: '12px', fontFamily: FONT, fontSize: '13px', color: TEXT_SEC, flexWrap: 'wrap' }}>
+                  <span>Offered: {countText(deal.offered)}</span>
+                  <span>Accepted: {countText(deal.accepted)}</span>
+                  <span>Declined: {countText(deal.declined)}</span>
+                  <span style={{ color: (deal.accept_rate ?? 0) >= 8 ? BRAND : TEXT_SEC, fontWeight: (deal.accept_rate ?? 0) >= 8 ? 600 : 400 }}>Rate: {rateText(deal.accept_rate)}</span>
                 </div>
                 {deal.status === 'pending_review' && (
                   <div style={{ fontFamily: FONT, fontSize: '12px', color: '#1565C0', marginTop: '8px', padding: '6px 10px', backgroundColor: '#E3F2FD', borderRadius: '6px' }}>
@@ -995,15 +1076,18 @@ export function App({ signedOutScreen, onSignedOut }: { signedOutScreen: Screen;
               <DealCampaign
                 key={deal.id}
                 deal={deal}
+                brand={String(user?.brand_user_id ?? '')}
                 statement={statement?.deal_id === deal.id ? statement : null}
                 funding={funding}
-                paymentReceived={paidDealId === deal.id}
+                deposit={deposit?.dealId === deal.id ? deposit : null}
                 pausing={pausing}
                 onBack={() => setScreen('deals')}
                 onTogglePause={() => togglePause(deal)}
-                onCredited={() => {
-                  setPaidDealId(deal.id)
-                  setReloadKey(k => k + 1)
+                onCredited={async (amountCents, key) => {
+                  // Test mode: the server credited it in its reply. Show it once
+                  // the page has reloaded from the server.
+                  await refreshDeal(deal.id)
+                  setDeposit({ dealId: deal.id, key, status: 'received', amountCents })
                   api<BrandUser>('/brand/me').then(setUser).catch(err => setLoadError(errorText(err)))
                 }}
               />
@@ -1062,18 +1146,18 @@ export function App({ signedOutScreen, onSignedOut }: { signedOutScreen: Screen;
                 <div style={{ ...cardStyle, marginTop: '12px', padding: '14px 16px' }}>
                   <div style={{ display: 'flex', justifyContent: 'space-between', fontFamily: FONT, fontSize: '13px', marginBottom: '6px' }}>
                     <span style={{ color: TEXT_SEC }}>Budget utilization</span>
-                    <span style={{ fontWeight: 600, color: TEXT }}>{Math.min(Math.round((deal.budget_spent_cents / deal.daily_budget_cents) * 100), 100)}%</span>
+                    <span style={{ fontWeight: 600, color: TEXT }}>{Math.min(Math.round((budgetUsed(deal) / deal.daily_budget_cents) * 100), 100)}%</span>
                   </div>
                   <div style={{ height: '8px', backgroundColor: BORDER, borderRadius: '4px', overflow: 'hidden' }}>
                     <div style={{
                       height: '100%', borderRadius: '4px', transition: 'width 0.3s',
-                      width: `${Math.min((deal.budget_spent_cents / deal.daily_budget_cents) * 100, 100)}%`,
-                      backgroundColor: (deal.budget_spent_cents / deal.daily_budget_cents) > 0.9 ? '#E57373' : (deal.budget_spent_cents / deal.daily_budget_cents) > 0.7 ? '#FFB74D' : BRAND,
+                      width: `${Math.min((budgetUsed(deal) / deal.daily_budget_cents) * 100, 100)}%`,
+                      backgroundColor: (budgetUsed(deal) / deal.daily_budget_cents) > 0.9 ? '#E57373' : (budgetUsed(deal) / deal.daily_budget_cents) > 0.7 ? '#FFB74D' : BRAND,
                     }} />
                   </div>
                   <div style={{ fontFamily: FONT, fontSize: '12px', color: TEXT_SEC, marginTop: '4px' }}>
-                    {formatCents(deal.daily_budget_cents - deal.budget_spent_cents)} remaining
-                    {(deal.budget_spent_cents / deal.daily_budget_cents) > 0.9 && <span style={{ color: '#E57373', fontWeight: 600 }}> — Budget nearly exhausted</span>}
+                    {formatCents(deal.daily_budget_cents - budgetUsed(deal))} remaining
+                    {(budgetUsed(deal) / deal.daily_budget_cents) > 0.9 && <span style={{ color: '#E57373', fontWeight: 600 }}>. Budget nearly used up.</span>}
                   </div>
                 </div>
               )}
@@ -1085,23 +1169,9 @@ export function App({ signedOutScreen, onSignedOut }: { signedOutScreen: Screen;
                   {/* Performance chart */}
                   {dealPerf.length > 0 && (
                     <div style={{ ...cardStyle, marginTop: '16px' }}>
-                      <div style={{ fontFamily: FONT, fontSize: '16px', fontWeight: 600, color: TEXT, marginBottom: '16px' }}>Daily Performance — Last 30 Days</div>
-                      <div style={{ display: 'flex', gap: '3px', alignItems: 'flex-end', height: '120px' }}>
-                        {[...dealPerf].sort((a, b) => a.date.localeCompare(b.date)).map(d => {
-                          const maxVal = Math.max(...dealPerf.map(x => x.impressions), 1)
-                          return (
-                            <div key={d.date} title={`${d.date}: ${d.impressions} offered, ${d.accepts} accepted`} style={{ flex: 1, display: 'flex', flexDirection: 'column', alignItems: 'center' }}>
-                              <div style={{ width: '100%', backgroundColor: BRAND_LIGHT, borderRadius: '2px', height: `${(d.impressions / maxVal) * 100}px`, position: 'relative', minHeight: d.impressions > 0 ? '4px' : '0px' }}>
-                                <div style={{ position: 'absolute', bottom: 0, width: '100%', backgroundColor: BRAND, borderRadius: '2px', height: `${(d.accepts / maxVal) * 100}px`, minHeight: d.accepts > 0 ? '4px' : '0px' }} />
-                              </div>
-                            </div>
-                          )
-                        })}
-                      </div>
-                      <div style={{ display: 'flex', gap: '16px', marginTop: '8px', fontFamily: FONT, fontSize: '12px', color: TEXT_SEC }}>
-                        <span><span style={{ display: 'inline-block', width: '8px', height: '8px', backgroundColor: BRAND_LIGHT, borderRadius: '2px', marginRight: '4px' }}></span>Offered</span>
-                        <span><span style={{ display: 'inline-block', width: '8px', height: '8px', backgroundColor: BRAND, borderRadius: '2px', marginRight: '4px' }}></span>Accepted</span>
-                      </div>
+                      <div style={{ fontFamily: FONT, fontSize: '16px', fontWeight: 600, color: TEXT, marginBottom: '16px' }}>Daily performance, last 30 days</div>
+                      <SwapBars days={[...dealPerf].sort((a, b) => a.date.localeCompare(b.date))
+                        .map(d => ({ date: d.date, offered: d.impressions, accepted: d.accepts }))} />
                     </div>
                   )}
 
@@ -1112,16 +1182,18 @@ export function App({ signedOutScreen, onSignedOut }: { signedOutScreen: Screen;
                       <div style={cardStyle}>
                         <div style={{ fontFamily: FONT, fontSize: '16px', fontWeight: 600, color: TEXT, marginBottom: '12px' }}>Top Decline Reasons</div>
                         {dealDeclineReasons.map(dr => {
-                          const maxCount = Math.max(...dealDeclineReasons.map(x => x.count), 1)
+                          // A withheld count (under 5 shoppers) draws no bar, so
+                          // its length never shows the number.
+                          const maxCount = Math.max(...dealDeclineReasons.map(x => x.count ?? 0), 1)
                           return (
                             <div key={dr.reason} style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '8px' }}>
                               <div style={{ flex: 1 }}>
                                 <div style={{ fontFamily: FONT, fontSize: '13px', color: TEXT, textTransform: 'capitalize' }}>{dr.reason.replace(/_/g, ' ')}</div>
                                 <div style={{ height: '6px', backgroundColor: BORDER, borderRadius: '3px', marginTop: '4px', overflow: 'hidden' }}>
-                                  <div style={{ height: '100%', backgroundColor: '#E57373', borderRadius: '3px', width: `${(dr.count / maxCount) * 100}%` }} />
+                                  {dr.count !== null && <div style={{ height: '100%', backgroundColor: '#E57373', borderRadius: '3px', width: `${(dr.count / maxCount) * 100}%` }} />}
                                 </div>
                               </div>
-                              <span style={{ fontFamily: FONT, fontSize: '13px', fontWeight: 600, color: TEXT_SEC, minWidth: '32px', textAlign: 'right' }}>{dr.count}</span>
+                              <span style={{ fontFamily: FONT, fontSize: '13px', fontWeight: 600, color: TEXT_SEC, minWidth: '32px', textAlign: 'right', whiteSpace: 'nowrap' }}>{countText(dr.count)}</span>
                             </div>
                           )
                         })}
@@ -1335,6 +1407,38 @@ function MetricCard({ label, value, highlight }: { label: string; value: string;
       <div style={{ fontFamily: FONT, fontSize: '13px', color: TEXT_SEC }}>{label}</div>
       <div style={{ fontFamily: FONT, fontSize: '24px', fontWeight: 700, color: highlight ? BRAND : TEXT, marginTop: '4px' }}>{value}</div>
     </div>
+  )
+}
+
+// SwapBars draws swaps offered per day with the accepted ones inside. A count
+// the server withheld (under 5 shoppers) draws as a dashed stub and its
+// tooltip says "Fewer than 5", so no bar's height shows the number.
+function SwapBars({ days, footer }: { days: { date: string; offered: number | null; accepted: number | null }[]; footer?: React.ReactNode }) {
+  const maxVal = Math.max(...days.map(d => d.offered ?? 0), ...days.map(d => d.accepted ?? 0), 1)
+  const stub: React.CSSProperties = { height: '6px', border: `1px dashed ${TEXT_TER}`, borderRadius: '2px', boxSizing: 'border-box' }
+  const swatch = (s: React.CSSProperties) => <span style={{ display: 'inline-block', width: '8px', height: '8px', borderRadius: '2px', marginRight: '4px', ...s }} />
+  return (
+    <>
+      <div style={{ display: 'flex', gap: '3px', alignItems: 'flex-end', height: '120px' }}>
+        {days.map(d => (
+          <div key={d.date} title={`${d.date}: ${countText(d.offered)} offered, ${countText(d.accepted)} accepted`} style={{ flex: 1, display: 'flex', flexDirection: 'column', alignItems: 'stretch' }}>
+            {d.offered === null ? <div style={stub} /> : (
+              <div style={{ width: '100%', backgroundColor: BRAND_LIGHT, borderRadius: '2px', height: `${(d.offered / maxVal) * 100}px`, position: 'relative', minHeight: d.offered > 0 ? '4px' : '0px' }}>
+                {d.accepted === null
+                  ? <div style={{ ...stub, position: 'absolute', bottom: 0, width: '100%' }} />
+                  : <div style={{ position: 'absolute', bottom: 0, width: '100%', backgroundColor: BRAND, borderRadius: '2px', height: `${(d.accepted / maxVal) * 100}px`, minHeight: d.accepted > 0 ? '4px' : '0px' }} />}
+              </div>
+            )}
+          </div>
+        ))}
+      </div>
+      {footer}
+      <div style={{ display: 'flex', gap: '16px', marginTop: '8px', fontFamily: FONT, fontSize: '13px', color: TEXT_SEC, flexWrap: 'wrap' }}>
+        <span>{swatch({ backgroundColor: BRAND_LIGHT })}Offered</span>
+        <span>{swatch({ backgroundColor: BRAND })}Accepted</span>
+        {days.some(d => d.offered === null || d.accepted === null) && <span>{swatch({ border: `1px dashed ${TEXT_TER}` })}Fewer than 5 shoppers</span>}
+      </div>
+    </>
   )
 }
 
@@ -1674,32 +1778,39 @@ function IntelPanel({ onCreateDeal }: { onCreateDeal: () => void }) {
 // DealCampaign is a deal's page, money first: its status, the brand's funds
 // with Add funds, how the deal is billed, its statement and results, and the
 // swap card shoppers see. The server works out every amount and count.
-function DealCampaign({ deal, statement, funding, paymentReceived, pausing, onBack, onTogglePause, onCredited }: {
+function DealCampaign({ deal, brand, statement, funding, deposit: paid, pausing, onBack, onTogglePause, onCredited }: {
   deal: Deal
+  brand: string // the signed-in brand, which owns the pending deposit attempt
   statement: Statement | null // null while it loads
   funding: Funding | null
-  paymentReceived: boolean
+  deposit: DepositState | null // a deposit just made for this deal
   pausing: boolean
   onBack: () => void
   onTogglePause: () => void
-  onCredited: () => void
+  onCredited: (amountCents: number, key: string) => Promise<void>
 }) {
   const [checkout, setCheckout] = useState(false)
   const [amount, setAmount] = useState('100.00')
   const [amountFocus, setAmountFocus] = useState(false)
   const [whyOpen, setWhyOpen] = useState(true)
   const [allLines, setAllLines] = useState(false)
-  const deposit = useDeposit(() => { setCheckout(false); onCredited() })
+  const deposit = useDeposit(brand, async (amountCents, key) => {
+    await onCredited(amountCents, key)
+    setCheckout(false)
+  })
   const amountCents = parseDollarsToCents(amount)
   const st = statement
-  const banner = campaignBanner({
-    status: deal.status,
-    reviewNote: deal.review_note,
-    pausedForFunds: !!st?.paused_for_funds,
-    outOfBudget: !!st?.out_of_budget,
-    paymentReceived,
-    oneSwapCents: st ? st.swap_fee_cents + st.hold_cap_cents : 0,
-  })
+  // The payment notice sits beside the deal's own notice, never over it.
+  const notices = [
+    paymentNotice(paid),
+    campaignBanner({
+      status: deal.status,
+      reviewNote: deal.review_note,
+      pausedForFunds: !!st?.paused_for_funds,
+      outOfBudget: !!st?.out_of_budget,
+      oneSwapCents: st ? st.swap_fee_cents + st.hold_cap_cents : 0,
+    }),
+  ].filter((b): b is Banner => b !== null)
   const results = st ? resultFigures(st) : null
   const preview = st ? swapPreview(deal, st.hold_cap_cents, st.receipt_by) : null
   const lines = st ? (allLines ? st.lines : st.lines.slice(0, 10)) : []
@@ -1712,9 +1823,11 @@ function DealCampaign({ deal, statement, funding, paymentReceived, pausing, onBa
     }
     deposit.submit(amountCents, deal.id)
   }
+  // Cancel closes the form and drops an attempt in flight: its Checkout page
+  // is never opened.
   const closeCheckout = () => {
+    deposit.cancel()
     setCheckout(false)
-    deposit.setError('')
   }
 
   return (
@@ -1737,15 +1850,15 @@ function DealCampaign({ deal, statement, funding, paymentReceived, pausing, onBa
         )}
       </div>
 
-      {banner && (
-        <div role="status" style={{ display: 'flex', alignItems: 'flex-start', gap: '12px', marginTop: '20px', padding: '14px 18px', borderRadius: '12px', backgroundColor: NOTICE[banner.tone].bg, border: `1px solid ${NOTICE[banner.tone].border}`, fontFamily: FONT, fontSize: '15px' }}>
+      {notices.map(banner => (
+        <div key={banner.title + banner.tone} role="status" style={{ display: 'flex', alignItems: 'flex-start', gap: '12px', marginTop: '20px', padding: '14px 18px', borderRadius: '12px', backgroundColor: NOTICE[banner.tone].bg, border: `1px solid ${NOTICE[banner.tone].border}`, fontFamily: FONT, fontSize: '15px' }}>
           <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke={NOTICE[banner.tone].fg} strokeWidth="2" strokeLinecap="round" aria-hidden="true" style={{ flexShrink: 0, marginTop: '1px' }}><circle cx="12" cy="12" r="10" /><line x1="12" y1="8" x2="12" y2="12" /><line x1="12" y1="16" x2="12.01" y2="16" /></svg>
           <div>
             <div style={{ fontWeight: 600, color: NOTICE[banner.tone].fg }}>{banner.title}</div>
             <div style={{ color: TEXT, marginTop: '2px', lineHeight: 1.45 }}>{banner.body}</div>
           </div>
         </div>
-      )}
+      ))}
 
       {/* The brand's funds: one pool for all its deals (GET /brand/funding). */}
       <div style={{ ...cardStyle, padding: '24px', marginTop: '20px' }}>
@@ -1865,10 +1978,11 @@ function DealCampaign({ deal, statement, funding, paymentReceived, pausing, onBa
             ) : 'waiting' in results ? (
               <p style={{ fontFamily: FONT, fontSize: '15px', color: TEXT_SEC, margin: 0 }}>{results.waiting}</p>
             ) : (
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: '12px' }}>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: '12px' }}>
                 {([
                   [results.accepted, '', 'Accepted'],
                   [results.proven, results.provenShare, 'Proven by receipt'],
+                  [results.paid, '', 'Rebates paid'],
                   [results.costPerProven, '', 'Cost per proven purchase'],
                 ] as const).map(([value, share, label]) => (
                   <div key={label} style={{ display: 'flex', flexDirection: 'column', gap: '2px', fontFamily: FONT }}>
@@ -1880,7 +1994,7 @@ function DealCampaign({ deal, statement, funding, paymentReceived, pausing, onBa
                 ))}
               </div>
             )}
-            <p style={{ ...captionStyle, margin: '12px 0 0', lineHeight: 1.5 }}>Counts under 5 shoppers are hidden. You never see shopper names or lists.</p>
+            <p style={{ ...captionStyle, margin: '12px 0 0', lineHeight: 1.5 }}>Counts under 5 shoppers are hidden in results. Statement lines never identify shoppers.</p>
           </div>
 
           {preview && (
@@ -1933,41 +2047,59 @@ function Operator({ sign }: { sign: '=' | '+' }) {
 }
 
 // useDeposit sends a deposit through the server: it opens Stripe Checkout,
-// or in test mode the server credits it at once (onCredited). One
-// Idempotency-Key per attempt: a retry of the same amount (double submit,
-// network retry) reuses it, so the server charges or credits it once, and a
-// new amount is a new attempt. The server enforces the $50 minimum.
-function useDeposit(onCredited: () => void) {
+// or in test mode the server credits it in its reply (onCredited, awaited
+// before the form is free again). The attempt and its Idempotency-Key live
+// in sessionStorage (depositAttempt.ts), so paying the same amount for the
+// same deal again, even after leaving the page or a remount, reuses the key
+// and the server returns the same Checkout session. One request at a time;
+// Cancel drops a request in flight so its Checkout page never opens; the
+// form stays busy while the browser leaves for Checkout. The server enforces
+// the $50 minimum.
+function useDeposit(brand: string, onCredited: (amountCents: number, key: string) => Promise<void> | void) {
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState('')
-  const attempt = useRef<{ key: string; cents: number } | null>(null)
+  const busy = useRef(false)
+  const generation = useRef(0)
 
-  const submit = async (amountCents: number, dealId?: number) => {
-    let a = attempt.current
-    if (!a || a.cents !== amountCents) a = attempt.current = { key: crypto.randomUUID(), cents: amountCents }
+  const submit = async (amountCents: number, dealId = 0) => {
+    if (busy.current) return
+    busy.current = true
+    const gen = ++generation.current
+    const a = attemptFor(sessionStore(), brand, amountCents, dealId, () => crypto.randomUUID())
     setError('')
     setSubmitting(true)
+    let leaving = false
     try {
       const data = await api<{ checkout_url?: string }>('/brand/deposit', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'Idempotency-Key': a.key },
-        body: JSON.stringify({ amount_cents: amountCents, deal_id: dealId }),
+        body: JSON.stringify({ amount_cents: amountCents, deal_id: dealId || undefined }),
       })
-      attempt.current = null // the next deposit is a new attempt
-      if (data.checkout_url) window.location.href = data.checkout_url
-      else onCredited()
+      if (data.checkout_url) {
+        if (gen !== generation.current) return // canceled while it was on its way
+        leaving = true
+        window.location.href = data.checkout_url
+        return
+      }
+      clearAttempt(sessionStore(), a.key) // credited now: the next deposit is new
+      await onCredited(amountCents, a.key)
     } catch (err) {
-      setError(errorText(err))
+      if (gen === generation.current) setError(errorText(err))
     } finally {
-      setSubmitting(false)
+      busy.current = false
+      if (!leaving) setSubmitting(false)
     }
   }
-  return { submit, submitting, error, setError }
+  const cancel = () => {
+    generation.current++
+    setError('')
+  }
+  return { submit, submitting, error, setError, cancel }
 }
 
 function DepositForm({ user, onDeposited, onCancel }: { user: BrandUser | null; onDeposited: () => void; onCancel: () => void }) {
   const [amount, setAmount] = useState(100)
-  const { submit, submitting, error } = useDeposit(onDeposited)
+  const { submit, submitting, error } = useDeposit(String(user?.brand_user_id ?? ''), onDeposited)
 
   const handleDeposit = (e: React.FormEvent) => {
     e.preventDefault()

@@ -4,9 +4,11 @@
 import { describe, it, expect } from 'vitest'
 import { formatCents, formatChange } from '../../frontend-brand/src/money'
 import {
-  statementRow, formatWhen, billingLine, campaignBanner, resultFigures, swapPreview, formatReceiptBy,
+  statementRow, formatWhen, billingLine, campaignBanner, paymentNotice, resultFigures, swapPreview, formatReceiptBy,
   type StatementLine,
 } from '../../frontend-brand/src/campaign'
+import { countText, rateText } from '../../frontend-brand/src/counts'
+import { attemptFor, clearAttempt } from '../../frontend-brand/src/depositAttempt'
 
 const line = (l: Partial<StatementLine>): StatementLine => ({
   kind: 'accepted', acceptance_id: 82, created_at: '2026-12-12T17:42:00Z',
@@ -53,6 +55,16 @@ describe('brand portal statement rows', () => {
     })
   })
 
+  it("says a rebate is owed until the brand's funds cover it", () => {
+    expect(statementRow(line({ kind: 'paid', owed: true, paid_cents: 300, held_cents: 400, released_cents: 100, change_cents: 100 }))).toEqual({
+      event: 'Rebate owed',
+      note: '#82 · $3.00 due from $4.00 held · $1.00 released · Shopper paid once your funds cover it',
+      change: '+$1.00', tone: 'credit',
+    })
+    expect(statementRow(line({ kind: 'paid', owed: true, late: true, paid_cents: 300, held_cents: 400, change_cents: -300 })).note)
+      .toBe('#82 · $3.00 due from your funds after the deadline · Shopper paid once your funds cover it')
+  })
+
   it('shows a released hold as a credit', () => {
     expect(statementRow(line({ kind: 'released', held_cents: 400, released_cents: 400, change_cents: 400 }))).toEqual({
       event: 'Hold released', note: '#82 · No matching receipt by the deadline · $4.00 released', change: '+$4.00', tone: 'credit',
@@ -85,18 +97,10 @@ describe('brand portal billing line', () => {
 })
 
 describe('brand portal campaign banner', () => {
-  const base = { status: 'active', pausedForFunds: false, outOfBudget: false, paymentReceived: false, oneSwapCents: 550 }
+  const base = { status: 'active', pausedForFunds: false, outOfBudget: false, oneSwapCents: 550 }
 
   it('says nothing for a live, funded deal', () => {
     expect(campaignBanner(base)).toBeNull()
-  })
-
-  it('confirms a payment first, unless the deal is paused', () => {
-    expect(campaignBanner({ ...base, paymentReceived: true })).toEqual({
-      tone: 'success', title: 'Payment received.', body: 'It can take a minute to show in your funds.',
-    })
-    expect(campaignBanner({ ...base, status: 'pending_review', paymentReceived: true })?.title).toBe('Payment received.')
-    expect(campaignBanner({ ...base, status: 'paused', paymentReceived: true })?.title).toBe('New swaps are paused.')
   })
 
   it('tells the deal status', () => {
@@ -128,26 +132,89 @@ describe('brand portal campaign banner', () => {
   })
 })
 
+describe('brand portal payment notice', () => {
+  const d = { dealId: 7, key: 'k1' }
+
+  it('confirms only what the server confirmed', () => {
+    expect(paymentNotice(null)).toBeNull()
+    expect(paymentNotice({ ...d, status: 'confirming' })).toEqual({
+      tone: 'info', title: 'Confirming your payment.', body: 'Your funds update here once it clears.',
+    })
+    expect(paymentNotice({ ...d, status: 'slow' })?.body).toBe('This is taking longer than usual. Your funds update here once it clears.')
+    expect(paymentNotice({ ...d, status: 'received', amountCents: 10000 })).toEqual({
+      tone: 'success', title: 'Payment received.', body: '$100.00 added to your funds.',
+    })
+  })
+})
+
 describe('brand portal results', () => {
   it('waits for shoppers, and for five of them', () => {
-    expect(resultFigures({ accepted: 0, proven: 0, cost_per_proven_cents: null })).toEqual({
+    expect(resultFigures({ accepted: 0, proven: 0, paid: 0, cost_per_proven_cents: null })).toEqual({
       waiting: 'Results show here once shoppers accept your swap.',
     })
-    expect(resultFigures({ accepted: null, proven: null, cost_per_proven_cents: null })).toEqual({
+    expect(resultFigures({ accepted: null, proven: null, paid: null, cost_per_proven_cents: null })).toEqual({
       waiting: 'Results show here once 5 shoppers accept your swap.',
     })
   })
 
-  it('shows what the server sends and words what it withheld', () => {
-    expect(resultFigures({ accepted: 94, proven: 30, cost_per_proven_cents: 642 })).toEqual({
-      accepted: '94', proven: '30', provenShare: '(32%)', costPerProven: '$6.42',
+  it('counts proofs apart from payments and words what the server withheld', () => {
+    expect(resultFigures({ accepted: 94, proven: 30, paid: 28, cost_per_proven_cents: 642 })).toEqual({
+      accepted: '94', proven: '30', provenShare: '(32%)', paid: '28', costPerProven: '$6.42',
     })
-    expect(resultFigures({ accepted: 12, proven: null, cost_per_proven_cents: null })).toEqual({
-      accepted: '12', proven: 'Under 5', provenShare: '', costPerProven: 'Hidden',
+    expect(resultFigures({ accepted: 12, proven: null, paid: null, cost_per_proven_cents: null })).toEqual({
+      accepted: '12', proven: 'Fewer than 5', provenShare: '', paid: 'Fewer than 5', costPerProven: 'Fewer than 5',
     })
-    expect(resultFigures({ accepted: 12, proven: 0, cost_per_proven_cents: null })).toEqual({
-      accepted: '12', proven: '0', provenShare: '(0%)', costPerProven: 'None yet',
+    expect(resultFigures({ accepted: 12, proven: 0, paid: 0, cost_per_proven_cents: null })).toEqual({
+      accepted: '12', proven: '0', provenShare: '(0%)', paid: '0', costPerProven: 'None yet',
     })
+  })
+})
+
+describe('brand portal counts', () => {
+  it('writes a withheld count or rate', () => {
+    expect(countText(null)).toBe('Fewer than 5')
+    expect(countText(0)).toBe('0')
+    expect(countText(12)).toBe('12')
+    expect(rateText(null)).toBe('Fewer than 5 shoppers')
+    expect(rateText(71)).toBe('71%')
+  })
+})
+
+describe('brand portal deposit attempt', () => {
+  const store = () => {
+    const m = new Map<string, string>()
+    return { getItem: (k: string) => m.get(k) ?? null, setItem: (k: string, v: string) => void m.set(k, v), removeItem: (k: string) => void m.delete(k) }
+  }
+  let n = 0
+  const key = () => `key-${++n}`
+
+  it('keeps one key for the same brand, amount and deal across remounts', () => {
+    const s = store()
+    const a = attemptFor(s, '7', 10000, 42, key, 1000)
+    expect(attemptFor(s, '7', 10000, 42, key, 2000).key).toBe(a.key)
+    expect(attemptFor(s, '7', 5000, 42, key, 3000).key).not.toBe(a.key)
+  })
+
+  it('starts a new attempt for another brand or deal, or a day later', () => {
+    const s = store()
+    const a = attemptFor(s, '7', 10000, 42, key, 0)
+    expect(attemptFor(s, '8', 10000, 42, key, 1).key).not.toBe(a.key)
+    const b = attemptFor(s, '8', 10000, 43, key, 2)
+    expect(attemptFor(s, '8', 10000, 43, key, 2 + 24 * 3600 * 1000).key).not.toBe(b.key)
+  })
+
+  it('forgets a credited attempt, only if it is still the one named', () => {
+    const s = store()
+    const a = attemptFor(s, '7', 10000, 42, key, 0)
+    clearAttempt(s, 'other')
+    expect(attemptFor(s, '7', 10000, 42, key, 1).key).toBe(a.key)
+    clearAttempt(s, a.key)
+    expect(attemptFor(s, '7', 10000, 42, key, 2).key).not.toBe(a.key)
+  })
+
+  it('works without storage', () => {
+    expect(attemptFor(null, '7', 10000, 42, key, 0).key).toMatch(/^key-/)
+    expect(() => clearAttempt(null, 'k')).not.toThrow()
   })
 })
 

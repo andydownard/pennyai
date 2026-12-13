@@ -1,6 +1,7 @@
 // Words for the deal (campaign) page. The server works out every amount and
 // count (GET /brand/statement?deal_id=N); these only write them for the brand.
 import { formatCents, formatChange } from './money'
+import { countText } from './counts'
 
 // One line of the statement: one money event and what it did to the brand's
 // funds (change_cents). The server builds the lines.
@@ -13,6 +14,7 @@ export interface StatementLine {
   paid_cents: number
   released_cents: number
   late?: boolean
+  owed?: boolean // a payment the brand's deposits do not cover yet
   change_cents: number
 }
 
@@ -31,23 +33,28 @@ const EVENTS: Record<StatementLine['kind'], string> = {
 }
 
 // statementRow writes one line as a statement row: the event, a note that
-// names the acceptance and its amounts, and the signed change to funds.
+// names the acceptance and its amounts, and the signed change to funds. A
+// payment the brand's deposits do not cover yet is "owed": its shopper is
+// paid once they do.
 export function statementRow(l: StatementLine): StatementRow {
   const parts: string[] = []
+  const paid = l.owed ? 'due' : 'paid'
   if (l.kind === 'accepted') {
     parts.push(`${formatCents(l.fee_cents)} fee`, `${formatCents(l.held_cents)} held`)
   } else if (l.kind === 'paid' && l.late) {
-    parts.push(`${formatCents(l.paid_cents)} paid from your funds after the deadline`)
+    parts.push(`${formatCents(l.paid_cents)} ${paid} from your funds after the deadline`)
   } else if (l.kind === 'paid') {
-    parts.push(`${formatCents(l.paid_cents)} paid from ${formatCents(l.held_cents)} held`)
+    parts.push(`${formatCents(l.paid_cents)} ${paid} from ${formatCents(l.held_cents)} held`)
     if (l.released_cents > 0) parts.push(`${formatCents(l.released_cents)} released`)
   } else if (l.kind === 'released') {
     parts.push('No matching receipt by the deadline', `${formatCents(l.released_cents)} released`)
   }
+  if (l.kind === 'paid' && l.owed) parts.push('Shopper paid once your funds cover it')
   if (parts.length > 0 && l.acceptance_id) parts.unshift(`#${l.acceptance_id}`)
   const note = parts.join(' · ')
   const tone = l.change_cents > 0 ? 'credit' : l.change_cents < 0 ? 'debit' : 'none'
-  return { event: EVENTS[l.kind], note, change: formatChange(l.change_cents), tone }
+  const event = l.kind === 'paid' && l.owed ? 'Rebate owed' : EVENTS[l.kind]
+  return { event, note, change: formatChange(l.change_cents), tone }
 }
 
 // formatWhen writes a line's date as "Dec 12, 10:42 AM" in the brand's time,
@@ -74,22 +81,47 @@ export interface Banner {
   body: string
 }
 
-// campaignBanner is the one notice at the top of the deal page, or null when
-// the deal is live with nothing to say. A payment just made comes first,
-// unless the deal is paused; then review; then a used-up budget, which pauses
-// the deal and which Resume alone would not fix; then the brand's own pause;
-// then new swaps paused for funds.
+// A deposit made from the deal page: confirming until the server says that
+// deposit is credited (GET /brand/deposit-status), slow once that takes long.
+export interface DepositState {
+  dealId: number
+  key: string
+  status: 'confirming' | 'slow' | 'received'
+  amountCents?: number
+}
+
+// paymentNotice is the notice for a deposit just made, beside the deal's own
+// notice (it never hides a warning). "Payment received" only once the server
+// has confirmed that deposit.
+export function paymentNotice(d: DepositState | null): Banner | null {
+  if (!d) return null
+  if (d.status === 'received') {
+    return {
+      tone: 'success',
+      title: 'Payment received.',
+      body: d.amountCents ? `${formatCents(d.amountCents)} added to your funds.` : 'Your funds are updated.',
+    }
+  }
+  return {
+    tone: 'info',
+    title: 'Confirming your payment.',
+    body: d.status === 'slow'
+      ? 'This is taking longer than usual. Your funds update here once it clears.'
+      : 'Your funds update here once it clears.',
+  }
+}
+
+// campaignBanner is the deal's own notice, or null when the deal is live with
+// nothing to say: review first; then a used-up budget, which pauses the deal
+// and which Resume alone would not fix; then the brand's own pause; then new
+// swaps paused for funds.
 export function campaignBanner(s: {
   status: string
   reviewNote?: string
   pausedForFunds: boolean
   outOfBudget: boolean
-  paymentReceived: boolean
   oneSwapCents: number
 }): Banner | null {
-  if (s.paymentReceived && s.status !== 'paused') {
-    return { tone: 'success', title: 'Payment received.', body: 'It can take a minute to show in your funds.' }
-  }
   if (s.status === 'pending_review') {
     return {
       tone: 'info',
@@ -125,16 +157,18 @@ export function campaignBanner(s: {
 }
 
 // The deal's results as the server sends them: null is a count under five
-// shoppers that it withheld.
+// shoppers that it withheld. proven counts purchases a receipt proved, paid
+// counts rebates the brand's deposits cover; a proof can wait for its payment.
 export interface Results {
   accepted: number | null
   proven: number | null
+  paid: number | null
   cost_per_proven_cents: number | null
 }
 
 export type ResultFigures =
   | { waiting: string }
-  | { accepted: string; proven: string; provenShare: string; costPerProven: string }
+  | { accepted: string; proven: string; provenShare: string; paid: string; costPerProven: string }
 
 // resultFigures writes the results, or the line to show until there are any.
 export function resultFigures(r: Results): ResultFigures {
@@ -142,10 +176,11 @@ export function resultFigures(r: Results): ResultFigures {
   if (r.accepted === null) return { waiting: 'Results show here once 5 shoppers accept your swap.' }
   return {
     accepted: String(r.accepted),
-    proven: r.proven === null ? 'Under 5' : String(r.proven),
+    proven: countText(r.proven),
     provenShare: r.proven === null ? '' : `(${Math.round((r.proven / r.accepted) * 100)}%)`,
+    paid: countText(r.paid),
     costPerProven: r.cost_per_proven_cents !== null ? formatCents(r.cost_per_proven_cents)
-      : r.proven === 0 ? 'None yet' : 'Hidden',
+      : r.proven === 0 ? 'None yet' : 'Fewer than 5',
   }
 }
 
