@@ -180,7 +180,7 @@ test.describe('Swipe delete with Undo (G28)', () => {
   test('a DELETE that fails brings the row back with the error toast; a 404 does not', async ({ page }) => {
     await setup(page, [{ name: 'Flour' }, { name: 'Salt' }])
     let intercepted = 0
-    await page.route(/\/api\/list\/\d+$/, route => {
+    await page.route(/\/api\/list\/\d+(\?.*)?$/, route => {
       if (route.request().method() !== 'DELETE') return route.fallback()
       intercepted++
       return route.fulfill({ status: 500, body: '{}' })
@@ -191,8 +191,8 @@ test.describe('Swipe delete with Undo (G28)', () => {
     expect(intercepted).toBe(1)
     await expect(penny(page).getByText("Couldn't delete that item — please try again", { exact: true }).first()).toBeVisible()
 
-    await page.unroute(/\/api\/list\/\d+$/)
-    await page.route(/\/api\/list\/\d+$/, route =>
+    await page.unroute(/\/api\/list\/\d+(\?.*)?$/)
+    await page.route(/\/api\/list\/\d+(\?.*)?$/, route =>
       route.request().method() === 'DELETE' ? route.fulfill({ status: 404, body: '{}' }) : route.fallback())
     await swipeLeft(page, 'Salt')
     await expect(penny(page).getByText('Removed Salt.', { exact: true }).first()).toBeVisible()
