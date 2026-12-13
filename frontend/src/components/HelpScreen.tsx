@@ -14,7 +14,8 @@ const faqs = [
   { q: 'How do Penny\'s deals work?', a: 'When you add an item, Penny may suggest a deal from a brand partner. If you accept, the brand covers part of the cost. You can always decline — no pressure!' },
   { q: 'How do I add items by email?', a: 'Add your email in Profile, then forward any list or recipe to penny@list.groflo.io. Penny will add the items to your list.' },
   { q: 'How do I save a list for later?', a: 'Just ask Penny! Say something like "save this as my weekly groceries" in the Penny chat. You can load saved lists later by asking Penny "what lists do I have?"' },
-  { q: 'How do I delete my account?', a: 'Email support@groflo.io and I\'ll take care of it within 48 hours. All your data will be permanently deleted.' },
+  { q: 'How do I get a copy of my data?', a: 'Open Settings and tap Download my data. When your file is ready, tap Download ready. The link works for 24 hours.' },
+  { q: 'How do I delete my account?', a: 'Open Settings and tap Delete my account. You\'re signed out right away, and your list and history are deleted within 30 days. If you can\'t sign in, email privacy@groflo.io.' },
 ]
 
 export function HelpScreen({

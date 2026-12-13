@@ -78,6 +78,9 @@ func (s *Server) handleSwapAction(w http.ResponseWriter, req ParseAndAddRequest,
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to process swap"})
 			return
 		}
+		if refuseDeletedAccount(w, tx, session.UserID) {
+			return
+		}
 		// Read the deals setting and the household's allergens again under the
 		// lock: a change made after the fast check above still counts.
 		viewer = loadSwapViewer(tx, session.UserID)

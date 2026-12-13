@@ -38,6 +38,19 @@ func setSessionCookie(w http.ResponseWriter, cfg Config, token string) {
 	})
 }
 
+// clearSessionCookie tells the browser to drop the session cookie.
+func clearSessionCookie(w http.ResponseWriter, cfg Config) {
+	http.SetCookie(w, &http.Cookie{
+		Name:     "session",
+		Value:    "",
+		Path:     "/",
+		MaxAge:   -1,
+		HttpOnly: true,
+		Secure:   cfg.SecureCookies,
+		SameSite: http.SameSiteLaxMode,
+	})
+}
+
 // getClientIP extracts the client IP from the request, for rate-limit keys.
 //
 // The trusted hop is the one the nearest proxy wrote. On Railway (detected by

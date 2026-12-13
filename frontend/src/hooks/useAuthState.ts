@@ -206,6 +206,8 @@ export function useAuthState(options: UseAuthStateOptions) {
   // device and no other). That is done before the Rally sign-out, which may
   // leave the page. Last, /login is loaded afresh, so nothing held in memory
   // survives either: not the admin menu or the list (FIX_LIST row 25).
+  // A deleted account skips the unsynced-changes question and /auth/logout:
+  // the server already ended its session.
   //
   // Nothing here can loop: ClerkSessionExchange exchanges automatically once
   // per Clerk session, and that session is either gone or already spent. The
@@ -215,25 +217,31 @@ export function useAuthState(options: UseAuthStateOptions) {
 
   const loggingOutRef = useRef(false)
 
-  const handleLogout = async () => {
+  // signOut ends the Groflo session first unless the server already has (a
+  // deleted account: its sessions are gone and its cookie cleared, so a
+  // network blip on /auth/logout must not leave it on screen, still signed in
+  // to Rally).
+  const signOut = async (grofloSessionEnded: boolean) => {
     if (loggingOutRef.current) return
     loggingOutRef.current = true
     try {
-      if (beforeSignOutRef.current && !(await beforeSignOutRef.current())) return
-      let ended = false
-      try {
-        const res = await fetch('/auth/logout', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ endpoint: await thisDeviceEndpoint() }),
-        })
-        ended = res.ok
-      } catch {
-        // Unreachable server: the session may still be good.
-      }
-      if (!ended) {
-        showToastRef.current(SIGN_OUT_FAILED, 'error')
-        return
+      if (!grofloSessionEnded) {
+        if (beforeSignOutRef.current && !(await beforeSignOutRef.current())) return
+        let ended = false
+        try {
+          const res = await fetch('/auth/logout', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ endpoint: await thisDeviceEndpoint() }),
+          })
+          ended = res.ok
+        } catch {
+          // Unreachable server: the session may still be good.
+        }
+        if (!ended) {
+          showToastRef.current(SIGN_OUT_FAILED, 'error')
+          return
+        }
       }
       forgetSignedInUser()
       await forgetThisDevice()
@@ -249,6 +257,9 @@ export function useAuthState(options: UseAuthStateOptions) {
     }
   }
 
+  const handleLogout = () => signOut(false)
+  const handleAccountDeleted = () => signOut(true)
+
   return {
     error, setError,
     checking, setChecking,
@@ -256,6 +267,7 @@ export function useAuthState(options: UseAuthStateOptions) {
     clerkEnabled,
     loginPennyText,
     handleLogout,
+    handleAccountDeleted,
     startLoginTypewriter,
   }
 }

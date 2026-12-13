@@ -237,6 +237,53 @@ As built (G30, Y13, 2026-12-05):
 
 ---
 
+## Account Data: Download my data, Delete my account
+
+Build requirement 6, `account_data.go`. Both live in Settings (`YourDataSection.tsx`).
+
+- **Export.** `POST /api/account/export` asks for a file and answers its state. A waiting or still-valid file is returned as it is, so a repeat makes nothing new (one `account_exports` row per user; only an expired file is replaced; none for an account with a deletion request). 10 calls per user per hour. A background job (every 5 seconds) builds each file in one statement from rows the user owns:
+  - profile (with the Venmo name) and settings, with allergies and diets
+  - their own list items (never a housemate's) and the history of their own items
+  - saved lists and shopping trips
+  - swaps, rebates, payouts and redeemed points
+  - receipts with their lines, and the store order Penny learned
+  - learned facts, brand preferences, and the ratings and problem reports they sent
+
+  Swaps are only the ones the shopper saw: Penny's offers, accepts, and declines of an offered deal (a decline can name any deal id, and an auction's losing bids are never shown). The file has no brand-side fields, ids, tokens or phone numbers.
+- **Download link.** `GET /api/account/export/download?token=` serves the file with `Content-Disposition: attachment` and `Cache-Control: no-store`.
+  - The token is 256 random bits and is checked against the database (not a signature), so it ends the moment the file is replaced or the account deleted. The link needs no session, because it can be emailed, and works for 24 hours.
+  - A token of the wrong shape, or an expired or unknown one, gets a small 404 page that links back into the app; the shape check runs before any query. The request log records the path only.
+  - The link is emailed only when `SENDGRID_API_KEY` is set, and at most once: the send is claimed (`emailed_at`) in the transaction that makes the file ready, and a failed send is never retried.
+  - Emails go out after every file of the run is built, so a slow send never keeps a file waiting. Each send is skipped if a delete ended the link since, and goes with SendGrid click tracking off, so the link is never rewritten through, or logged by, a tracking redirect.
+  - An hourly job deletes expired files.
+- **Delete.** `GET /api/account/delete` answers the alert's copy, from the user's money as it stands (available: `payableRebateSQL`; coming: their other unpaid rebates), and a token for that alert and that account. `POST /api/account/delete {"confirm": token}` deletes only while the token still matches inside the transaction. If the money changed, or another account signed in on the browser, it answers 409 and deletes nothing.
+  - One transaction holds the user's `users` row lock and writes an `account_deletions` row; a repeat changes nothing but delete sessions again.
+  - The user leaves the household (`detachFromHousehold`, shared with leave); a household left empty loses its name.
+  - Unpaid rebates (`pending`, `pending_purchase`, `verified`) are locked in id order (the order a payout takes them) and end with `ended_reason = 'account_deleted'`.
+  - `clerk_user_id`, `email` and `referral_code` are cleared and "Learn from my choices" is switched off.
+  - Sessions, auth methods, push subscriptions, the data file, the user's trips and share links are deleted, including a housemate's link to one of the user's saved lists. The user's claims on housemates' items are cleared.
+  - After the commit, each brand hold still open for an ended rebate is released in its own transaction, in the sweep's lock order (deal, then balance). The session cache is cleared, and the response clears the cookie.
+  - If the delete errors (its commit may still have happened), the user's cached sessions are dropped anyway, so the next request asks the database.
+  - A Clerk token no longer resolves to the account, inbound email no longer matches it, and a new Rally sign-in makes a new account. `payableRebateSQL` never counts a deleted account's rebates, so a payout that fails after the delete and puts rebates back cannot pay them.
+- **Races with the delete.**
+  - `GetSession` refuses any session of an account with a deletion request. A session lookup that read the database before `DeleteUserSessions` never caches the revoked session afterwards. This is per process: pennyai runs one instance; with more, another instance's cache could serve a deleted session for up to 5 minutes.
+  - The Clerk exchange locks the user row it finds, so a sign-in that races the delete waits for it and then makes a new account instead of writing an email or household back.
+  - Join, accept, clear list, share list and leave household recheck the deletion under the user row locks they already take, so a request that signed in just before the delete writes nothing after it. Invite, saved-list share and settings check it first; they take no lock, so a write in the last few milliseconds is still possible, and the purge resets it.
+  - The churn and cohort jobs write nothing about deleted accounts, and write nothing at all in a run where the deletion requests cannot be read. The learning jobs skip them because learning is off.
+- **Purge.** At boot and then hourly, each deletion is purged within 30 days (due 30 days less an hour). Each run pages through every due account; each account is purged in its own transaction (`SKIP LOCKED`), and one that fails is retried next run and holds up no other.
+  - `accountPurgeSQL` deletes the user's rows from every table holding their data and clears their marks (`claimed_by`, `checked_by`) on housemates' items.
+  - It removes every earnings attachment uploaded for their rebates, found by file name, so replaced ones go too. This happens before the purge is recorded: if a file cannot be removed, the purge rolls back and runs again next hour.
+  - It empties the users row (`accountTombstone`): every field that names the person, and their settings and counts. Only the id, creation date and money balances stay.
+  - These records stay, pointing at that row, which no longer names anyone:
+    - every swap event, because brand reports count offers and declines as well as accepts
+    - rebates, payouts (a settled payout loses its Venmo name) and redemptions
+    - receipt claims for which money moved (a `rebate_paid` ledger row, or a rebate issued or paid), with each receipt's store, date and photo fingerprint (address and totals cleared). Of its lines, it keeps the claimed one and any other line that matches the deal the way the fully_free settlement prices it, so the amount charged stays provable.
+  - `TestAccountPurge_EveryUserColumnIsClassified` fails when a table or users column that can hold a person's id or details is neither purged nor kept on purpose, so a new table must be classified.
+  - The hourly run also releases any brand hold a deleted account's ended rebate still has, so a release a crash missed goes back within the hour.
+- **Limits.** 10 calls per user per hour for each POST. The delete answers 503 while the money indexes are missing.
+
+---
+
 ## Network Bounds (L24, 2026-12-04)
 
 - **Logo proxy** (`GET /api/logo`, public). A domain over 253 characters is 400. Only the Logo.dev fetch is rate limited: 60 per client IP per minute (429 with `Cache-Control: no-store`); the memory cache and the `brand_logos` table answer without limit. A Logo.dev miss is remembered for an hour (`logoMissTTL`) and answers the same 404 without another fetch. The memory cache and the miss cache each hold at most 5,000 keys; past that a logo is still served from the database or Logo.dev, only not cached in memory.
