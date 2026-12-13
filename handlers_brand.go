@@ -23,6 +23,7 @@ const (
 	maxDealDiscountCents = 10000     // $100.00
 	maxDealBudgetCents   = 100000000 // $1,000,000.00
 	minPlatformFeeCents  = 100       // a brand cannot lower Groflo's $1.00 fee
+	maxDealPriceCents    = 100000    // $1,000.00 shelf price, a sanity cap
 )
 
 // brandDealWriteLimiter caps deal creates and edits per brand user. Keyed by
@@ -299,6 +300,12 @@ func (s *Server) createBrandDeal(w http.ResponseWriter, r *http.Request, bs Bran
 		writeBadRequest(w, "competitor_product, offer_brand, and offer_product are required")
 		return
 	}
+	for _, p := range []int{req.OfferPriceCents, req.CompetitorPriceCents} {
+		if p < 0 || p > maxDealPriceCents {
+			writeBadRequest(w, "Prices must be between $0.00 and $1,000.00.")
+			return
+		}
+	}
 
 	// Fully free validation
 	if req.DealType == "fully_free" {
@@ -476,7 +483,9 @@ func (s *Server) updateBrandDeal(w http.ResponseWriter, r *http.Request, bs Bran
 				writeBadRequest(w, msg)
 				return
 			}
-		} else if refusal != nil {
+		} else if refusal != nil && !(budgetCents == 0 && refusal["error"] == msgBrandBudgetDiscount) {
+			// A stored budget of 0 is a legacy unlimited budget, which no
+			// discount exceeds.
 			writeJSON(w, http.StatusBadRequest, refusal)
 			return
 		}
@@ -542,7 +551,7 @@ func (s *Server) updateBrandDeal(w http.ResponseWriter, r *http.Request, bs Bran
 	args = append(args, dealID, bs.BrandUserID)
 	// Keep budget >= discount against a concurrent edit of the other field.
 	if req.DiscountCents != nil && req.TotalBudgetCents == nil {
-		where += " AND ? <= total_budget_cents"
+		where += " AND (total_budget_cents = 0 OR ? <= total_budget_cents)" // 0 = unlimited
 		args = append(args, *req.DiscountCents)
 	} else if req.TotalBudgetCents != nil && req.DiscountCents == nil {
 		where += " AND discount_cents <= ?"
@@ -595,7 +604,7 @@ func (s *Server) updateBrandDeal(w http.ResponseWriter, r *http.Request, bs Bran
 			}
 			msg = brandBudgetFloorRefusal(*req.TotalBudgetCents, nowBudget, d, nowType == "fully_free",
 				nowRebate, nowFee, nowSpent, nowReserved)
-		} else if req.DiscountCents != nil && *req.DiscountCents > nowBudget {
+		} else if req.DiscountCents != nil && nowBudget != 0 && *req.DiscountCents > nowBudget {
 			msg = msgBrandBudgetDiscount
 		}
 		if msg != "" {

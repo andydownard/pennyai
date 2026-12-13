@@ -453,7 +453,7 @@ export function useListState(options: UseListStateOptions) {
         ? await fetch(url, { method: 'DELETE', keepalive: true, credentials: 'include' }).then(r => ({ ok: r.ok, status: r.status }))
         : await fetchAction(url, { method: 'DELETE' })
       // 404: already gone (a housemate removed it). 401: the session handler takes over.
-      // 409: a housemate changed it in the window, so the server kept it.
+      // 409: the item changed in the window (a housemate or the server), so the server kept it.
       changed = result.status === 409
       rollback = !result.ok && !changed && result.status !== 401 && result.status !== 404
     } catch {
@@ -461,7 +461,7 @@ export function useListState(options: UseListStateOptions) {
     }
     deletingIdsRef.current.delete(item.id)
     if (changed) {
-      optRef.current.showToast(`Someone in your household just changed ${swipeItemLabel(item)}, so it stayed on the list.`)
+      optRef.current.showToast('This item just changed, so it stayed on your list.')
       reloadList().catch(() => {}) // server truth: shows their change
     } else if (rollback) {
       setItems(prev => prev.some(i => i.id === item.id) ? prev : sortItems([...prev, item]))

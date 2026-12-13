@@ -252,6 +252,21 @@ func loginUser(t *testing.T, server *Server, phone string) (*http.Cookie, string
 	return &http.Cookie{Name: "session", Value: token}, user.ID
 }
 
+// loginPhonelessUser creates a user with no phone, as /auth/test-login does,
+// and returns a session cookie for it (no phone numbers, per AGENTS.md).
+func loginPhonelessUser(t *testing.T, server *Server, name string) (*http.Cookie, string) {
+	t.Helper()
+	user, err := createPhonelessTestUser(server.db, name)
+	if err != nil {
+		t.Fatalf("createPhonelessTestUser: %v", err)
+	}
+	token, err := server.sessions.CreateSession(user.ID, "", "test")
+	if err != nil {
+		t.Fatalf("CreateSession: %v", err)
+	}
+	return &http.Cookie{Name: "session", Value: token}, user.ID
+}
+
 // emailWebhookPath is /api/email with the test server's webhook secret.
 var emailWebhookPath = "/api/email?secret=" + url.QueryEscape(testEmailWebhookSecret)
 
@@ -388,6 +403,15 @@ func brandRegister(t *testing.T, server *Server, email, password, companyName st
 		fmt.Sscanf(v, "%d", &brandUserID)
 	}
 	return cookie, brandUserID
+}
+
+// markBrandVerified marks a brand account's email as confirmed, as the verify
+// link does, so the weekly recap may reach it.
+func markBrandVerified(t *testing.T, server *Server, brandUserID int) {
+	t.Helper()
+	if _, err := server.db.Exec("UPDATE brand_users SET verified = 1 WHERE id = ?", brandUserID); err != nil {
+		t.Fatalf("markBrandVerified: %v", err)
+	}
 }
 
 // createTestDeal is a helper that creates a brand deal and returns the deal ID.

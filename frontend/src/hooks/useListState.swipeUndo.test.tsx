@@ -381,7 +381,7 @@ describe('swipe delete is deferred (G28)', () => {
     expect(milk).toHaveLength(1)
     expect(milk[0].quantity).toBe(3)
     expect(r.opts.showToast).not.toHaveBeenCalledWith("Couldn't delete that item — please try again", 'error')
-    expect(r.opts.showToast).toHaveBeenCalledWith('Someone in your household just changed Milk, so it stayed on the list.')
+    expect(r.opts.showToast).toHaveBeenCalledWith('This item just changed, so it stayed on your list.')
   })
 
   it('keepalive DELETE 404 is done: no toast, row stays gone', async () => {
