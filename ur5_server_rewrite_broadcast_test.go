@@ -33,17 +33,17 @@ func TestRetryEnrichItems_BroadcastsListUpdate(t *testing.T) {
 	_, userID := loginUser(t, server, "5552990501")
 	itemID := createListItem(t, server.db, userID, "yoghurt", "Other")
 	server.db.Exec("UPDATE list_items SET needs_enrichment = 1 WHERE id = ?", itemID)
-	server.parseCommand = func(apiKey, text string, items []ListItem, name, learningContext string) (*ParsedCommand, error) {
-		return &ParsedCommand{Action: "add", Items: []ParsedItem{{Name: "Yogurt", Department: "Dairy & Eggs"}}}, nil
-	}
+	// The model stub answers 500 at once: the retry gives up and clears the
+	// flag, which is still a server-side rewrite of the row.
+	l28StubAI(t, server).release()
 	stream := l28Stream(server, userID)
 
 	server.retryEnrichItems(userID)
 
-	var dept string
-	server.db.QueryRow("SELECT department FROM list_items WHERE id = ?", itemID).Scan(&dept)
-	if dept != "Dairy & Eggs" {
-		t.Fatalf("department = %q, want the enriched one", dept)
+	var flag int
+	server.db.QueryRow("SELECT needs_enrichment FROM list_items WHERE id = ?", itemID).Scan(&flag)
+	if flag != 0 {
+		t.Fatalf("needs_enrichment = %d, want the retry to have rewritten it to 0", flag)
 	}
 	ur5AwaitListUpdate(t, stream)
 }

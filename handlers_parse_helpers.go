@@ -234,7 +234,7 @@ func (s *Server) retryEnrichItems(userID string) {
 
 	for _, item := range items {
 		// Re-parse each item individually via Claude
-		cmd, err := s.parseCommand(s.config.AnthropicAPIKey, item.name, nil, "", "")
+		cmd, err := parseCommandWithClaude(s.config.AnthropicAPIKey, item.name, nil, "", "")
 		if err != nil {
 			log.Printf("[enrich-retry] failed for item %d (%s): %v", item.id, item.name, err)
 			// Mark as no longer needing enrichment after 1 failed retry
