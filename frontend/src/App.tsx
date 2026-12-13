@@ -602,7 +602,6 @@ function AppInner() {
     onboardingLinkEmailMentioned,
     onboardingDietAsked,
     dietarySheetOpen, closeDietarySheet, handleDietarySaved, handleDietaryFailed,
-    nameInputMode,
     typePennyHome,
     handleSendChat,
     processParseResult,
@@ -3171,7 +3170,6 @@ function AppInner() {
         onChatTextChange={setChatText}
         chatLoading={chatLoading}
         onSend={handleSendChat}
-        autoSubmitEnabled={!nameInputMode.current}
         placeholder={!hasEverAddedItems && loginCount <= 1 ? "Type items like 'milk, eggs, bread'..." : "Add items or ask Penny anything..."}
         onPaste={handlePaste}
         onAddPhoto={() => fileInputRef.current?.click()}
