@@ -974,6 +974,16 @@ func initDB(db *sql.DB) error {
 	// Brand digest preferences
 	addColumnIfNotExists(db, "brand_users", "digest_opt_out", "INTEGER NOT NULL DEFAULT 0")
 	addColumnIfNotExists(db, "brand_users", "last_digest_at", "TIMESTAMPTZ DEFAULT NULL")
+	// When the verify email last went out; dedups "Resend email".
+	addColumnIfNotExists(db, "brand_users", "verify_sent_at", "TIMESTAMPTZ DEFAULT NULL")
+	// The recap's unsubscribe link is signed with verify_token, so a verified
+	// account without one gets a random token (gen_random_uuid is a strong
+	// random source, 32 hex characters without dashes). Only empty tokens are
+	// filled, so re-running changes nothing; no email is sent.
+	if _, err := db.Exec(`UPDATE brand_users SET verify_token = REPLACE(gen_random_uuid()::text, '-', '')
+		WHERE verified = 1 AND COALESCE(verify_token, '') = ''`); err != nil {
+		log.Printf("[schema] backfill brand verify_token: %v", err)
+	}
 
 	// =========================================================================
 	// LEARNING LOOP INFRASTRUCTURE (Sprint 11)

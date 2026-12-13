@@ -357,7 +357,6 @@ func (s *Server) checkDealsForItems(userID string, addedItems []ListItem) *Pendi
 	return nil
 }
 
-// parseUnitPriceCents extracts cents from a unit price string like "$0.10/oz" → 10.
 // allergenSynonyms maps a declared allergen (singular, lowercase) to the words
 // that reveal it in a deal's text. Deliberately broad: a false match only
 // withholds a swap, a miss can hurt someone (REB-11).
@@ -461,6 +460,7 @@ func fullyFreeBlocked(q dbExecer, userID string, dealID, requireVerifiedIdentity
 	return false
 }
 
+// parseUnitPriceCents extracts cents from a unit price string like "$0.10/oz" → 10.
 func parseUnitPriceCents(s string) int {
 	s = strings.TrimSpace(s)
 	s = strings.TrimPrefix(s, "$")

@@ -73,7 +73,7 @@ curl -s https://groflo.rallytasks.com/health
 - **Container:** Multi-stage Docker (Node → Go → Alpine)
 - **Platform:** Railway, project `rally`, service `pennyai` (auto-deploy from `main`; `railway.toml` selects the Dockerfile builder)
 - **URL:** `https://groflo.rallytasks.com`
-- **Not attached to any service:** `app.groflo.io`, `brands.groflo.io`, `penny.rallytasks.com`, `groflo.io`. The brand portal and the marketing site therefore have no host.
+- **Not attached to any service:** `app.groflo.io`, `brands.groflo.io`, `penny.rallytasks.com`, `groflo.io`. The marketing site therefore has no host. The brand portal is served at `https://groflo.rallytasks.com/brand/` (owner decision 2026-12-13); Stripe Checkout returns and brand email links point there.
 - **Service worker** (`frontend/public/sw.js`): same-origin GET only; cross-origin requests (Clerk, image CDNs) and non-GET requests are never intercepted. Cache name `groflo-v8`: bump it whenever the caching policy changes, because activation purges every other cache. Only ok responses are cached (navigations: ok; stale-while-revalidate images: ok and basic).
 - **List stream:** `GET /api/list/stream` (SSE). The frontend hook `useListStream` (`enabled`, `epoch`, `onListUpdate`, `onCommandResult`) leaves the browser's own retry alone while the stream is CONNECTING; once it is CLOSED it opens a new stream after 1 s, doubling to 30 s, one attempt at a time, and reloads the list after an error to catch up. A 401 cannot be seen on an EventSource; the next ordinary request handles it.
 

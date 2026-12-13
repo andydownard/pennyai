@@ -37,27 +37,42 @@ func setSessionCookie(w http.ResponseWriter, cfg Config, token string) {
 	})
 }
 
-// getClientIP extracts the client IP from the request.
-// Only trusts X-Forwarded-For when running behind a reverse proxy (Railway),
-// detected by the presence of RAILWAY_ENVIRONMENT_NAME. This prevents attackers
-// from spoofing their IP to bypass rate limiting.
+// getClientIP extracts the client IP from the request, for rate-limit keys.
+//
+// The trusted hop is the one the nearest proxy wrote. On Railway (detected by
+// RAILWAY_ENVIRONMENT_NAME) that is the rightmost X-Forwarded-For entry, which
+// Railway's proxy appends; anything left of it is client-written and would let
+// an attacker pick a fresh key per request. Off Railway it is the peer
+// (RemoteAddr). When the trusted hop is a Cloudflare edge (production sits
+// behind Cloudflare), every client using that edge would share one key, so
+// the client is taken from CF-Connecting-IP, which Cloudflare overwrites, or
+// else from the hop just left of the Cloudflare hops. CF-Connecting-IP is
+// ignored unless the request really came through a Cloudflare address.
 func getClientIP(r *http.Request) string {
-	// Only trust X-Forwarded-For when behind Railway's proxy
+	peer := r.RemoteAddr
+	if idx := strings.LastIndex(peer, ":"); idx > 0 && !strings.Contains(peer[idx:], "]") {
+		peer = peer[:idx]
+	}
+	peer = strings.TrimSpace(peer)
+
+	var hops []string
 	if os.Getenv("RAILWAY_ENVIRONMENT_NAME") != "" {
-		if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
-			// Use the first (leftmost) IP — the client IP added by Railway's proxy
-			clientIP := strings.TrimSpace(strings.Split(xff, ",")[0])
-			if clientIP != "" {
-				return clientIP
+		// Every field counts: a proxy may add its own X-Forwarded-For line
+		// instead of extending the client's.
+		for _, h := range strings.Split(strings.Join(r.Header.Values("X-Forwarded-For"), ","), ",") {
+			if ip := strings.TrimSpace(h); ip != "" {
+				hops = append(hops, ip)
 			}
 		}
 	}
-	// Fallback: use RemoteAddr directly (strip port)
-	clientIP := r.RemoteAddr
-	if idx := strings.LastIndex(clientIP, ":"); idx > 0 && !strings.Contains(clientIP[idx:], "]") {
-		clientIP = clientIP[:idx]
+	trusted := peer
+	if len(hops) > 0 {
+		trusted = hops[len(hops)-1]
 	}
-	return strings.TrimSpace(clientIP)
+	if isCloudflareIP(trusted) {
+		return clientBehindCloudflare(r.Header.Get("CF-Connecting-IP"), hops, trusted)
+	}
+	return trusted
 }
 
 func writeJSON(w http.ResponseWriter, status int, data interface{}) {

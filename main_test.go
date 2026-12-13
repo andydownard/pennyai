@@ -969,8 +969,8 @@ func TestGetClientIP_XForwardedFor(t *testing.T) {
 	req.Header.Set("X-Forwarded-For", "10.0.0.1, 172.16.0.1")
 	req.RemoteAddr = "192.168.1.1:54321"
 	got := getClientIP(req)
-	if got != "10.0.0.1" {
-		t.Errorf("getClientIP X-Forwarded-For (behind proxy): got %q, want %q", got, "10.0.0.1")
+	if got != "172.16.0.1" {
+		t.Errorf("getClientIP X-Forwarded-For (behind proxy): got %q, want the rightmost hop %q", got, "172.16.0.1")
 	}
 }
 

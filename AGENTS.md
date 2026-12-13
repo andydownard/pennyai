@@ -6,7 +6,7 @@ Groflo is an AI-powered grocery shopping list app with personality-driven assist
 
 **Monorepo structure:** Go backend (root), `frontend/` (consumer React app), `frontend-brand/` (brand portal), `marketing/` (Groflo marketing site, from thrift.ly repo).
 
-**URLs:** `https://groflo.rallytasks.com` (consumer app; same apex as Rally's Clerk at `clerk.rallytasks.com`, so Clerk runs first-party; the frontend falls back to satellite mode only if `VITE_CLERK_DOMAIN` is set). `app.groflo.io`, `brands.groflo.io`, `penny.rallytasks.com` and `groflo.io` are currently not attached to any service, so the brand portal and the marketing site have no host.
+**URLs:** `https://groflo.rallytasks.com` (consumer app; same apex as Rally's Clerk at `clerk.rallytasks.com`, so Clerk runs first-party; the frontend falls back to satellite mode only if `VITE_CLERK_DOMAIN` is set). `app.groflo.io`, `brands.groflo.io`, `penny.rallytasks.com` and `groflo.io` are currently not attached to any service, so the marketing site has no host. The brand portal is served at `https://groflo.rallytasks.com/brand/` (owner decision 2026-12-13; its session cookie is scoped to `/brand`).
 
 **Database:** PostgreSQL owned by pennyai (Railway project `rally`, service `pennyai`; the database is fresh, the old `groflo` service and its data no longer exist). Identity is the Clerk user id in `users.clerk_user_id`; pennyai mints its own `users.id` (a TEXT UUID). All penny-specific tables (list_items, brand_deals, etc.) FK to local `users(id)`. SQL compatibility wrapper (`pgcompat.go`) auto-converts legacy SQLite-dialect SQL at runtime.
 
