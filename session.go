@@ -149,18 +149,23 @@ func (s *SessionStore) remember(token string, session Session, readAt time.Time)
 
 // DeleteUserSessions removes all sessions for a user (e.g. after password reset).
 func (s *SessionStore) DeleteUserSessions(userID string) {
-	// Clear cache entries for this user, and keep any lookup already in
-	// flight from caching one again.
+	s.ForgetCachedUser(userID)
+	if _, err := s.db.Exec("DELETE FROM sessions WHERE user_id = ?", userID); err != nil {
+		log.Printf("[warn] failed to delete sessions for user %s: %v", userID, err)
+	}
+}
+
+// ForgetCachedUser drops userID's cached sessions, and keeps any lookup
+// already in flight from caching one again, without touching the database:
+// the next request reads the sessions table, which has the last word.
+func (s *SessionStore) ForgetCachedUser(userID string) {
 	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.revoked[userID] = time.Now()
 	for k, v := range s.cache {
 		if v.session.UserID == userID {
 			delete(s.cache, k)
 		}
-	}
-	s.mu.Unlock()
-	if _, err := s.db.Exec("DELETE FROM sessions WHERE user_id = ?", userID); err != nil {
-		log.Printf("[warn] failed to delete sessions for user %s: %v", userID, err)
 	}
 }
 

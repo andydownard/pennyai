@@ -490,7 +490,11 @@ func (s *Server) processChurnSignals() {
 	}
 
 	// --- Write all signals --- (none about an account that asked to be deleted)
-	deleted := deletedAccounts(s.db)
+	deleted, err := deletedAccounts(s.db)
+	if err != nil {
+		log.Printf("[churn] reading deleted accounts failed, writing nothing this run: %v", err)
+		return
+	}
 	for _, sig := range signals {
 		if deleted[sig.userID] {
 			continue
@@ -658,7 +662,11 @@ func (s *Server) processUserCohorts() {
 	}
 
 	// Write all cohort rows (none about an account that asked to be deleted)
-	deleted := deletedAccounts(s.db)
+	deleted, err := deletedAccounts(s.db)
+	if err != nil {
+		log.Printf("[cohorts] reading deleted accounts failed, writing nothing this run: %v", err)
+		return
+	}
 	for _, cr := range cohorts {
 		if deleted[cr.userID] {
 			continue

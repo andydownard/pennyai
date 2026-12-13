@@ -48,6 +48,11 @@ func (s *Server) handleInvite(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	// A request that signed in just before its account was deleted makes no
+	// household and no invite.
+	if refuseDeletedAccount(w, s.db, session.UserID) {
+		return
+	}
 
 	// Get user's household
 	invHID := getUserHouseholdID(s.db, session.UserID)
@@ -125,6 +130,9 @@ func (s *Server) handleLeaveHousehold(w http.ResponseWriter, r *http.Request) {
 	var curHID int64
 	if err := tx.QueryRow("SELECT COALESCE(household_id, 0) FROM users WHERE id = ? FOR UPDATE", session.UserID).Scan(&curHID); err != nil {
 		dbError(w, err, "Failed to leave household")
+		return
+	}
+	if refuseDeletedAccount(w, tx, session.UserID) {
 		return
 	}
 	if curHID != 0 {

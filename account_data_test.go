@@ -211,6 +211,17 @@ func TestAccountExport_FileHoldsOwnDataOnly(t *testing.T) {
 
 	adExec(t, server, "INSERT INTO list_items (user_id, name, brand, quantity) VALUES (?, 'Oat milk', 'Oatly', 2)", alex)
 	adExec(t, server, "INSERT INTO list_items (user_id, name) VALUES (?, 'Sourdough bread')", sam)
+	// Alex's own list history, and Alex's claim on Sam's item, which is Sam's.
+	adExec(t, server, "INSERT INTO item_modifications (item_id, user_id, action, detail) SELECT id, ?, 'added', 'Oat milk' FROM list_items WHERE user_id = ?", alex, alex)
+	adExec(t, server, "INSERT INTO item_modifications (item_id, user_id, action, detail) SELECT id, ?, 'claimed', 'Sourdough bread' FROM list_items WHERE user_id = ?", alex, sam)
+	adExec(t, server, "INSERT INTO shopping_trips (user_id, household_id, trip_date) VALUES (?, ?, '2026-12-20')", alex, getUserHouseholdID(server.db, alex))
+	adExec(t, server, "INSERT INTO shopping_trips (user_id, household_id, trip_date) VALUES (?, ?, '2026-12-31')", sam, getUserHouseholdID(server.db, sam))
+	adExec(t, server, "INSERT INTO redemptions (user_id, points, amount_cents) VALUES (?, 100, 1000)", alex)
+	adExec(t, server, "INSERT INTO nps_responses (user_id, score, comment) VALUES (?, 9, 'love the aisles')", alex)
+	adExec(t, server, "INSERT INTO nps_responses (user_id, score, comment) VALUES (?, 3, 'sam-nps')", sam)
+	adExec(t, server, "INSERT INTO bug_reports (user_id, description) VALUES (?, 'the list froze')", alex)
+	adExec(t, server, "INSERT INTO bug_reports (user_id, description) VALUES (?, 'sam-bug')", sam)
+	adExec(t, server, "INSERT INTO department_order_events (user_id, store_name, department) VALUES (?, 'Kroger', 'Dairy')", alex)
 	var listID int
 	if err := server.db.QueryRow("INSERT INTO saved_lists (user_id, name, store_name) VALUES (?, 'Weekly', 'Kroger') RETURNING id", alex).Scan(&listID); err != nil {
 		t.Fatal(err)
@@ -232,7 +243,11 @@ func TestAccountExport_FileHoldsOwnDataOnly(t *testing.T) {
 	seen := adHouseDeal(t, server, 60)
 	adExec(t, server, "INSERT INTO swap_events (user_id, deal_id, item_id, action) VALUES (?, ?, 0, 'offered')", alex, seen)
 	adExec(t, server, "INSERT INTO swap_events (user_id, deal_id, item_id, action) VALUES (?, ?, 0, 'declined')", alex, seen)
-	adExec(t, server, "INSERT INTO receipts (user_id, image_hash, store_name, total_cents) VALUES (?, 'h1', 'Kroger Main St', 1234)", alex)
+	var receiptID int
+	if err := server.db.QueryRow("INSERT INTO receipts (user_id, image_hash, store_name, total_cents) VALUES (?, 'h1', 'Kroger Main St', 1234) RETURNING id", alex).Scan(&receiptID); err != nil {
+		t.Fatal(err)
+	}
+	adExec(t, server, "INSERT INTO receipt_line_items (receipt_id, raw_text, price_cents) VALUES (?, 'OATLY OAT MILK', 449)", receiptID)
 	adExec(t, server, "UPDATE users SET venmo_username = 'alexm' WHERE id = ?", alex)
 	adExec(t, server, "INSERT INTO payouts (user_id, amount_cents, venmo_username, status) VALUES (?, 425, 'alexm', 'paid')", alex)
 	adExec(t, server, "INSERT INTO payouts (user_id, amount_cents, venmo_username, status) VALUES (?, 990, 'venmo-sam', 'paid')", sam)
@@ -311,7 +326,34 @@ func TestAccountExport_FileHoldsOwnDataOnly(t *testing.T) {
 		Receipts []struct {
 			Store      string `json:"store"`
 			TotalCents int    `json:"total_cents"`
+			Lines      []struct {
+				Text       string `json:"text"`
+				PriceCents int    `json:"price_cents"`
+			} `json:"lines"`
 		} `json:"receipts"`
+		ShoppingTrips []struct {
+			Date string `json:"date"`
+		} `json:"shopping_trips"`
+		Redemptions []struct {
+			AmountCents int `json:"amount_cents"`
+		} `json:"redemptions"`
+		Feedback struct {
+			Ratings []struct {
+				Score   int    `json:"score"`
+				Comment string `json:"comment"`
+			} `json:"ratings"`
+			ProblemReports []struct {
+				Description string `json:"description"`
+			} `json:"problem_reports"`
+		} `json:"feedback"`
+		ListHistory []struct {
+			Action string `json:"action"`
+			Detail string `json:"detail"`
+		} `json:"list_history"`
+		StoreOrderHistory []struct {
+			Store      string `json:"store"`
+			Department string `json:"department"`
+		} `json:"store_order_history"`
 		LearnedFacts []struct {
 			Fact  string `json:"fact"`
 			Value string `json:"value"`
@@ -346,8 +388,25 @@ func TestAccountExport_FileHoldsOwnDataOnly(t *testing.T) {
 	if len(file.Payouts) != 1 || file.Payouts[0].AmountCents != 425 || file.Payouts[0].Status != "paid" || file.Payouts[0].VenmoUsername != "alexm" {
 		t.Errorf("payouts %+v, want only Alex's", file.Payouts)
 	}
-	if len(file.Receipts) != 1 || file.Receipts[0].Store != "Kroger Main St" || file.Receipts[0].TotalCents != 1234 {
+	if len(file.Receipts) != 1 || file.Receipts[0].Store != "Kroger Main St" || file.Receipts[0].TotalCents != 1234 ||
+		len(file.Receipts[0].Lines) != 1 || file.Receipts[0].Lines[0].Text != "OATLY OAT MILK" || file.Receipts[0].Lines[0].PriceCents != 449 {
 		t.Errorf("receipts %+v", file.Receipts)
+	}
+	if len(file.ShoppingTrips) != 1 || file.ShoppingTrips[0].Date != "2026-12-20" {
+		t.Errorf("shopping trips %+v, want only Alex's", file.ShoppingTrips)
+	}
+	if len(file.Redemptions) != 1 || file.Redemptions[0].AmountCents != 1000 {
+		t.Errorf("redemptions %+v", file.Redemptions)
+	}
+	if len(file.Feedback.Ratings) != 1 || file.Feedback.Ratings[0].Comment != "love the aisles" ||
+		len(file.Feedback.ProblemReports) != 1 || file.Feedback.ProblemReports[0].Description != "the list froze" {
+		t.Errorf("feedback %+v, want only Alex's", file.Feedback)
+	}
+	if len(file.ListHistory) != 1 || file.ListHistory[0].Action != "added" || file.ListHistory[0].Detail != "Oat milk" {
+		t.Errorf("list history %+v, want Alex's own items only", file.ListHistory)
+	}
+	if len(file.StoreOrderHistory) != 1 || file.StoreOrderHistory[0].Department != "Dairy" {
+		t.Errorf("store order history %+v", file.StoreOrderHistory)
 	}
 	if len(file.LearnedFacts) != 1 || file.LearnedFacts[0].Fact != "shop_day" || file.LearnedFacts[0].Value != "Thursday" {
 		t.Errorf("learned facts %+v", file.LearnedFacts)
@@ -357,7 +416,7 @@ func TestAccountExport_FileHoldsOwnDataOnly(t *testing.T) {
 	}
 	// Nothing of Sam's, no deal the shopper never saw, and no brand-side or
 	// sign-in fields.
-	for _, leak := range []string{"Sourdough", "sam@example.com", "Sunday-sam", "sesame-sam", "venmo-sam", sam,
+	for _, leak := range []string{"Sourdough", "sam@example.com", "Sunday-sam", "sesame-sam", "venmo-sam", "sam-nps", "sam-bug", "2026-12-31", sam,
 		"Unreleased Crunch", "Losing Bid", "outbid", "budget", "brand_user_id", "clerk", "phone", "token"} {
 		if strings.Contains(raw, leak) {
 			t.Errorf("file contains %q:\n%s", leak, raw)
@@ -442,6 +501,15 @@ func TestAccountExport_UnknownTokenIsNotFound(t *testing.T) {
 			t.Errorf("%s: %d %q, want 404", url, code, body)
 		}
 	}
+	// An installed app opens the link with no address bar: the 404 is a page
+	// that says what happened and leads back into Groflo.
+	rr := doRequest(server.handleAccountExportDownload, "GET", "/api/account/export/download?token="+strings.Repeat("ab", 32), nil, nil)
+	if ct := rr.Header().Get("Content-Type"); !strings.HasPrefix(ct, "text/html") {
+		t.Errorf("expired link content type %q, want a page", ct)
+	}
+	if body := rr.Body.String(); !strings.Contains(body, "This link has expired. Open Settings in Groflo to make a new file.") || !strings.Contains(body, `href="/"`) {
+		t.Errorf("expired link page %q, want the sentence and a link back", body)
+	}
 }
 
 // The link is emailed only when SendGrid is configured, and at most once.
@@ -479,6 +547,43 @@ func TestAccountExport_EmailsLinkOnlyWithSendGrid(t *testing.T) {
 	token := strings.TrimPrefix(adStatus(t, server2, cookie2)["download_url"].(string), "/api/account/export/download?token=")
 	if !strings.Contains(body, "robin@example.com") || !strings.Contains(body, server2.config.AppBaseURL+"/api/account/export/download?token="+token) {
 		t.Errorf("email does not carry the address and the link: %s", body)
+	}
+	// The link is the key to the file: SendGrid must not rewrite it through a
+	// click-tracking redirect, which would log it.
+	var payload struct {
+		Tracking struct {
+			Click struct {
+				Enable     *bool `json:"enable"`
+				EnableText *bool `json:"enable_text"`
+			} `json:"click_tracking"`
+		} `json:"tracking_settings"`
+	}
+	if err := json.Unmarshal((*calls)[0].body, &payload); err != nil {
+		t.Fatal(err)
+	}
+	if c := payload.Tracking.Click; c.Enable == nil || *c.Enable || c.EnableText == nil || *c.EnableText {
+		t.Errorf("click tracking not switched off for the data link: %s", body)
+	}
+}
+
+// A file whose account was deleted between building it and emailing it is
+// not emailed: the delete ended its link.
+func TestAccountExport_NoEmailAfterADelete(t *testing.T) {
+	server := newTestServer(t)
+	calls, mu := sendGridStub(t, http.StatusAccepted, 0)
+	server.config.SendGridAPIKey = "SG.test-key"
+	cookie, alex := adShopper(t, server, "Alex")
+	adRequestExport(t, server, cookie)
+	built, emails := server.buildWaitingExports()
+	if built != 1 || len(emails) != 1 {
+		t.Fatalf("built %d files with %d emails, want 1 and 1", built, len(emails))
+	}
+	adDeleteNow(t, server, alex)
+	server.sendExportEmails(emails)
+	mu.Lock()
+	defer mu.Unlock()
+	if len(*calls) != 0 {
+		t.Errorf("emailed a deleted account %d times", len(*calls))
 	}
 }
 
@@ -785,6 +890,71 @@ func TestAccountDelete_EndsUnpaidRebatesAndReleasesHolds(t *testing.T) {
 	mlAssertBalanced(t, server, brandID)
 }
 
+// A housemate's link to the shopper's saved list stops opening, and the
+// shopper's trips leave the household's plans, when the shopper deletes.
+func TestAccountDelete_EndsWhatTheHouseholdStillShowed(t *testing.T) {
+	server := newTestServer(t)
+	cookie, alex := adShopper(t, server, "Alex")
+	_, sam := adShopper(t, server, "Sam")
+	adJoin(t, server, sam, alex)
+	var listID int
+	if err := server.db.QueryRow("INSERT INTO saved_lists (user_id, name) VALUES (?, 'Weekly') RETURNING id", alex).Scan(&listID); err != nil {
+		t.Fatal(err)
+	}
+	adExec(t, server, "INSERT INTO shared_links (code, user_id, expires_at, saved_list_id) VALUES ('sam-shares-alex', ?, NOW() + INTERVAL '7 days', ?)", sam, listID)
+	adExec(t, server, "INSERT INTO shopping_trips (user_id, household_id, trip_date) VALUES (?, ?, '2026-12-20')", alex, getUserHouseholdID(server.db, alex))
+	adExec(t, server, "INSERT INTO shopping_trips (user_id, household_id, trip_date) VALUES (?, ?, '2026-12-21')", sam, getUserHouseholdID(server.db, sam))
+	if code, body := adDelete(server, cookie); code != http.StatusOK {
+		t.Fatalf("delete: %d %v", code, body)
+	}
+	if n := adCount(t, server, "SELECT COUNT(*) FROM shared_links WHERE code = 'sam-shares-alex'"); n != 0 {
+		t.Error("Sam's link still shows the deleted shopper's saved list")
+	}
+	if n := adCount(t, server, "SELECT COUNT(*) FROM shopping_trips WHERE user_id = ?", alex); n != 0 {
+		t.Errorf("%d of the deleted shopper's trips still show in the household", n)
+	}
+	if n := adCount(t, server, "SELECT COUNT(*) FROM shopping_trips WHERE user_id = ?", sam); n != 1 {
+		t.Error("Sam's own trip went with the delete")
+	}
+}
+
+// A hold the delete could not give back (the process stopped right after its
+// commit) goes back to the brand within the hour, not at the purge.
+func TestAccountDelete_AHoldLeftOpenIsReleasedWithinTheHour(t *testing.T) {
+	server := newTestServer(t)
+	adAttachmentsDir(t)
+	_, alex := adShopper(t, server, "Alex")
+	_, brandID := mlFundedBrand(t, server, "brand@crash.com", 5000)
+	deal := mlSkuDeal(t, server, brandID, 200, 10000)
+	ev := adAcceptedSwap(t, server, alex, deal, 200, "pending")
+	tx, err := server.db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ledgerHoldAtAccept(tx, brandID, deal, ev, 200, 7*24*time.Hour, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	before := mlBalance(t, server, brandID)
+	adDeleteNow(t, server, alex) // the commit, without the release after it
+	released := func() int {
+		return adCount(t, server, "SELECT COUNT(*) FROM brand_transactions WHERE swap_event_id = ? AND type = 'hold_release'", ev)
+	}
+	if n := released(); n != 0 {
+		t.Fatalf("released %d before the hourly job", n)
+	}
+	server.accountHourly()
+	if n := released(); n != 1 {
+		t.Errorf("hold released %d times by the hourly job, want once", n)
+	}
+	if after := mlBalance(t, server, brandID); after != before+200 {
+		t.Errorf("brand balance %d, want %d", after, before+200)
+	}
+	mlAssertBalanced(t, server, brandID)
+}
+
 // A repeat delete (a double tap that got past sign-in before the first one
 // committed) records one request and changes nothing more. Once the delete is
 // recorded, the account's session no longer signs in at all.
@@ -971,6 +1141,18 @@ func TestAccountPurge_After30DaysKeepsOnlyMoneyRecords(t *testing.T) {
 	_, sam := adShopper(t, server, "Sam")
 	adExec(t, server, "UPDATE users SET name_source = 'manual', profile_photo = 'p.jpg', onboarding_flags = '{\"tour\":\"done\"}'::jsonb WHERE id = ?", alex)
 	keptReceipt, keptLine, acceptedEv := adFullAccount(t, server, alex, sam)
+	adAttachmentsDir(t)
+	// The kept receipt as read, a cheaper line that also matches the deal (a
+	// fully_free settlement prices from the cheapest), and settings and counters.
+	adExec(t, server, `UPDATE receipts SET store_name = 'Kroger', store_address = '12 Elm St', transaction_date = '2026-12-01',
+		subtotal_cents = 4210, tax_cents = 300, total_cents = 4510 WHERE id = ?`, keptReceipt)
+	var pricedLine int
+	if err := server.db.QueryRow(`INSERT INTO receipt_line_items (receipt_id, raw_text, price_cents, matched_name, confidence)
+		VALUES (?, 'JUSTINS CLASSIC PB', 329, 'Justin''s Classic Peanut Butter', 'high') RETURNING id`, keptReceipt).Scan(&pricedLine); err != nil {
+		t.Fatal(err)
+	}
+	adExec(t, server, `UPDATE users SET login_count = 7, deal_shown_count = 4, deal_accept_count = 2, penny_slider = 40, penny_brand_mode = 'always',
+		store_order_enabled = 1, daily_digest_enabled = 1, daily_digest_opted_in_at = NOW(), last_active = NOW() WHERE id = ?`, alex)
 	adExec(t, server, "INSERT INTO list_items (user_id, name) VALUES (?, 'Sam milk')", sam)
 	adExec(t, server, "INSERT INTO penny_learnings (scope, scope_id, key, value) VALUES ('user', ?, 'shop_day', 'Sunday')", sam)
 	// A receipt proved a swap that moved no money before the delete ended it
@@ -978,6 +1160,7 @@ func TestAccountPurge_After30DaysKeepsOnlyMoneyRecords(t *testing.T) {
 	unpaidDeal := adHouseDeal(t, server, 120)
 	unpaidEv := adAcceptedSwap(t, server, alex, unpaidDeal, 120, "pending")
 	unpaidReceipt := adProve(t, server, alex, unpaidDeal, unpaidEv, time.Now().Add(time.Hour))
+	shownToBrands := adCount(t, server, "SELECT COUNT(*) FROM swap_events WHERE user_id = ?", alex)
 
 	if code, body := adDelete(server, cookie); code != http.StatusOK {
 		t.Fatalf("delete: %d %v", code, body)
@@ -1029,7 +1212,6 @@ func TestAccountPurge_After30DaysKeepsOnlyMoneyRecords(t *testing.T) {
 		"SELECT COUNT(*) FROM swap_propagations WHERE adopter_user_id = ?",
 		"SELECT COUNT(*) FROM push_subscriptions WHERE user_id = ?",
 		"SELECT COUNT(*) FROM household_nudges WHERE sender_id = ? OR recipient_id = ?",
-		"SELECT COUNT(*) FROM swap_events WHERE user_id = ? AND action <> 'accepted'",
 		"SELECT COUNT(*) FROM receipts WHERE user_id = ? AND image_hash = 'unclaimed'",
 		"SELECT COUNT(*) FROM sessions WHERE user_id = ?",
 		"SELECT COUNT(*) FROM household_members WHERE user_id = ?",
@@ -1061,8 +1243,19 @@ func TestAccountPurge_After30DaysKeepsOnlyMoneyRecords(t *testing.T) {
 			t.Errorf("%s: %d rows, want the money record kept", c.q, n)
 		}
 	}
-	if n := adCount(t, server, "SELECT COUNT(*) FROM receipt_line_items WHERE receipt_id = ?", keptReceipt); n != 1 {
-		t.Errorf("kept receipt still holds %d lines, want only the claimed one", n)
+	if n := adCount(t, server, "SELECT COUNT(*) FROM receipt_line_items WHERE receipt_id = ? AND id IN (?, ?)", keptReceipt, keptLine, pricedLine); n != 2 {
+		t.Errorf("kept %d of the claimed line and the line that priced the settlement, want both", n)
+	}
+	if n := adCount(t, server, "SELECT COUNT(*) FROM receipt_line_items WHERE receipt_id = ?", keptReceipt); n != 2 {
+		t.Errorf("kept receipt still holds %d lines, want only the 2 that proved the purchase", n)
+	}
+	if n := adCount(t, server, `SELECT COUNT(*) FROM receipts WHERE id = ? AND store_name = 'Kroger' AND transaction_date = '2026-12-01'
+		AND store_address = '' AND subtotal_cents = 0 AND tax_cents = 0 AND total_cents = 0`, keptReceipt); n != 1 {
+		t.Error("the kept receipt still holds more than its store and date")
+	}
+	// Brand reports count every offer, accept and decline: none is lost.
+	if n := adCount(t, server, "SELECT COUNT(*) FROM swap_events WHERE user_id = ?", alex); n != shownToBrands {
+		t.Errorf("%d swap events left of %d: brand reports would change", n, shownToBrands)
 	}
 	if n := adCount(t, server, "SELECT COUNT(*) FROM swap_claims WHERE swap_event_id = ?", unpaidEv); n != 0 {
 		t.Error("kept the proof of a swap that moved no money")
@@ -1077,6 +1270,11 @@ func TestAccountPurge_After30DaysKeepsOnlyMoneyRecords(t *testing.T) {
 		AND phone IS NULL AND clerk_user_id IS NULL AND referral_code IS NULL AND profile_photo = '' AND household_id IS NULL
 		AND onboarding_flags = '{}'::jsonb AND last_cleared_items = '[]'::jsonb AND venmo_username = ''`, alex); n != 1 {
 		t.Error("the users row still names the person")
+	}
+	if n := adCount(t, server, `SELECT COUNT(*) FROM users WHERE id = ? AND penny_autotune = 0 AND penny_deals = 0 AND login_count = 0
+		AND deal_shown_count = 0 AND deal_accept_count = 0 AND penny_slider = 15 AND penny_brand_mode = 'ask' AND store_order_enabled = 0
+		AND daily_digest_enabled = 0 AND daily_digest_opted_in_at IS NULL AND last_active IS NULL AND name_source = 'auto'`, alex); n != 1 {
+		t.Error("the users row still holds the person's settings and counts")
 	}
 	if n := adCount(t, server, "SELECT COUNT(*) FROM account_deletions WHERE user_id = ? AND purged_at IS NOT NULL", alex); n != 1 {
 		t.Error("purge not recorded")
@@ -1123,6 +1321,7 @@ func TestAccountDelete_RebateBackFromAFailedPayoutIsNeverPayable(t *testing.T) {
 // the purge ends it again.
 func TestAccountPurge_EndsRebatesThatCameBack(t *testing.T) {
 	server := newTestServer(t)
+	adAttachmentsDir(t)
 	cookie, alex := adShopper(t, server, "Alex")
 	if code, _ := adDelete(server, cookie); code != http.StatusOK {
 		t.Fatal(code)
@@ -1137,14 +1336,22 @@ func TestAccountPurge_EndsRebatesThatCameBack(t *testing.T) {
 
 // Earnings attachments the shopper uploaded are removed from disk, including
 // one a later upload replaced; another shopper's file stays.
+// adAttachmentsDir points the earnings uploads at a folder of this test's own,
+// so a purge test never touches anyone's real uploads.
+func adAttachmentsDir(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	saved := earningsAttachmentsDir
+	earningsAttachmentsDir = dir
+	t.Cleanup(func() { earningsAttachmentsDir = saved })
+	return dir
+}
+
 func TestAccountPurge_RemovesUploadedAttachments(t *testing.T) {
 	server := newTestServer(t)
 	cookie, alex := adShopper(t, server, "Alex")
 	_, sam := adShopper(t, server, "Sam")
-	dir := earningsAttachmentsDir
-	if err := os.MkdirAll(dir, 0755); err != nil {
-		t.Fatal(err)
-	}
+	dir := adAttachmentsDir(t)
 	rebateOf := func(userID string) int {
 		ev := adAcceptedSwap(t, server, userID, adHouseDeal(t, server, 100), 100, "paid")
 		return adCount(t, server, "SELECT id FROM swap_rebates WHERE swap_event_id = ?", ev)
@@ -1159,13 +1366,6 @@ func TestAccountPurge_RemovesUploadedAttachments(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	t.Cleanup(func() {
-		for _, p := range []string{first, second, other} {
-			os.Remove(p)
-		}
-		os.Remove(dir) // only when empty, as the upload tests leave it
-		os.Remove("data")
-	})
 	adExec(t, server, "UPDATE swap_rebates SET attachment_path = ? WHERE id = ?", second, mine)
 
 	if code, _ := adDelete(server, cookie); code != http.StatusOK {
@@ -1186,6 +1386,43 @@ func TestAccountPurge_RemovesUploadedAttachments(t *testing.T) {
 	}
 }
 
+// A purge that cannot remove the uploads is not recorded as done: it rolls
+// back and the next run tries again, so no upload outlives the account.
+func TestAccountPurge_RetriesUntilTheUploadsAreGone(t *testing.T) {
+	server := newTestServer(t)
+	cookie, alex := adShopper(t, server, "Alex")
+	dir := adAttachmentsDir(t)
+	ev := adAcceptedSwap(t, server, alex, adHouseDeal(t, server, 100), 100, "paid")
+	upload := filepath.Join(dir, fmt.Sprintf("rebate_%d_1.jpg", adCount(t, server, "SELECT id FROM swap_rebates WHERE swap_event_id = ?", ev)))
+	if err := os.WriteFile(upload, []byte("jpeg"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	adExec(t, server, "INSERT INTO list_items (user_id, name) VALUES (?, 'Oat milk')", alex)
+	if code, _ := adDelete(server, cookie); code != http.StatusOK {
+		t.Fatal(code)
+	}
+	adExec(t, server, "UPDATE account_deletions SET purge_after = NOW() WHERE user_id = ?", alex)
+
+	earningsAttachmentsDir = upload // a file, not a folder: it cannot be read
+	if n := server.purgeDueAccounts(); n != 0 {
+		t.Fatalf("purged %d while the uploads could not be removed", n)
+	}
+	if n := adCount(t, server, "SELECT COUNT(*) FROM account_deletions WHERE user_id = ? AND purged_at IS NULL", alex); n != 1 {
+		t.Fatal("the purge was recorded although an upload stayed")
+	}
+	if n := adCount(t, server, "SELECT COUNT(*) FROM list_items WHERE user_id = ?", alex); n != 1 {
+		t.Error("a purge that failed still deleted rows")
+	}
+
+	earningsAttachmentsDir = dir
+	if n := server.purgeDueAccounts(); n != 1 {
+		t.Fatalf("the retry purged %d, want 1", n)
+	}
+	if _, err := os.Stat(upload); !os.IsNotExist(err) {
+		t.Errorf("upload still on disk after the retry (%v)", err)
+	}
+}
+
 // Every column that holds a shopper's id is purged or kept on purpose, and
 // every users column is emptied or kept on purpose. A table or column added
 // later fails here until it is classified.
@@ -1193,6 +1430,7 @@ func TestAccountPurge_EveryUserColumnIsClassified(t *testing.T) {
 	server := newTestServer(t)
 	keptOnPurpose := map[string]string{
 		"swap_rebates.user_id":         "money record: brand settlement and payouts",
+		"swap_events.user_id":          "brand reports count every offer, accept and decline; the emptied row names no one",
 		"redemptions.user_id":          "money record: a points payout",
 		"swap_rebates.issued_by":       "the admin who paid it",
 		"payouts.requested_by":         "who asked for the payout: the word shopper, or an admin",
@@ -1244,14 +1482,9 @@ func TestAccountPurge_EveryUserColumnIsClassified(t *testing.T) {
 		t.Fatalf("found only %d user columns: the catalog query is wrong", seen)
 	}
 
-	// Kept: the row's id and dates, counters and settings, none of which names
-	// anyone. penny_autotune is switched off at the delete request.
+	// Kept: the row's id and creation date, and its money balances.
 	keepUsersCols := map[string]bool{
-		"id": true, "created_at": true, "referral_points": true, "last_active": true, "login_count": true,
-		"penny_brand_mode": true, "deal_accept_count": true, "deal_shown_count": true, "penny_slider": true,
-		"penny_autotune": true, "penny_deals": true, "swap_credits_cents": true, "store_order_enabled": true,
-		"daily_digest_enabled": true, "daily_digest_opted_in_at": true, "daily_digest_last_sent": true,
-		"name_source": true,
+		"id": true, "created_at": true, "referral_points": true, "swap_credits_cents": true,
 	}
 	cleared := map[string]bool{}
 	for _, set := range accountTombstone {
@@ -1309,6 +1542,46 @@ func TestAccountData_RequestsInFlightDuringTheDeleteWriteNothing(t *testing.T) {
 	}
 	if ids, _ := getHouseholdUserIDs(server.db, sam); len(ids) != 1 {
 		t.Errorf("the deleted account joined Sam's household: %v", ids)
+	}
+
+	// Nor a share link, an invite, a household of its own, a cleared list or a
+	// changed setting.
+	var listID int
+	if err := server.db.QueryRow("INSERT INTO saved_lists (user_id, name) VALUES (?, 'Weekly') RETURNING id", alex).Scan(&listID); err != nil {
+		t.Fatal(err)
+	}
+	adExec(t, server, "INSERT INTO list_items (user_id, name, checked) VALUES (?, 'Oat milk', 1)", alex)
+	householdBefore := getUserHouseholdID(server.db, alex)
+	for _, c := range []struct {
+		name, method, url string
+		handler           http.HandlerFunc
+		body              interface{}
+	}{
+		{"share the list", "POST", "/api/list/share", server.handleShareList, nil},
+		{"share a saved list", "POST", "/api/saved-lists/share", func(w http.ResponseWriter, r *http.Request) { server.handleSavedListShare(w, r, listID) }, nil},
+		{"invite", "POST", "/api/settings/invite", server.handleInvite, nil},
+		{"leave", "POST", "/api/settings/leave-household", server.handleLeaveHousehold, nil},
+		{"clear", "POST", "/api/list/clear", server.handleListClear, nil},
+		{"settings", "PATCH", "/api/settings", server.handleSettings, map[string]interface{}{"name": "Alexandra", "penny_autotune": true}},
+	} {
+		if rr := doRequest(c.handler, c.method, c.url, c.body, []*http.Cookie{stale}); rr.Code != http.StatusUnauthorized {
+			t.Errorf("%s by a deleted account: %d %s, want 401", c.name, rr.Code, rr.Body.String())
+		}
+	}
+	if n := adCount(t, server, "SELECT COUNT(*) FROM shared_links WHERE user_id = ?", alex); n != 0 {
+		t.Errorf("%d share links made by a deleted account", n)
+	}
+	if n := adCount(t, server, "SELECT COUNT(*) FROM invites WHERE created_by = ?", alex); n != 0 {
+		t.Errorf("%d invites made by a deleted account", n)
+	}
+	if got := getUserHouseholdID(server.db, alex); got != householdBefore {
+		t.Errorf("a deleted account moved to household %d", got)
+	}
+	if n := adCount(t, server, "SELECT COUNT(*) FROM list_items WHERE user_id = ? AND name = 'Oat milk'", alex); n != 1 {
+		t.Error("a deleted account's request cleared the list")
+	}
+	if n := adCount(t, server, "SELECT COUNT(*) FROM users WHERE id = ? AND name = 'Alex'", alex); n != 1 {
+		t.Error("a deleted account's request changed its settings")
 	}
 
 	_, brandID := mlFundedBrand(t, server, "brand@race.com", 5000)
@@ -1404,6 +1677,7 @@ func TestSessions_ALookupThatRacedTheRevokeIsNotCached(t *testing.T) {
 // One export or purge that fails is left for the next run; the others go on.
 func TestAccountJobs_OneFailureDoesNotHoldUpTheRest(t *testing.T) {
 	server := newTestServer(t)
+	adAttachmentsDir(t)
 	_, alex := adShopper(t, server, "Alex")
 	_, sam := adShopper(t, server, "Sam")
 	adExec(t, server, "INSERT INTO list_items (user_id, name) VALUES (?, 'Oat milk')", alex)
@@ -1450,6 +1724,84 @@ func TestAccountJobs_OneFailureDoesNotHoldUpTheRest(t *testing.T) {
 		t.Errorf("built %d after the hold ended, want Robin's 1", n)
 	}
 	_ = kim
+}
+
+// Each run tries every due row once, page by page, so rows that keep failing
+// never crowd out the ones after them.
+func TestAccountJobs_RowsThatKeepFailingDoNotCrowdOutTheRest(t *testing.T) {
+	server := newTestServer(t)
+	adAttachmentsDir(t)
+	saved := accountJobBatch
+	accountJobBatch = 1
+	t.Cleanup(func() { accountJobBatch = saved })
+	// Ids that put the failing account first.
+	for _, id := range []string{"0-stuck", "1-fine"} {
+		adExec(t, server, "INSERT INTO users (id, name) VALUES (?, ?)", id, id)
+		adExec(t, server, "INSERT INTO list_items (user_id, name) VALUES (?, 'Oat milk')", id)
+		adDeleteNow(t, server, id)
+	}
+	adExec(t, server, "UPDATE account_deletions SET purge_after = NOW() - INTERVAL '1 minute'")
+	adExec(t, server, "CREATE TABLE ad_purge_blocker2 (item_id INTEGER REFERENCES list_items(id))")
+	defer adExec(t, server, "DROP TABLE ad_purge_blocker2")
+	adExec(t, server, "INSERT INTO ad_purge_blocker2 SELECT id FROM list_items WHERE user_id = '0-stuck'")
+	if n := server.purgeDueAccounts(); n != 1 {
+		t.Errorf("purged %d with a page of 1 and the first account stuck, want the second", n)
+	}
+	if n := adCount(t, server, "SELECT COUNT(*) FROM account_deletions WHERE user_id = '1-fine' AND purged_at IS NOT NULL"); n != 1 {
+		t.Error("the account after a stuck one was never purged")
+	}
+
+	for _, id := range []string{"2-held", "3-free"} {
+		adExec(t, server, "INSERT INTO users (id, name) VALUES (?, ?)", id, id)
+		adExec(t, server, "INSERT INTO account_exports (user_id) VALUES (?)", id)
+	}
+	tx, err := server.db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec("SELECT 1 FROM account_exports WHERE user_id = '2-held' FOR UPDATE"); err != nil {
+		t.Fatal(err)
+	}
+	if n := server.buildPendingExports(); n != 1 {
+		t.Errorf("built %d with a page of 1 and the first file held, want the second", n)
+	}
+}
+
+// A failed read of the deletion requests is an error, never "none", so a job
+// that must skip deleted accounts stops instead of writing about them.
+func TestDeletedAccounts_AFailedReadIsAnError(t *testing.T) {
+	server := newTestServer(t)
+	tx, err := server.db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	tx.Exec("SELECT * FROM ad_no_such_table") // aborts the transaction
+	if _, err := deletedAccounts(tx); err == nil {
+		t.Error("a failed read answered no deleted accounts")
+	}
+}
+
+// When a delete's outcome is unknown (its commit errored), the account's
+// cached sessions are dropped all the same, so the next request asks the
+// database; the sessions themselves stay if the delete never happened.
+func TestSessions_ForgetCachedUserLeavesTheDatabaseAlone(t *testing.T) {
+	server := newTestServer(t)
+	cookie, alex := adShopper(t, server, "Alex")
+	if _, ok := server.sessions.GetSession(cookie.Value); !ok {
+		t.Fatal("no session")
+	}
+	server.sessions.ForgetCachedUser(alex)
+	server.sessions.mu.Lock()
+	_, cached := server.sessions.cache[cookie.Value]
+	server.sessions.mu.Unlock()
+	if cached {
+		t.Error("the session is still cached")
+	}
+	if _, ok := server.sessions.GetSession(cookie.Value); !ok {
+		t.Error("forgetting the cache deleted the session")
+	}
 }
 
 // The daily churn and cohort jobs write nothing about an account that asked

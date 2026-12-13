@@ -46,6 +46,17 @@ func (s *Server) sendTransactionalEmail(to, subject, htmlBody string) error {
 // headers (personalizations[0].headers). With "" and nil the payload is the
 // one sendTransactionalEmail has always sent.
 func (s *Server) sendTransactionalEmailWithHeaders(to, subject, textBody, htmlBody string, headers map[string]string) error {
+	return s.sendGridMail(to, subject, textBody, htmlBody, headers, false)
+}
+
+// sendPrivateLinkEmail sends an email whose link is a key (it works without
+// signing in), with SendGrid's click tracking off, so the link is never
+// rewritten through, or logged by, a tracking redirect.
+func (s *Server) sendPrivateLinkEmail(to, subject, textBody, htmlBody string) error {
+	return s.sendGridMail(to, subject, textBody, htmlBody, nil, true)
+}
+
+func (s *Server) sendGridMail(to, subject, textBody, htmlBody string, headers map[string]string, noClickTracking bool) error {
 	personalization := map[string]interface{}{
 		"to":      []map[string]string{{"email": to}},
 		"subject": subject,
@@ -65,6 +76,11 @@ func (s *Server) sendTransactionalEmailWithHeaders(to, subject, textBody, htmlBo
 			"name":  "Groflo",
 		},
 		"content": content,
+	}
+	if noClickTracking {
+		payload["tracking_settings"] = map[string]interface{}{
+			"click_tracking": map[string]bool{"enable": false, "enable_text": false},
+		}
 	}
 	body, _ := json.Marshal(payload)
 	req, err := http.NewRequest("POST", sendGridURL, strings.NewReader(string(body)))

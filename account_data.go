@@ -30,16 +30,17 @@ import (
 //	POST /api/account/delete           {"confirm": token}: delete the account
 //
 // A background job (buildPendingExports) writes the file: one JSON document of
-// the shopper's own profile, list items, saved lists, swaps, rebates, receipt
-// details, learned facts and settings, never a housemate's or a brand's data.
+// the shopper's own profile and settings, list and its history, saved lists,
+// trips, swaps, rebates, payouts, receipts, learned facts and feedback, never a
+// housemate's or a brand's data.
 // Its link carries a random 256-bit token and works for accountExportTTL. With
 // SendGrid configured the link is also emailed, once.
 //
 // Deleting signs the account out everywhere at once: its sessions go, and its
 // Rally identity, email and referral code are detached, so no Clerk token,
 // inbound email or referral reaches it again (a new Rally sign-in makes a new
-// account). It leaves its household, its share links and claims end, and its
-// unpaid rebates end, with any brand hold for them released. Within
+// account). It leaves its household, its share links, trips and claims end,
+// and its unpaid rebates end, with any brand hold for them released. Within
 // accountPurgeDelay, purgeDueAccounts deletes its data and empties its users
 // row. The money records that brand settlement and payouts need stay, pointing
 // at that row, which names no one.
@@ -50,8 +51,11 @@ const (
 	accountCallsPerHour     = 10 // per user, for each of the two POSTs
 	accountExportBuildEvery = 5 * time.Second
 	accountPurgeEvery       = time.Hour
-	accountJobBatch         = 100 // rows one run of a job takes on
 )
+
+// accountJobBatch is how many rows a job reads at a time; each run pages
+// through every due row. A variable so a test can page by one.
+var accountJobBatch = 100
 
 // earningsAttachmentsDir is where POST /api/earnings/{id}/upload saves files.
 var earningsAttachmentsDir = filepath.Join("data", "earnings-attachments")
@@ -128,6 +132,37 @@ func queryColumn[T any](q dbExecer, query string, args ...interface{}) ([]T, err
 	return out, rows.Err()
 }
 
+// eachID calls fn with every id query selects, page by page, so ids that keep
+// failing never crowd out the ones after them. query takes the last id of the
+// page before (its first "?", "" at the start) and the page size (its last),
+// and must select ids greater than the first in ascending order.
+func eachID(q dbExecer, query string, fn func(id string)) error {
+	after := ""
+	for {
+		ids, err := queryColumn[string](q, query, after, accountJobBatch)
+		if err != nil {
+			return err
+		}
+		for _, id := range ids {
+			fn(id)
+		}
+		if len(ids) < accountJobBatch {
+			return nil
+		}
+		after = ids[len(ids)-1]
+	}
+}
+
+// execForUser runs query with userID for every "?" in it.
+func execForUser(q dbExecer, query, userID string) error {
+	args := make([]interface{}, strings.Count(query, "?"))
+	for i := range args {
+		args[i] = userID
+	}
+	_, err := q.Exec(query, args...)
+	return err
+}
+
 // refuseDeletedAccount answers 401 and returns true when userID has asked to
 // delete their account. A request that signed in just before a delete
 // committed calls it while holding the user's row lock, which it gets only
@@ -145,17 +180,18 @@ func refuseDeletedAccount(w http.ResponseWriter, q dbExecer, userID string) bool
 }
 
 // deletedAccounts returns the accounts that asked to be deleted, for
-// background jobs that must not write about them. On error it returns none.
-func deletedAccounts(q dbExecer) map[string]bool {
+// background jobs that must not write about them. A job that gets an error
+// writes nothing this run.
+func deletedAccounts(q dbExecer) (map[string]bool, error) {
 	ids, err := queryColumn[string](q, "SELECT user_id FROM account_deletions")
 	if err != nil {
-		log.Printf("[account] reading deleted accounts failed: %v", err)
+		return nil, err
 	}
 	out := make(map[string]bool, len(ids))
 	for _, id := range ids {
 		out[id] = true
 	}
-	return out
+	return out, nil
 }
 
 // =============================================================================
@@ -243,16 +279,15 @@ func (s *Server) handleAccountExportDownload(w http.ResponseWriter, r *http.Requ
 	if !requireMethod(w, r, http.MethodGet) {
 		return
 	}
-	const gone = "This link has expired. Open Settings in Groflo to make a new file."
 	token := r.URL.Query().Get("token")
 	if !accountExportTokenRe.MatchString(token) {
-		http.Error(w, gone, http.StatusNotFound)
+		exportLinkGone(w)
 		return
 	}
 	var file string
 	err := s.db.QueryRow("SELECT file_json FROM account_exports WHERE token = ? AND status = 'ready' AND expires_at > NOW()", token).Scan(&file)
 	if errors.Is(err, sql.ErrNoRows) {
-		http.Error(w, gone, http.StatusNotFound)
+		exportLinkGone(w)
 		return
 	}
 	if err != nil {
@@ -263,6 +298,21 @@ func (s *Server) handleAccountExportDownload(w http.ResponseWriter, r *http.Requ
 	w.Header().Set("Content-Disposition", `attachment; filename="groflo-data.json"`)
 	w.Header().Set("Cache-Control", "no-store")
 	w.Write([]byte(file))
+}
+
+// exportLinkGonePage answers an expired or unknown download link. An installed
+// app opens the link with no address bar or back button, so it is a page that
+// leads back into Groflo, not bare text.
+const exportLinkGonePage = `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Groflo</title></head>
+<body><p>This link has expired. Open Settings in Groflo to make a new file.</p><p><a href="/">Open Groflo</a></p></body></html>
+`
+
+func exportLinkGone(w http.ResponseWriter) {
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusNotFound)
+	w.Write([]byte(exportLinkGonePage))
 }
 
 // accountExportSQL builds the file for one user (its one "?") in one
@@ -289,6 +339,16 @@ SELECT json_build_object(
 		'department', li.department, 'notes', li.notes, 'checked', li.checked = 1,
 		'urgent', li.urgent = 1, 'added_from', li.source, 'added_at', li.created_at) ORDER BY li.id)
 		FROM list_items li JOIN me ON li.user_id = me.id), '[]'::json),
+	'list_history', COALESCE((SELECT json_agg(json_build_object(
+		'action', im.action, 'detail', im.detail, 'from', im.source, 'at', im.created_at) ORDER BY im.id)
+		FROM item_modifications im JOIN me ON im.user_id = me.id
+		JOIN list_items li ON li.id = im.item_id AND li.user_id = me.id), '[]'::json),
+	'shopping_trips', COALESCE((SELECT json_agg(json_build_object(
+		'date', st.trip_date, 'time', st.trip_time, 'label', st.time_label, 'planned_at', st.created_at) ORDER BY st.id)
+		FROM shopping_trips st JOIN me ON st.user_id = me.id), '[]'::json),
+	'store_order_history', COALESCE((SELECT json_agg(json_build_object(
+		'store', d.store_name, 'department', d.department, 'trip_date', d.trip_date, 'at', d.checked_at) ORDER BY d.id)
+		FROM department_order_events d JOIN me ON d.user_id = me.id), '[]'::json),
 	'saved_lists', COALESCE((SELECT json_agg(json_build_object(
 		'name', sl.name, 'store', sl.store_name, 'created_at', sl.created_at,
 		'items', COALESCE((SELECT json_agg(json_build_object('name', si.name, 'brand', si.brand,
@@ -311,12 +371,23 @@ SELECT json_build_object(
 		'amount_cents', p.amount_cents, 'status', p.status, 'venmo_username', p.venmo_username,
 		'requested_at', p.created_at, 'settled_at', p.settled_at) ORDER BY p.id)
 		FROM payouts p JOIN me ON p.user_id = me.id), '[]'::json),
+	'redemptions', COALESCE((SELECT json_agg(json_build_object(
+		'points', rd.points, 'amount_cents', rd.amount_cents, 'status', rd.status, 'at', rd.created_at) ORDER BY rd.id)
+		FROM redemptions rd JOIN me ON rd.user_id = me.id), '[]'::json),
 	'receipts', COALESCE((SELECT json_agg(json_build_object(
 		'store', r.store_name, 'store_address', r.store_address, 'date', r.transaction_date,
 		'subtotal_cents', r.subtotal_cents, 'tax_cents', r.tax_cents, 'total_cents', r.total_cents,
 		'items_found', r.items_found, 'items_matched', r.items_matched, 'status', r.status,
-		'uploaded_at', r.created_at) ORDER BY r.id)
+		'uploaded_at', r.created_at,
+		'lines', COALESCE((SELECT json_agg(json_build_object('text', rl.raw_text, 'price_cents', rl.price_cents,
+			'quantity', rl.quantity, 'read_as', rl.matched_name) ORDER BY rl.id)
+			FROM receipt_line_items rl WHERE rl.receipt_id = r.id), '[]'::json)) ORDER BY r.id)
 		FROM receipts r JOIN me ON r.user_id = me.id), '[]'::json),
+	'feedback', json_build_object(
+		'ratings', COALESCE((SELECT json_agg(json_build_object('score', n.score, 'comment', n.comment, 'at', n.created_at) ORDER BY n.id)
+			FROM nps_responses n JOIN me ON n.user_id = me.id), '[]'::json),
+		'problem_reports', COALESCE((SELECT json_agg(json_build_object('description', b.description, 'at', b.created_at) ORDER BY b.id)
+			FROM bug_reports b JOIN me ON b.user_id = me.id), '[]'::json)),
 	'learned_facts', COALESCE((SELECT json_agg(json_build_object(
 		'fact', pl.key, 'value', pl.value, 'confidence', pl.confidence, 'updated_at', pl.updated_at) ORDER BY pl.key)
 		FROM penny_learnings pl JOIN me ON pl.scope = 'user' AND pl.scope_id = me.id), '[]'::json),
@@ -326,36 +397,72 @@ SELECT json_build_object(
 		FROM brand_preferences bp JOIN me ON bp.user_id = me.id), '[]'::json)
 )`
 
-// buildPendingExports writes the waiting files and returns how many it wrote.
-// Each file is built in its own transaction that takes it with SKIP LOCKED, so
-// several instances may run this at once, and a file that fails is left
-// waiting for the next run without holding up the files after it.
+// exportEmail is a ready file's link, to email once every file of the run is
+// built.
+type exportEmail struct{ userID, email, token string }
+
+// buildPendingExports writes the waiting files, then emails their links, and
+// returns how many files it wrote.
 func (s *Server) buildPendingExports() int {
-	ids, err := queryColumn[string](s.db, "SELECT user_id FROM account_exports WHERE status = 'preparing' ORDER BY requested_at LIMIT ?", accountJobBatch)
-	if err != nil {
-		log.Printf("[account] listing waiting data files failed: %v", err)
-		return 0
-	}
+	built, emails := s.buildWaitingExports()
+	s.sendExportEmails(emails)
+	return built
+}
+
+// buildWaitingExports writes every waiting file and returns how many, with the
+// links to email. Each file is built in its own transaction that takes it with
+// SKIP LOCKED, so several instances may run this at once, and a file that fails
+// is left waiting for the next run without holding up the files after it.
+func (s *Server) buildWaitingExports() (int, []exportEmail) {
 	built := 0
-	for _, id := range ids {
-		ok, err := s.buildExport(id)
+	var emails []exportEmail
+	err := eachID(s.db, `SELECT e.user_id FROM account_exports e WHERE e.status = 'preparing'
+		AND NOT EXISTS (SELECT 1 FROM account_deletions d WHERE d.user_id = e.user_id)
+		AND e.user_id > ? ORDER BY e.user_id LIMIT ?`, func(id string) {
+		ok, email, err := s.buildExport(id)
 		if err != nil {
 			log.Printf("[account] building the data file of %s failed: %v", id, err)
-			continue
+			return
 		}
 		if ok {
 			built++
 		}
+		if email != nil {
+			emails = append(emails, *email)
+		}
+	})
+	if err != nil {
+		log.Printf("[account] listing waiting data files failed: %v", err)
 	}
-	return built
+	return built, emails
+}
+
+// sendExportEmails emails each ready file's link, unless a delete has ended it
+// since. Never retried: a second try could send a second email, and the link
+// is in the app.
+func (s *Server) sendExportEmails(emails []exportEmail) {
+	for _, m := range emails {
+		var live bool
+		if err := s.db.QueryRow(`SELECT EXISTS (SELECT 1 FROM account_exports WHERE user_id = ? AND token = ? AND status = 'ready')
+			AND NOT EXISTS (SELECT 1 FROM account_deletions WHERE user_id = ?)`, m.userID, m.token, m.userID).Scan(&live); err != nil || !live {
+			continue
+		}
+		link := s.config.AppBaseURL + accountExportPath(m.token)
+		lasts := "The link works for " + fullyFreeWindowText(accountExportTTL) + "."
+		text := "Your Groflo data is ready. Download it here: " + link + "\n\n" + lasts
+		page := `<p>Your Groflo data is ready.</p><p><a href="` + html.EscapeString(link) + `">Download your data</a></p><p>` + lasts + `</p>`
+		if err := s.sendPrivateLinkEmail(m.email, "Your Groflo data is ready", text, page); err != nil {
+			log.Printf("[account] data file email for user %s failed: %v", m.userID, err)
+		}
+	}
 }
 
 // buildExport builds userID's file if it is still waiting and nobody else
-// holds it.
-func (s *Server) buildExport(userID string) (bool, error) {
+// holds it, and returns the link to email, if any.
+func (s *Server) buildExport(userID string) (bool, *exportEmail, error) {
 	tx, err := s.db.Begin()
 	if err != nil {
-		return false, err
+		return false, nil, err
 	}
 	defer tx.Rollback()
 	var email string
@@ -364,22 +471,22 @@ func (s *Server) buildExport(userID string) (bool, error) {
 		  AND NOT EXISTS (SELECT 1 FROM account_deletions d WHERE d.user_id = e.user_id)
 		FOR UPDATE OF e SKIP LOCKED`, userID).Scan(&email)
 	if errors.Is(err, sql.ErrNoRows) {
-		return false, nil
+		return false, nil, nil
 	}
 	if err != nil {
-		return false, err
+		return false, nil, err
 	}
 	var raw []byte
 	if err := tx.QueryRow(accountExportSQL, userID).Scan(&raw); err != nil {
-		return false, err
+		return false, nil, err
 	}
 	var file bytes.Buffer
 	if err := json.Indent(&file, raw, "", "  "); err != nil {
-		return false, err
+		return false, nil, err
 	}
 	b := make([]byte, 32)
 	if _, err := rand.Read(b); err != nil {
-		return false, err
+		return false, nil, err
 	}
 	token := hex.EncodeToString(b)
 	// The email is claimed in the write that makes the file ready, so it goes
@@ -388,23 +495,15 @@ func (s *Server) buildExport(userID string) (bool, error) {
 	if _, err := tx.Exec(`UPDATE account_exports SET status = 'ready', file_json = ?, token = ?, ready_at = NOW(),
 		expires_at = NOW() + make_interval(secs => ?), emailed_at = CASE WHEN ? THEN NOW() END WHERE user_id = ?`,
 		file.String(), token, accountExportTTL.Seconds(), send, userID); err != nil {
-		return false, err
+		return false, nil, err
 	}
 	if err := tx.Commit(); err != nil {
-		return false, err
+		return false, nil, err
 	}
-	if send {
-		link := s.config.AppBaseURL + accountExportPath(token)
-		lasts := "The link works for " + fullyFreeWindowText(accountExportTTL) + "."
-		text := "Your Groflo data is ready. Download it here: " + link + "\n\n" + lasts
-		page := `<p>Your Groflo data is ready.</p><p><a href="` + html.EscapeString(link) + `">Download your data</a></p><p>` + lasts + `</p>`
-		// Never retried: a second try could send a second email, and the link
-		// is in the app.
-		if err := s.sendTransactionalEmailWithHeaders(email, "Your Groflo data is ready", text, page, nil); err != nil {
-			log.Printf("[account] data file email for user %s failed: %v", userID, err)
-		}
+	if !send {
+		return true, nil, nil
 	}
-	return true, nil
+	return true, &exportEmail{userID: userID, email: email, token: token}, nil
 }
 
 // clearExpiredExports deletes the files whose link has expired and returns
@@ -419,18 +518,22 @@ func (s *Server) clearExpiredExports() int {
 	return int(n)
 }
 
-// startAccountDataJobs builds waiting files every few seconds and, from boot
-// and then hourly, purges the deleted accounts that are due and clears expired
-// files.
+// accountHourly purges the deleted accounts that are due, gives back any brand
+// hold a deleted account's ended rebate still has (a crash right after a delete
+// can leave one), and clears expired files.
+func (s *Server) accountHourly() {
+	s.purgeDueAccounts()
+	s.releaseDeletedAccountHolds("")
+	s.clearExpiredExports()
+}
+
+// startAccountDataJobs builds waiting files every few seconds and runs
+// accountHourly from boot and then hourly.
 func (s *Server) startAccountDataJobs() {
 	go tickLoop("accountExports", time.Tick(accountExportBuildEvery), func() { s.buildPendingExports() })
-	hourly := func() {
-		s.purgeDueAccounts()
-		s.clearExpiredExports()
-	}
 	safeGo("accountPurge", func() {
-		safely("accountPurge", hourly)
-		tickLoop("accountPurge", time.Tick(accountPurgeEvery), hourly)
+		safely("accountPurge", s.accountHourly)
+		tickLoop("accountPurge", time.Tick(accountPurgeEvery), s.accountHourly)
 	})
 }
 
@@ -523,6 +626,9 @@ func (s *Server) handleAccountDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
+		// The commit may have happened all the same: drop the cached sessions,
+		// so the next request asks the database, which knows.
+		s.sessions.ForgetCachedUser(session.UserID)
 		dbError(w, err, "Failed to delete your account")
 		return
 	}
@@ -584,13 +690,15 @@ func (s *Server) deleteAccount(userID, token string) error {
 			"UPDATE users SET clerk_user_id = NULL, email = '', referral_code = NULL, penny_autotune = 0 WHERE id = ?",
 			"DELETE FROM auth_methods WHERE user_id = ?",
 			"DELETE FROM account_exports WHERE user_id = ?",
-			// Its share links stop opening, its devices get no more household
-			// nudges, and housemates see its claims end.
-			"DELETE FROM shared_links WHERE user_id = ?",
+			// Its share links stop opening, a housemate's link to its saved
+			// list too, its devices get no more household nudges, and the
+			// household no longer sees its trips or claims.
+			"DELETE FROM shared_links WHERE user_id = ? OR saved_list_id IN (SELECT id FROM saved_lists WHERE user_id = ?)",
 			"DELETE FROM push_subscriptions WHERE user_id = ?",
+			"DELETE FROM shopping_trips WHERE user_id = ?",
 			"UPDATE list_items SET claimed_by = NULL, claimed_at = NULL WHERE claimed_by = ?",
 		} {
-			if _, err := tx.Exec(q, userID); err != nil {
+			if err := execForUser(tx, q, userID); err != nil {
 				return err
 			}
 		}
@@ -606,23 +714,35 @@ func (s *Server) deleteAccount(userID, token string) error {
 // (releaseDeletedAccountHolds), and a fully_free reservation is freed by its
 // own sweep, which releases any rebate no longer pending_purchase.
 func endUnpaidRebates(tx dbExecer, userID string) error {
+	// Lock them in id order first, the order a payout takes them, so the two
+	// never deadlock.
+	if _, err := tx.Exec(`SELECT sr.id FROM swap_rebates sr WHERE sr.user_id = ? AND `+unpaidRebateSQL+` ORDER BY sr.id FOR UPDATE`, userID); err != nil {
+		return err
+	}
 	_, err := tx.Exec(`UPDATE swap_rebates sr SET status = 'ended', ended_reason = 'account_deleted'
 		WHERE sr.user_id = ? AND `+unpaidRebateSQL, userID)
 	return err
 }
 
 // releaseDeletedAccountHolds gives back to the brands every hold still open
-// for a rebate the deleted account will never be paid. Each release is its own
-// transaction, in the order the expiry sweep takes (deal, then balance), so it
-// never deadlocks with an accept or a settlement. The purge runs it again, so
-// a release that a crash missed is retried.
+// for a rebate a deleted account will never be paid: userID's, or with ""
+// every deleted account's. Each release is its own transaction, in the order
+// the expiry sweep takes (deal, then balance), so it never deadlocks with an
+// accept or a settlement. The hourly job runs it for every account, so a
+// release that a crash missed is retried within the hour.
 func (s *Server) releaseDeletedAccountHolds(userID string) {
 	if !s.moneyGuardsOK(nil) {
 		return
 	}
-	events, err := queryColumn[int](s.db, `SELECT h.swap_event_id FROM brand_transactions h
+	query := `SELECT h.swap_event_id FROM brand_transactions h
 		JOIN swap_rebates sr ON sr.swap_event_id = h.swap_event_id
-		WHERE sr.user_id = ? AND sr.status = 'ended' AND sr.ended_reason = 'account_deleted' AND `+openHoldSQL, userID)
+		WHERE sr.status = 'ended' AND sr.ended_reason = 'account_deleted' AND ` + openHoldSQL
+	var args []interface{}
+	if userID != "" {
+		query += " AND sr.user_id = ?"
+		args = append(args, userID)
+	}
+	events, err := queryColumn[int](s.db, query, args...)
 	if err != nil {
 		log.Printf("[account] listing the holds of deleted account %s failed: %v", userID, err)
 		return
@@ -649,38 +769,56 @@ func (s *Server) releaseDeletedAccountHolds(userID string) {
 
 // accountTombstone empties every users column that could name the person. The
 // row stays because the kept money records point at it.
+// Its settings and counts go back to neutral too, learning and the digest off.
+// Only the id, creation date and money balances stay.
 var accountTombstone = []string{
 	"phone = NULL", "email = ''", "display_name = ''", "name = ''", "address = ''",
 	"referral_code = NULL", "clerk_user_id = NULL", "household_id = NULL", "profile_photo = ''",
 	"last_cleared_items = '[]'::jsonb", "onboarding_flags = '{}'::jsonb", "referral_source = ''",
 	"referred_by = ''", "nps_dismissed_at = ''", "sms_consent_at = NULL", "sms_consent_ip = ''",
 	"sms_consent_user_agent = ''", "last_email_reply_at = NULL", "venmo_username = ''",
+	"penny_autotune = 0", "penny_deals = 0", "store_order_enabled = 0", "daily_digest_enabled = 0",
+	"daily_digest_opted_in_at = NULL", "daily_digest_last_sent = NULL", "penny_brand_mode = DEFAULT",
+	"penny_slider = DEFAULT", "name_source = DEFAULT", "login_count = 0", "deal_shown_count = 0",
+	"deal_accept_count = 0", "last_active = NULL",
 }
 
 // accountPurgeSQL runs in order, in one transaction, when a deletion is due;
 // each "?" takes the account's id. It deletes what the account made, said or
-// taught Penny, then empties its users row. It keeps the money records brand
-// settlement and payouts need: accepted swaps and their rebates, the receipt
-// claims for which money moved (the brand paid or the shopper was paid) with
-// the receipts and lines they rest on, and redemptions.
+// taught Penny, then empties its users row. It keeps the records brand
+// settlement, brand reports and payouts need: every swap event (brand reports
+// count offers and declines as well as accepts), rebates, payouts and
+// redemptions, and the receipt claims for which money moved (the brand paid or
+// the shopper was paid) with the store, date and matching lines of the
+// receipts they rest on.
 var accountPurgeSQL = []string{
 	// The list and what hangs off it.
 	"DELETE FROM item_modifications WHERE user_id = ?",
 	"DELETE FROM list_items WHERE user_id = ?",
 	"UPDATE list_items SET claimed_by = NULL, claimed_at = NULL WHERE claimed_by = ?",
 	"UPDATE list_items SET checked_by = NULL WHERE checked_by = ?",
+	"DELETE FROM shared_links WHERE user_id = ? OR saved_list_id IN (SELECT id FROM saved_lists WHERE user_id = ?)",
 	"DELETE FROM saved_lists WHERE user_id = ?",
-	"DELETE FROM shared_links WHERE user_id = ?",
 	"DELETE FROM shopping_trips WHERE user_id = ?",
-	// Swaps and receipt proof that moved no money.
-	"DELETE FROM swap_events se WHERE se.user_id = ? AND se.action <> 'accepted' AND NOT EXISTS (SELECT 1 FROM swap_rebates sr WHERE sr.swap_event_id = se.id)",
+	// Receipt proof that moved no money, and what Penny kept about swaps.
 	"DELETE FROM swap_suppressions WHERE user_id = ?",
 	"DELETE FROM swap_propagations WHERE source_user_id = ? OR adopter_user_id = ?",
 	`DELETE FROM swap_claims c WHERE c.user_id = ?
 		AND NOT EXISTS (SELECT 1 FROM brand_transactions bt WHERE bt.swap_event_id = c.swap_event_id AND bt.type = 'rebate_paid')
 		AND NOT EXISTS (SELECT 1 FROM swap_rebates sr WHERE sr.swap_event_id = c.swap_event_id AND sr.status IN ('issued', 'paid'))`,
-	"DELETE FROM receipt_line_items li USING receipts r WHERE li.receipt_id = r.id AND r.user_id = ? AND NOT EXISTS (SELECT 1 FROM swap_claims c WHERE c.line_item_id = li.id)",
+	// A kept receipt keeps the claimed line and every line that matches the
+	// claim's deal the way the fully_free settlement prices it (the cheapest
+	// such line), so the price charged stays provable.
+	`DELETE FROM receipt_line_items li USING receipts r WHERE li.receipt_id = r.id AND r.user_id = ?
+		AND NOT EXISTS (SELECT 1 FROM swap_claims c WHERE c.line_item_id = li.id)
+		AND NOT EXISTS (SELECT 1 FROM swap_claims c JOIN brand_deals bd ON bd.id = c.deal_id
+			WHERE c.receipt_id = li.receipt_id AND li.confidence IN ('high', 'medium') AND li.matched_name <> '' AND li.price_cents > 0
+			  AND ((btrim(bd.offer_product) <> '' AND strpos(lower(li.matched_name), lower(btrim(bd.offer_product))) > 0)
+			    OR (btrim(bd.offer_brand) <> '' AND strpos(lower(li.matched_name), lower(btrim(bd.offer_brand))) > 0)))`,
 	"DELETE FROM receipts r WHERE r.user_id = ? AND NOT EXISTS (SELECT 1 FROM swap_claims c WHERE c.receipt_id = r.id)",
+	// A kept receipt keeps its store and date, and its photo's fingerprint so
+	// it cannot be used twice; not where the store is or what the basket cost.
+	"UPDATE receipts SET store_address = '', subtotal_cents = 0, tax_cents = 0, total_cents = 0 WHERE user_id = ?",
 	"DELETE FROM receipt_uploads WHERE user_id = ?",
 	"UPDATE swap_rebates SET attachment_path = '' WHERE user_id = ? AND attachment_path <> ''",
 	// A settled payout keeps its amount, not where it went.
@@ -728,21 +866,20 @@ func (s *Server) purgeDueAccounts() int {
 	if !s.moneyGuardsOK(nil) {
 		return 0
 	}
-	ids, err := queryColumn[string](s.db, "SELECT user_id FROM account_deletions WHERE purged_at IS NULL AND purge_after <= NOW() ORDER BY purge_after LIMIT ?", accountJobBatch)
-	if err != nil {
-		log.Printf("[account] listing due deletions failed: %v", err)
-		return 0
-	}
 	purged := 0
-	for _, id := range ids {
+	err := eachID(s.db, `SELECT user_id FROM account_deletions WHERE purged_at IS NULL AND purge_after <= NOW()
+		AND user_id > ? ORDER BY user_id LIMIT ?`, func(id string) {
 		ok, err := s.purgeAccount(id)
 		if err != nil {
 			log.Printf("[account] purging deleted account %s failed: %v", id, err)
-			continue
+			return
 		}
 		if ok {
 			purged++
 		}
+	})
+	if err != nil {
+		log.Printf("[account] listing due deletions failed: %v", err)
 	}
 	return purged
 }
@@ -771,13 +908,14 @@ func (s *Server) purgeAccount(userID string) (bool, error) {
 		return false, err
 	}
 	for _, q := range accountPurgeSQL {
-		args := make([]interface{}, strings.Count(q, "?"))
-		for i := range args {
-			args[i] = userID
-		}
-		if _, err := tx.Exec(q, args...); err != nil {
+		if err := execForUser(tx, q, userID); err != nil {
 			return false, fmt.Errorf("%s: %w", q, err)
 		}
+	}
+	// The uploads go before the purge is recorded: if they cannot, the purge
+	// rolls back and the next run tries again.
+	if err := removeEarningsAttachments(rebates); err != nil {
+		return false, err
 	}
 	if _, err := tx.Exec("UPDATE account_deletions SET purged_at = NOW() WHERE user_id = ?", userID); err != nil {
 		return false, err
@@ -786,21 +924,23 @@ func (s *Server) purgeAccount(userID string) (bool, error) {
 		return false, err
 	}
 	s.releaseDeletedAccountHolds(userID)
-	removeEarningsAttachments(rebates)
 	log.Printf("[account] purged the data of deleted account %s", userID)
 	return true, nil
 }
 
 // removeEarningsAttachments deletes every file uploaded for these rebates. The
 // upload names each one rebate_<id>_<time>, so a file a later upload replaced
-// goes too. Best effort: no row names them any more.
-func removeEarningsAttachments(rebateIDs []string) {
+// goes too. A file already gone is fine; any other failure is an error.
+func removeEarningsAttachments(rebateIDs []string) error {
 	if len(rebateIDs) == 0 {
-		return
+		return nil
 	}
 	entries, err := os.ReadDir(earningsAttachmentsDir)
+	if os.IsNotExist(err) {
+		return nil // no folder: nothing was ever uploaded here
+	}
 	if err != nil {
-		return // no folder: nothing was uploaded here
+		return fmt.Errorf("reading the earnings uploads: %w", err)
 	}
 	mine := make(map[string]bool, len(rebateIDs))
 	for _, id := range rebateIDs {
@@ -812,7 +952,8 @@ func removeEarningsAttachments(rebateIDs []string) {
 			continue
 		}
 		if err := os.Remove(filepath.Join(earningsAttachmentsDir, e.Name())); err != nil && !os.IsNotExist(err) {
-			log.Printf("[account] removing an earnings attachment failed: %v", err)
+			return fmt.Errorf("removing an earnings upload: %w", err)
 		}
 	}
+	return nil
 }
