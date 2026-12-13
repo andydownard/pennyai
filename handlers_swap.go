@@ -66,6 +66,12 @@ func (s *Server) checkDealsForItems(userID string, addedItems []ListItem) *Pendi
 		return nil
 	}
 
+	// With BRAND_FUNDS_REQUIRED, deals whose brand cannot pay fee + rebate pause.
+	fundedFilter := ""
+	if s.config.BrandFundsRequired {
+		fundedFilter = "AND " + dealFundedSQL
+	}
+
 	// Load active deals with price comparison & why data
 	rows, err := s.db.Query(`
 		SELECT id, competitor_product, offer_brand, offer_product, discount_cents,
@@ -86,7 +92,7 @@ func (s *Server) checkDealsForItems(userID string, addedItems []ListItem) *Pendi
 		WHERE status = 'active'
 		  AND (starts_at <= datetime('now') OR starts_at IS NULL)
 		  AND (ends_at IS NULL OR ends_at >= datetime('now'))
-		  AND ` + dealFundedSQL + `
+		  ` + fundedFilter + `
 	`)
 	if err != nil {
 		log.Printf("[swaps] failed to load deals: %v", err)
@@ -148,7 +154,7 @@ func (s *Server) checkDealsForItems(userID string, addedItems []ListItem) *Pendi
 		d.BudgetRemaining = budgetTotal - budgetSpent - budgetReserved
 		need := 1
 		if d.DealType == "fully_free" {
-			need = d.MaxRebateCents + d.PlatformFeeCents
+			need = d.MaxRebateCents + swapAcceptFeeCents
 		}
 		if need < 1 {
 			need = 1

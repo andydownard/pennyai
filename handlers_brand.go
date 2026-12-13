@@ -22,7 +22,7 @@ import (
 const (
 	maxDealDiscountCents = 10000     // $100.00
 	maxDealBudgetCents   = 100000000 // $1,000,000.00
-	minPlatformFeeCents  = 100       // a brand cannot lower Groflo's $1.00 fee
+	minPlatformFeeCents  = swapAcceptFeeCents // Groflo's $1.50 fee (owner decision)
 )
 
 // brandDealWriteLimiter caps deal creates and edits per brand user. Keyed by
@@ -316,8 +316,9 @@ func (s *Server) createBrandDeal(w http.ResponseWriter, r *http.Request, bs Bran
 			writeBadRequest(w, "upc is required for fully_free deals")
 			return
 		}
-		// Platform fee is at least $1 (100 cents); a brand cannot lower it.
-		if req.PlatformFeeCents < minPlatformFeeCents {
+		// The fee is the ledger's $1.50 for every deal (owner decision); the
+		// stored column only mirrors it, so a brand cannot change it.
+		if req.PlatformFeeCents != minPlatformFeeCents {
 			req.PlatformFeeCents = minPlatformFeeCents
 		}
 		if req.ReceiptGraceDays <= 0 {

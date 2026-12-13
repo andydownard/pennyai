@@ -2,7 +2,6 @@ package main
 
 import (
 	"database/sql"
-	"fmt"
 	"log"
 	"strconv"
 	"time"
@@ -63,7 +62,7 @@ func (s *Server) releaseExpiredFullyFreeReservations(dealID int) int {
 	// receipt is still being read, is kept until the read resolves (release
 	// review #4).
 	due := `reserved_cents > 0 AND (status <> 'pending_purchase' OR reserved_until IS NULL OR (reserved_until <= NOW() AND NOT ` +
-		fmt.Sprintf(receiptProtectsSQL, "swap_rebates.swap_event_id", "swap_rebates.reserved_until") + `))`
+		holdProtectedSQL("swap_rebates.swap_event_id", "swap_rebates.reserved_until") + `))`
 	q := "SELECT id FROM swap_rebates WHERE " + due
 	args := []interface{}{}
 	if dealID > 0 {

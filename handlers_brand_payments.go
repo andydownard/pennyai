@@ -231,16 +231,30 @@ func (s *Server) handleBrandDeposit(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if !s.moneyGuardsOK(w) {
+		return
+	}
 	if checkRateLimitBucket(&brandDepositLimiter, brandDepositKey{s, bs.BrandUserID}, brandDepositWindow, brandDepositMax) {
 		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "Too many deposit attempts. Try again later."})
 		return
 	}
 
 	var req struct {
-		AmountCents int `json:"amount_cents"`
-		DealID      int `json:"deal_id"` // optional: the deal this deposit funds (statement attribution)
+		AmountCents    int    `json:"amount_cents"`
+		DealID         int    `json:"deal_id"`         // optional: the deal this deposit funds (statement attribution)
+		IdempotencyKey string `json:"idempotency_key"` // optional; the Idempotency-Key header wins
 	}
 	if !decodeJSON(w, r, &req) {
+		return
+	}
+	// One deposit per brand and key: a replayed request reuses Stripe's
+	// session (Stripe idempotency) or, in TEST_MODE, credits once.
+	idemKey := strings.TrimSpace(r.Header.Get("Idempotency-Key"))
+	if idemKey == "" {
+		idemKey = strings.TrimSpace(req.IdempotencyKey)
+	}
+	if len(idemKey) > 200 {
+		writeBadRequest(w, "Idempotency key is too long")
 		return
 	}
 	if req.DealID != 0 && !s.brandOwnsDeal(bs.BrandUserID, req.DealID) {
@@ -263,6 +277,9 @@ func (s *Server) handleBrandDeposit(w http.ResponseWriter, r *http.Request) {
 
 		httpReq, _ := http.NewRequest("POST", "https://api.stripe.com/v1/checkout/sessions", strings.NewReader(form.Encode()))
 		httpReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		if idemKey != "" {
+			httpReq.Header.Set("Idempotency-Key", "groflo-deposit-"+bs.BrandUserID+"-"+idemKey)
+		}
 		httpReq.SetBasicAuth(s.config.StripeSecretKey, "")
 
 		resp, err := stripeHTTPClient.Do(httpReq)
@@ -299,7 +316,14 @@ func (s *Server) handleBrandDeposit(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Test-only fallback: credit directly, balance and ledger in one transaction.
-	if err := s.creditTestDepositToDeal(bs.BrandUserID, req.AmountCents, req.DealID); err != nil {
+	var err error
+	if idemKey != "" {
+		// The key is the deposit's unique id, so a replay credits nothing more.
+		err = s.creditBrandDeposit(bs.BrandUserID, "test:"+bs.BrandUserID+":"+idemKey, req.AmountCents, req.DealID)
+	} else {
+		err = s.creditTestDepositToDeal(bs.BrandUserID, req.AmountCents, req.DealID)
+	}
+	if err != nil {
 		log.Printf("[brand-portal] test deposit for brand user %s failed: %v", bs.BrandUserID, err)
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to process deposit"})
 		return
@@ -317,6 +341,11 @@ func (s *Server) handleBrandDeposit(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleStripeWebhook(w http.ResponseWriter, r *http.Request) {
 	if !requireMethod(w, r, http.MethodPost) {
+		return
+	}
+
+	// Deposits are refused (Stripe retries) while the money indexes are missing.
+	if !s.moneyGuardsOK(w) {
 		return
 	}
 
@@ -551,10 +580,10 @@ func verifyStripeSignature(payload []byte, sigHeader, secret string) bool {
 	return false
 }
 
-// brandDepositReturnURL is where Stripe Checkout sends a brand back: the live
-// app base URL the server is configured with (APP_BASE_URL).
+// brandDepositReturnURL is where Stripe Checkout sends a brand back: the
+// brand portal at /brand on the live app host (APP_BASE_URL).
 func brandDepositReturnURL(cfg Config) string {
-	return cfg.AppBaseURL
+	return cfg.AppBaseURL + "/brand"
 }
 
 // brandOwnsDeal reports whether dealID belongs to brandUserID.

@@ -106,6 +106,7 @@ func loadConfig() Config {
 		AppBaseURL:          appBaseURL(os.Getenv),
 		SecureCookies:       os.Getenv("RAILWAY_ENVIRONMENT_NAME") != "",
 		TestMode:            os.Getenv("TEST_MODE") == "true",
+		BrandFundsRequired:  os.Getenv("BRAND_FUNDS_REQUIRED") == "1",
 		SendGridAPIKey:      os.Getenv("SENDGRID_API_KEY"),
 		BlueCartAPIKey:      os.Getenv("BLUECART_API_KEY"),
 			GitHubPAT:           os.Getenv("GH_PAT"),
@@ -345,6 +346,12 @@ func main() {
 			cleanExpiredBrandSessions(pgdb)
 		})
 	}()
+
+	// Money moves only while its storage-level guards exist (fail closed).
+	server.moneyIndexesMissing = missingMoneyIndexes(pgdb)
+	if len(server.moneyIndexesMissing) > 0 {
+		log.Printf("[ledger] CRITICAL money-critical unique indexes missing %v: swap accepts, settlements and deposits are refused until they exist", server.moneyIndexesMissing)
+	}
 
 	// Release fully_free budget reservations older than 24 hours (REB-10).
 	server.startFullyFreeReservationSweep()

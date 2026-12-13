@@ -39,6 +39,11 @@ func (s *Server) handleSwapAction(w http.ResponseWriter, req ParseAndAddRequest,
 			return
 		}
 
+		// Money moves only while its unique-index guards exist.
+		if !s.moneyGuardsOK(w) {
+			return
+		}
+
 		// Household allergens, read before the transaction so the accept never
 		// holds a pooled connection while it waits for a second one (REB-2).
 		householdAllergens := s.getHouseholdAllergens(session.UserID)
@@ -70,7 +75,8 @@ func (s *Server) handleSwapAction(w http.ResponseWriter, req ParseAndAddRequest,
 			        COALESCE(brand_user_id, 0), receipt_grace_days
 			 FROM brand_deals WHERE id = ?
 			   AND (starts_at <= datetime('now') OR starts_at IS NULL)
-			   AND (ends_at IS NULL OR ends_at >= datetime('now'))`,
+			   AND (ends_at IS NULL OR ends_at >= datetime('now'))
+			 FOR UPDATE`, // the terms read here are the terms charged and held (no edit can slip between)
 			req.SwapDealID,
 		).Scan(&offerBrand, &offerProduct, &discountCents, &budgetTotal, &budgetSpent, &status,
 			&dealType, &quantityOffered, &trialProductName, &trialSize, &maxRebateCents,
@@ -175,7 +181,7 @@ func (s *Server) handleSwapAction(w http.ResponseWriter, req ParseAndAddRequest,
 		isFullyFree := dealType == "fully_free"
 		reserveCents := 0
 		if isFullyFree {
-			reserveCents = maxRebateCents + platformFeeCents
+			reserveCents = maxRebateCents + swapAcceptFeeCents // the ledger fee (owner decision: $1.50)
 			result, err := tx.Exec(
 				`UPDATE brand_deals SET budget_reserved_cents = budget_reserved_cents + ?
 				 WHERE id = ? AND (total_budget_cents = 0 OR budget_spent_cents + budget_reserved_cents + ? <= total_budget_cents)`,
@@ -192,11 +198,17 @@ func (s *Server) handleSwapAction(w http.ResponseWriter, req ParseAndAddRequest,
 			}
 		} else {
 			// Atomic budget increment — conditional UPDATE prevents overspend under concurrency.
-			// Budget other accepts hold counts too (release review #2).
+			// Budget other accepts hold counts too (release review #2). The
+			// deal's budget caps what the brand pays per deal, so a brand-owned
+			// deal charges it the fee plus the rebate held (owner decision).
+			charge := discountCents
+			if brandUserID > 0 {
+				charge += swapAcceptFeeCents
+			}
 			if budgetTotal > 0 {
 				result, err := tx.Exec(
 					"UPDATE brand_deals SET budget_spent_cents = budget_spent_cents + ? WHERE id = ? AND (total_budget_cents = 0 OR budget_spent_cents + budget_reserved_cents + ? <= total_budget_cents)",
-					discountCents, req.SwapDealID, discountCents,
+					charge, req.SwapDealID, charge,
 				)
 				if err != nil {
 					log.Printf("[swaps] failed to update deal %d budget: %v", req.SwapDealID, err)
@@ -210,7 +222,7 @@ func (s *Server) handleSwapAction(w http.ResponseWriter, req ParseAndAddRequest,
 				}
 			} else {
 				if _, err := tx.Exec("UPDATE brand_deals SET budget_spent_cents = budget_spent_cents + ? WHERE id = ?",
-					discountCents, req.SwapDealID); err != nil {
+					charge, req.SwapDealID); err != nil {
 					log.Printf("[swaps] failed to update deal %d budget: %v", req.SwapDealID, err)
 					writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to process swap"})
 					return // deferred tx.Rollback() discards every write above
@@ -230,7 +242,7 @@ func (s *Server) handleSwapAction(w http.ResponseWriter, req ParseAndAddRequest,
 			if window <= 0 {
 				window = 7 * 24 * time.Hour
 			}
-			if err := ledgerHoldAtAccept(tx, brandUserID, req.SwapDealID, int(swapEventID), capCents, window); err != nil {
+			if err := ledgerHoldAtAccept(tx, brandUserID, req.SwapDealID, int(swapEventID), capCents, window, s.config.BrandFundsRequired); err != nil {
 				if errors.Is(err, errLedgerNoFunds) {
 					writeBadRequest(w, "Deal no longer available")
 					return // deferred tx.Rollback() discards every write above
@@ -444,6 +456,18 @@ func (s *Server) handleReceiptScan(w http.ResponseWriter, session Session, image
 		return
 	}
 
+	// Record the receipt's arrival before parsing (release review #4): from
+	// now until it is read, expiry cannot take a hold this receipt arrived in
+	// time for. Every return below ends the protection, except the hand-off to
+	// the async reader, which ends it when the read finishes.
+	uploadID := s.beginReceiptUpload(session.UserID)
+	handedOff := false
+	defer func() {
+		if !handedOff {
+			s.endReceiptUpload(uploadID)
+		}
+	}()
+
 	// SHA-256 dedup check
 	hasher := sha256.New()
 	for _, img := range images {
@@ -536,9 +560,10 @@ func (s *Server) handleReceiptScan(w http.ResponseWriter, session Session, image
 	// (REB-6); a loser checks nothing off, starts no verification, and gets the
 	// duplicate answer. RowsAffected is read before LastInsertId, which is
 	// stale on a skipped insert.
-	result, insertErr := s.db.Exec(`INSERT INTO receipts (user_id, image_hash, items_found, items_matched) VALUES (?, ?, ?, 0)
+	result, insertErr := s.db.Exec(`INSERT INTO receipts (user_id, image_hash, items_found, items_matched, arrived_at)
+		VALUES (?, ?, ?, 0, COALESCE((SELECT arrived_at FROM receipt_uploads WHERE id = ?), NOW()))
 		ON CONFLICT DO NOTHING`,
-		session.UserID, imageHash, len(matchedNames))
+		session.UserID, imageHash, len(matchedNames), uploadID)
 	receiptID := 0
 	if insertErr != nil {
 		log.Printf("[receipt] failed to store receipt for user %s: %v", session.UserID, insertErr)
@@ -577,11 +602,10 @@ func (s *Server) handleReceiptScan(w http.ResponseWriter, session Session, image
 		if enhance == nil {
 			enhance = s.processReceiptEnhanced
 		}
-		// The receipt protects its sender's holds until it is read (release
-		// review #4); receipts.created_at is its arrival time.
-		s.markReceiptProofPending(receiptID)
+		// The reader ends the arrival protection when it finishes.
+		handedOff = true
 		safeGo("receiptEnhancer", func() {
-			defer s.resolveReceiptProof(receiptID)
+			defer s.endReceiptUpload(uploadID)
 			enhance(session.UserID, receiptID, matchedNames, images)
 		})
 	}

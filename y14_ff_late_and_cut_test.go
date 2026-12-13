@@ -102,7 +102,7 @@ func y14SendGridCounter(t *testing.T, server *Server) func() int {
 func TestY14_A0_ScanVerifiesFullyFreeRebate(t *testing.T) {
 	server := newTestServer(t)
 	sent := y14SendGridCounter(t, server)
-	dealID := createFullyFreeDeal(t, server, "Acme", "Acme Organic Milk", "milk", 500, 1200)
+	dealID := createFullyFreeDeal(t, server, "Acme", "Acme Organic Milk", "milk", 500, 1300)
 	s, rebateID := y14AcceptedRebate(t, server, dealID)
 	receiptID := y14Receipt(t, server, s.id, "Acme Organic Milk", 450)
 
@@ -113,8 +113,8 @@ func TestY14_A0_ScanVerifiesFullyFreeRebate(t *testing.T) {
 	if r.status != "verified" || r.amount != 450 || r.verified != 450 || r.reserved != 0 {
 		t.Fatalf("rebate after scan: %+v, want verified 450 with no hold", r)
 	}
-	if m := reb10Deal(t, server, dealID); m.spent != 550 || m.reserved != 0 {
-		t.Errorf("deal money: spent %d reserved %d, want 550 (450 + 100 fee) and 0", m.spent, m.reserved)
+	if m := reb10Deal(t, server, dealID); m.spent != 600 || m.reserved != 0 {
+		t.Errorf("deal money: spent %d reserved %d, want 600 (450 + 150 fee) and 0", m.spent, m.reserved)
 	}
 	y14AssertInvariant(t, server, dealID)
 
@@ -142,14 +142,14 @@ func TestY14_A0_ScanVerifiesFullyFreeRebate(t *testing.T) {
 // The amount is the server's receipt line price, capped at max_rebate_cents.
 func TestY14_A0_AmountCappedAtMaxRebate(t *testing.T) {
 	server := newTestServer(t)
-	dealID := createFullyFreeDeal(t, server, "Acme", "Acme Organic Milk", "milk", 500, 1200)
+	dealID := createFullyFreeDeal(t, server, "Acme", "Acme Organic Milk", "milk", 500, 1300)
 	s, rebateID := y14AcceptedRebate(t, server, dealID)
 	server.verifySwapPurchases(s.id, y14Receipt(t, server, s.id, "Acme Organic Milk", 899))
 	if r := y14LoadRebate(t, server, rebateID); r.status != "verified" || r.amount != 500 {
 		t.Fatalf("rebate: %+v, want verified 500 (capped)", r)
 	}
-	if m := reb10Deal(t, server, dealID); m.spent != 600 {
-		t.Errorf("spent %d, want 600", m.spent)
+	if m := reb10Deal(t, server, dealID); m.spent != 650 {
+		t.Errorf("spent %d, want 650", m.spent)
 	}
 }
 
@@ -162,8 +162,8 @@ func TestY14_A0_Idempotent(t *testing.T) {
 	receiptID := y14Receipt(t, server, s.id, "Acme Organic Milk", 450)
 	server.verifySwapPurchases(s.id, receiptID)
 	before := reb10Deal(t, server, dealID)
-	if before.spent != 550 {
-		t.Fatalf("first run: spent %d, want 550", before.spent)
+	if before.spent != 600 {
+		t.Fatalf("first run: spent %d, want 600", before.spent)
 	}
 	for i := 0; i < 3; i++ {
 		server.verifySwapPurchases(s.id, receiptID)
@@ -214,8 +214,8 @@ func TestY14_A0_ConcurrentWithPostVerify(t *testing.T) {
 		if r := y14LoadRebate(t, server, rebateID); r.status != "verified" || r.amount != 450 {
 			t.Errorf("round %d: rebate %+v, want verified 450", round, r)
 		}
-		if m := reb10Deal(t, server, dealID); m.spent != 550 || m.reserved != 0 {
-			t.Errorf("round %d: spent %d reserved %d, want 550 and 0 (debited once)", round, m.spent, m.reserved)
+		if m := reb10Deal(t, server, dealID); m.spent != 600 || m.reserved != 0 {
+			t.Errorf("round %d: spent %d reserved %d, want 600 and 0 (debited once)", round, m.spent, m.reserved)
 		}
 		y14AssertInvariant(t, server, dealID)
 	}
@@ -239,11 +239,11 @@ func TestY14_A0_CrossUser(t *testing.T) {
 	// A's receipt run as B: B does not own it.
 	server.verifySwapPurchases(b.id, y14Receipt(t, server, a.id, "Acme Organic Milk", 450))
 
-	if r := y14LoadRebate(t, server, rebateA); r.status != "pending_purchase" || r.reserved != 600 {
-		t.Fatalf("A's rebate after B's scans: %+v, want pending_purchase holding 600", r)
+	if r := y14LoadRebate(t, server, rebateA); r.status != "pending_purchase" || r.reserved != 650 {
+		t.Fatalf("A's rebate after B's scans: %+v, want pending_purchase holding 650", r)
 	}
-	if m := reb10Deal(t, server, dealID); m.spent != 0 || m.reserved != 600 {
-		t.Errorf("deal money: spent %d reserved %d, want 0 and 600", m.spent, m.reserved)
+	if m := reb10Deal(t, server, dealID); m.spent != 0 || m.reserved != 650 {
+		t.Errorf("deal money: spent %d reserved %d, want 0 and 650", m.spent, m.reserved)
 	}
 	var claims int
 	server.db.QueryRow("SELECT COUNT(*) FROM swap_claims").Scan(&claims)
@@ -283,10 +283,10 @@ func TestY14_A0_NonFullyFreeClaimUntouched(t *testing.T) {
 // whose free budget others have spent, so its late verification is refused.
 func y14LateRefused(t *testing.T, server *Server) (int, reb10Shopper, int) {
 	t.Helper()
-	dealID := createFullyFreeDeal(t, server, "Acme", "Acme Organic Milk", "milk", 500, 1200)
+	dealID := createFullyFreeDeal(t, server, "Acme", "Acme Organic Milk", "milk", 500, 1300)
 	s, rebateID := y14AcceptedRebate(t, server, dealID)
 	reb10Expire(t, server, rebateID)
-	// Others' paid swaps: 700 of the 1200 is spent.
+	// Others' paid swaps: 700 of the 1300 is spent.
 	server.db.Exec("UPDATE brand_deals SET budget_spent_cents = 700 WHERE id = ?", dealID)
 	return dealID, s, rebateID
 }
@@ -298,7 +298,7 @@ func TestY14_A1_LateRefusalEndsRebate(t *testing.T) {
 	dealID, s, rebateID := y14LateRefused(t, server)
 	seedVerifiedReceiptClaim(t, server, s.id, rebateID, 500)
 	before := reb10Deal(t, server, dealID)
-	if before.reserved != 600 {
+	if before.reserved != 650 {
 		t.Fatalf("stale hold not counted: %+v", before)
 	}
 	code, body := reb10Verify(server, rebateID, s)
@@ -311,7 +311,7 @@ func TestY14_A1_LateRefusalEndsRebate(t *testing.T) {
 	}
 	m := reb10Deal(t, server, dealID)
 	if m.spent != 700 || m.reserved != 0 {
-		t.Errorf("deal money: spent %d reserved %d, want 700 (unchanged) and 0 (stale 600 released)", m.spent, m.reserved)
+		t.Errorf("deal money: spent %d reserved %d, want 700 (unchanged) and 0 (stale 650 released)", m.spent, m.reserved)
 	}
 	y14AssertInvariant(t, server, dealID)
 	var released *string
@@ -325,7 +325,7 @@ func TestY14_A1_LateRefusalEndsRebate(t *testing.T) {
 // money another shopper holds is untouched.
 func TestY14_A1_JobEndsRebateHeldByAnother(t *testing.T) {
 	server := newTestServer(t)
-	dealID := createFullyFreeDeal(t, server, "Acme", "Acme Organic Milk", "milk", 500, 600)
+	dealID := createFullyFreeDeal(t, server, "Acme", "Acme Organic Milk", "milk", 500, 650)
 	shoppers := reb10Shoppers(t, server, dealID, 2)
 	if code, body := reb10Accept(server, dealID, shoppers[0]); code != 201 {
 		t.Fatalf("accept 1: %d %v", code, body)
@@ -339,13 +339,13 @@ func TestY14_A1_JobEndsRebateHeldByAnother(t *testing.T) {
 	if r := y14LoadRebate(t, server, late); r.status != "ended" || r.reserved != 0 {
 		t.Fatalf("late rebate: %+v, want ended", r)
 	}
-	if m := reb10Deal(t, server, dealID); m.spent != 0 || m.reserved != 600 {
-		t.Errorf("deal money: spent %d reserved %d, want 0 and 600 (the other hold)", m.spent, m.reserved)
+	if m := reb10Deal(t, server, dealID); m.spent != 0 || m.reserved != 650 {
+		t.Errorf("deal money: spent %d reserved %d, want 0 and 650 (the other hold)", m.spent, m.reserved)
 	}
 	var other int
 	server.db.QueryRow("SELECT reserved_cents FROM swap_rebates WHERE user_id = ?", shoppers[1].id).Scan(&other)
-	if other != 600 {
-		t.Errorf("other shopper's hold %d, want 600", other)
+	if other != 650 {
+		t.Errorf("other shopper's hold %d, want 650", other)
 	}
 	y14AssertInvariant(t, server, dealID)
 }
@@ -353,15 +353,15 @@ func TestY14_A1_JobEndsRebateHeldByAnother(t *testing.T) {
 // A2: a late receipt with free budget is paid (decision 7), through the job.
 func TestY14_A2_LateWithFreeBudgetPaidByJob(t *testing.T) {
 	server := newTestServer(t)
-	dealID := createFullyFreeDeal(t, server, "Acme", "Acme Organic Milk", "milk", 500, 600)
+	dealID := createFullyFreeDeal(t, server, "Acme", "Acme Organic Milk", "milk", 500, 650)
 	s, rebateID := y14AcceptedRebate(t, server, dealID)
 	reb10Expire(t, server, rebateID)
 	server.verifySwapPurchases(s.id, y14Receipt(t, server, s.id, "Acme Organic Milk", 450))
 	if r := y14LoadRebate(t, server, rebateID); r.status != "verified" || r.amount != 450 {
 		t.Fatalf("late rebate: %+v, want verified 450", r)
 	}
-	if m := reb10Deal(t, server, dealID); m.spent != 550 || m.reserved != 0 {
-		t.Errorf("deal money: spent %d reserved %d, want 550 and 0", m.spent, m.reserved)
+	if m := reb10Deal(t, server, dealID); m.spent != 600 || m.reserved != 0 {
+		t.Errorf("deal money: spent %d reserved %d, want 600 and 0", m.spent, m.reserved)
 	}
 }
 
@@ -414,21 +414,18 @@ func TestY14_A3_EndedIsTerminalAndFlipsOnce(t *testing.T) {
 	}
 }
 
-// A4: while the rebate's own hold is live it is never ended. Here the cost
-// exceeds the hold (an admin raised the rebate) and no free budget is left:
-// refused, and the rebate stays pending_purchase with its hold.
+// A4: while the rebate's own hold is live it is never ended. An admin raising
+// the rebate after the accept no longer makes the cost exceed the hold: the
+// accepted cap (500) is paid from the live hold, with no free budget needed.
 func TestY14_A4_NeverEndedWhileHoldLive(t *testing.T) {
 	server := newTestServer(t)
-	dealID := createFullyFreeDeal(t, server, "Acme", "Acme Organic Milk", "milk", 500, 600)
+	dealID := createFullyFreeDeal(t, server, "Acme", "Acme Organic Milk", "milk", 500, 650)
 	s, rebateID := y14AcceptedRebate(t, server, dealID)
 	server.db.Exec("UPDATE brand_deals SET max_rebate_cents = 800 WHERE id = ?", dealID)
 	server.verifySwapPurchases(s.id, y14Receipt(t, server, s.id, "Acme Organic Milk", 800))
-	if code, _ := reb10Verify(server, rebateID, s); code != http.StatusBadRequest {
-		t.Errorf("verify: %d, want 400", code)
-	}
 	r := y14LoadRebate(t, server, rebateID)
-	if r.status != "pending_purchase" || r.reserved != 600 || !r.reservedUntilLater {
-		t.Errorf("rebate: %+v, want pending_purchase still holding 600", r)
+	if r.status != "verified" || r.verified != 500 || r.reserved != 0 {
+		t.Errorf("rebate: %+v, want verified at the accepted 500 from its hold", r)
 	}
 	var endedLive int
 	server.db.QueryRow("SELECT COUNT(*) FROM swap_rebates WHERE status = 'ended' AND reserved_until > NOW()").Scan(&endedLive)
@@ -593,7 +590,7 @@ func TestY14_B_BrandPutHighestFloorNamed(t *testing.T) {
 	cookie := brn9Brand(t, server, "OrderCo")
 	dealID := y14BrandFullyFree(t, server, cookie, 10000, 200, 100)
 	if code, body := brn9Put(server, cookie, dealID, map[string]interface{}{"daily_budget_cents": 250}); code != 400 ||
-		body["error"] != "Budget must be at least $6.00: one $5.00 rebate plus the $1.00 platform fee." {
+		body["error"] != "Budget must be at least $6.50: one $5.00 rebate plus the $1.50 platform fee." {
 		t.Errorf("PUT 250 (W5 $6 > committed $3): %d %v", code, body)
 	}
 

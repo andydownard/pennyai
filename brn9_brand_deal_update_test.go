@@ -634,11 +634,11 @@ func TestCreateDeal_RejectsNegativeOrMissingBudgetAndLowPlatformFee(t *testing.T
 		t.Errorf("refused creates stored %d deals", n)
 	}
 
-	// The brand cannot lower Groflo's fully free platform fee below $1.00.
+	// The fee is Groflo's $1.50 on every deal (owner decision); a brand cannot change it.
 	for _, c := range []struct {
 		fee  interface{}
 		want int
-	}{{1, 100}, {99, 100}, {250, 250}, {nil, 100}} {
+	}{{1, 150}, {99, 150}, {250, 150}, {nil, 150}} {
 		b := base()
 		b["deal_type"] = "fully_free"
 		b["max_rebate_cents"] = 500

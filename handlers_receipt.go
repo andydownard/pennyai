@@ -369,14 +369,14 @@ func (s *Server) verifySwapPurchases(userID string, receiptID int) int {
 			// Create a swap claim with 30-day payout hold. A conflict means a
 			// concurrent verify already claimed this swap or this line.
 			payoutHeldUntil := time.Now().Add(30 * 24 * time.Hour).UTC().Format("2006-01-02 15:04:05")
-			res, err := s.db.Exec(`INSERT INTO swap_claims (receipt_id, swap_event_id, deal_id, user_id, status, verified_at, payout_held_until, line_item_id)
-				VALUES (?, ?, ?, ?, 'verified', CURRENT_TIMESTAMP, ?, ?) ON CONFLICT DO NOTHING`,
-				receiptID, ps.eventID, ps.dealID, userID, payoutHeldUntil, line.id)
+			// The ledger writes the claim and settles the brand's hold in
+			// one transaction (brand_ledger.go).
+			n, err := s.recordVerifiedClaim(receiptID, ps.eventID, ps.dealID, userID, payoutHeldUntil, line.id)
 			if err != nil {
 				log.Printf("[receipt] swap claim insert failed for receipt %d: %v", receiptID, err)
 				break
 			}
-			if n, err := res.RowsAffected(); err != nil || n != 1 {
+			if n != 1 {
 				// Either this swap is now verified elsewhere (every further
 				// line conflicts too) or this line was taken: try the next.
 				continue

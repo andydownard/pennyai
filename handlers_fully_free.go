@@ -2,6 +2,7 @@ package main
 
 import (
 	"database/sql"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -166,10 +167,10 @@ type ffVerifyResult struct {
 // status = 'pending_purchase', so concurrent callers verify or end it once.
 func (s *Server) verifyFullyFreeRebate(userID string, rebateID int) (ffVerifyResult, error) {
 	var rebateUserID, rebateStatus string
-	var dealID, swapEventID int
+	var dealID, swapEventID, acceptedCapCents int
 	err := s.db.QueryRow(
-		"SELECT user_id, deal_id, status, swap_event_id FROM swap_rebates WHERE id = ?", rebateID,
-	).Scan(&rebateUserID, &dealID, &rebateStatus, &swapEventID)
+		"SELECT user_id, deal_id, status, swap_event_id, amount_cents FROM swap_rebates WHERE id = ?", rebateID,
+	).Scan(&rebateUserID, &dealID, &rebateStatus, &swapEventID, &acceptedCapCents)
 	if err == sql.ErrNoRows {
 		return ffVerifyResult{outcome: ffNotFound}, nil
 	}
@@ -207,10 +208,19 @@ func (s *Server) verifyFullyFreeRebate(userID string, rebateID int) (ffVerifyRes
 		return ffVerifyResult{outcome: ffNoProof}, nil
 	}
 	actualRebate := receiptPrice
+	// The cap is the one accepted (the rebate row's amount, set at accept),
+	// not whatever the deal says now (review: immutable acceptance terms).
+	if acceptedCapCents > 0 && acceptedCapCents < maxRebateCents {
+		maxRebateCents = acceptedCapCents
+	}
 	if actualRebate > maxRebateCents {
 		actualRebate = maxRebateCents
 	}
-	totalDebit := actualRebate + platformFeeCents
+	totalDebit := actualRebate + swapAcceptFeeCents // the ledger fee, as at accept
+
+	if !s.moneyGuardsOK(nil) {
+		return ffVerifyResult{}, errors.New("money-critical indexes missing")
+	}
 
 	// Other shoppers' lapsed, unswept holds must not refuse this rebate
 	// (release review #5): release them before deciding.
@@ -235,7 +245,7 @@ func (s *Server) verifyFullyFreeRebate(userID string, rebateID int) (ffVerifyRes
 		`SELECT reserved_cents, (reserved_cents > 0 AND (reserved_until > NOW() OR EXISTS (
 		        SELECT 1 FROM swap_claims sc JOIN receipts r ON r.id = sc.receipt_id AND r.user_id = sc.user_id
 		        WHERE sc.swap_event_id = swap_rebates.swap_event_id AND sc.user_id = swap_rebates.user_id
-		          AND sc.status = 'verified' AND r.created_at < swap_rebates.reserved_until)))
+		          AND sc.status = 'verified' AND `+receiptArrivalSQL("r")+` < swap_rebates.reserved_until)))
 		 FROM swap_rebates WHERE id = ? AND user_id = ? AND status = 'pending_purchase' FOR UPDATE`,
 		rebateID, userID,
 	).Scan(&heldCents, &holdLive)
@@ -291,7 +301,7 @@ func (s *Server) verifyFullyFreeRebate(userID string, rebateID int) (ffVerifyRes
 
 	// Brand funds: pay the proven amount from the acceptance's hold and
 	// release the rest, in this transaction.
-	if out, _, err := ledgerSettle(tx, swapEventID, actualRebate); err != nil {
+	if out, _, err := ledgerSettle(tx, swapEventID, actualRebate, s.config.BrandFundsRequired); err != nil {
 		return ffVerifyResult{}, fmt.Errorf("settle brand hold: %w", err)
 	} else if out == ledgerRefused {
 		if holdLive {
@@ -327,7 +337,7 @@ func (s *Server) verifyFullyFreeRebate(userID string, rebateID int) (ffVerifyRes
 // never while its own hold is live.
 func (s *Server) endFullyFreeRebate(tx *PGTx, rebateID int, userID string, dealID, heldCents int) (ffVerifyResult, error) {
 	res, err := tx.Exec(
-		`UPDATE swap_rebates SET status = 'ended', reserved_cents = 0,
+		`UPDATE swap_rebates SET status = 'ended', reserved_cents = 0, ended_reason = 'not_paid',
 		        reservation_released_at = CASE WHEN reserved_cents > 0 THEN NOW() ELSE reservation_released_at END
 		 WHERE id = ? AND user_id = ? AND status = 'pending_purchase'
 		   AND (reserved_cents = 0 OR reserved_until IS NULL OR reserved_until <= NOW())`,

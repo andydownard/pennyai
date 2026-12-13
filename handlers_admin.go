@@ -464,6 +464,11 @@ func (s *Server) handleAdminDeals(w http.ResponseWriter, r *http.Request) {
 			writeBadRequest(w, "id is required")
 			return
 		}
+		// A negative discount or budget would credit the brand at accept.
+		if deal.DiscountCents < 0 || deal.TotalBudgetCents < 0 || deal.OfferPriceCents < 0 || deal.CompetitorPriceCents < 0 {
+			writeBadRequest(w, "Price and budget values must not be negative")
+			return
+		}
 		// The budget is never cut below what the deal has spent plus what it
 		// holds for swaps awaiting a receipt (decision 9), decided in the
 		// UPDATE's WHERE. 0 (unlimited) and an unchanged budget are always
@@ -620,10 +625,15 @@ const rebateHoldDays = 30
 // 'pending' with a verified receipt claim for the same swap event and user
 // whose payout hold has passed, or 'verified' (fully_free) with the hold
 // elapsed. Its one placeholder takes rebateHoldCutoff().
-const payableRebateSQL = `((sr.status = 'pending' AND EXISTS (SELECT 1 FROM swap_claims sc
+const payableRebateSQL = `(((sr.status = 'pending' AND EXISTS (SELECT 1 FROM swap_claims sc
 	WHERE sc.swap_event_id = sr.swap_event_id AND sc.user_id = sr.user_id AND sc.status = 'verified'
 	AND sc.payout_held_until IS NOT NULL AND sc.payout_held_until <= NOW()))
-	OR (sr.status = 'verified' AND sr.verified_at IS NOT NULL AND sr.verified_at <= ?))`
+	OR (sr.status = 'verified' AND sr.verified_at IS NOT NULL AND sr.verified_at <= ?))
+	AND (NOT EXISTS (SELECT 1 FROM brand_transactions bh WHERE bh.swap_event_id = sr.swap_event_id AND bh.type = 'rebate_hold')
+	     OR EXISTS (SELECT 1 FROM brand_transactions bp WHERE bp.swap_event_id = sr.swap_event_id AND bp.type = 'rebate_paid')))`
+// The last clause: a rebate whose acceptance holds brand money is payable only
+// once the brand has paid it (a rebate_paid ledger row). A shopper is never
+// paid what the brand did not pay.
 
 // rebateHoldCutoff returns the latest verified_at that is past the hold, in
 // the format handleFullyFreeVerify writes.
