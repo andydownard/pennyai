@@ -248,6 +248,23 @@ func (s *Server) handleReceiptConfirm(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 		} else {
+			// A line that proves a settled claim keeps its proof: the money
+			// already moved on it. A claim not yet settled is withdrawn with
+			// the line, so no later sweep settles from a rejected line.
+			var settled int
+			if err := tx.QueryRow(`SELECT COUNT(*) FROM swap_claims WHERE line_item_id = ? AND receipt_id = ?
+				AND status = 'verified' AND needs_settle = 0 AND settled_at IS NOT NULL`, c.LineItemID, receiptID).Scan(&settled); err != nil {
+				dbError(w, err, "Failed to confirm receipt")
+				return
+			}
+			if settled > 0 {
+				continue
+			}
+			if _, err := tx.Exec(`UPDATE swap_claims SET status = 'rejected', needs_settle = 0
+				WHERE line_item_id = ? AND receipt_id = ? AND status = 'verified'`, c.LineItemID, receiptID); err != nil {
+				dbError(w, err, "Failed to confirm receipt")
+				return
+			}
 			// Clear the match
 			if _, err := tx.Exec("UPDATE receipt_line_items SET matched_item_id = NULL, matched_name = '', confidence = 'rejected', shopper_confirmed = 0 WHERE id = ? AND receipt_id = ?",
 				c.LineItemID, receiptID); err != nil {
@@ -338,8 +355,8 @@ func (s *Server) verifySwapPurchases(scannerID string, receiptID int) int {
 		proven, review := assignLines(swaps, lines, rc)
 		for _, a := range proven {
 			payoutHeldUntil := time.Now().Add(30 * 24 * time.Hour).UTC().Format("2006-01-02 15:04:05")
-			res, err := s.db.Exec(`INSERT INTO swap_claims (receipt_id, swap_event_id, deal_id, user_id, status, verified_at, payout_held_until, line_item_id)
-				VALUES (?, ?, ?, ?, 'verified', CURRENT_TIMESTAMP, ?, ?) ON CONFLICT DO NOTHING`,
+			res, err := s.db.Exec(`INSERT INTO swap_claims (receipt_id, swap_event_id, deal_id, user_id, status, verified_at, payout_held_until, line_item_id, needs_settle)
+				VALUES (?, ?, ?, ?, 'verified', CURRENT_TIMESTAMP, ?, ?, 1) ON CONFLICT DO NOTHING`,
 				receiptID, a.swap.EventID, a.swap.DealID, a.swap.OwnerID, payoutHeldUntil, a.line.ID)
 			if err != nil {
 				log.Printf("[receipt] swap claim insert failed for receipt %d: %v", receiptID, err)
@@ -392,15 +409,21 @@ func (s *Server) verifyFullyFreeRebatesForEvent(userID string, swapEventID int) 
 		log.Printf("[receipt] fully_free rebate lookup for swap event %d failed: %v", swapEventID, err)
 		return false
 	}
+	done := true
 	var ids []int
 	for rows.Next() {
 		var id int
-		if rows.Scan(&id) == nil {
-			ids = append(ids, id)
+		if err := rows.Scan(&id); err != nil {
+			done = false // a rebate we could not read is not settled
+			continue
 		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		log.Printf("[receipt] fully_free rebate iteration for swap event %d failed: %v", swapEventID, err)
+		done = false
 	}
 	rows.Close()
-	done := true
 	for _, id := range ids {
 		res, err := s.verifyFullyFreeRebate(userID, id)
 		if err != nil {
@@ -408,12 +431,23 @@ func (s *Server) verifyFullyFreeRebatesForEvent(userID string, swapEventID int) 
 			done = false
 			continue
 		}
-		if res.outcome == ffBudgetRefused {
+		if !ffOutcomeTerminal(res.outcome) {
 			done = false
 		}
 		log.Printf("[receipt] fully_free rebate %d: outcome %d", id, res.outcome)
 	}
 	return done
+}
+
+// ffOutcomeTerminal reports whether a verification outcome ends the claim's
+// settlement work. A refusal while the hold is live, and no proof (the claim's
+// line was rejected or is unreadable right now), are not terminal.
+func ffOutcomeTerminal(o ffOutcome) bool {
+	switch o {
+	case ffVerified, ffEnded, ffNotPending, ffNotFullyFree, ffNotFound, ffNotOwner:
+		return true
+	}
+	return false
 }
 
 // =============================================================================

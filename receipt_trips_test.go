@@ -5,14 +5,14 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 )
 
 // =============================================================================
-// FIX_LIST row 8: a receipt line proves a swap only when product, pack/size,
-// store and date all match. Anything uncertain goes to the shopper's review.
+// FIX_LIST row 8: a receipt line proves a swap only when brand, product, pack
+// size, store and date all match. Missing evidence goes to the shopper's
+// review; a contradiction is never proof, whatever the shopper says.
 // =============================================================================
 
 func testSwapCandidate() swapCandidate {
@@ -27,9 +27,13 @@ func testSwapCandidate() swapCandidate {
 
 func TestMatchSwapLine(t *testing.T) {
 	sw := testSwapCandidate()
-	goodReceipt := receiptFacts{StoreName: "KROGER #412", TransactionDate: "2026-12-11"}
+	with := func(f func(*swapCandidate)) swapCandidate { s := sw; f(&s); return s }
+	good := receiptFacts{StoreName: "KROGER #412", TransactionDate: "2026-12-11"}
 	line := func(text string, price int) lineCandidate {
 		return lineCandidate{ID: 1, PriceCents: price, RawText: text}
+	}
+	confirmed := func(text string, reviewEvent int) lineCandidate {
+		return lineCandidate{ID: 1, PriceCents: 499, RawText: text, ShopperConfirmed: true, ReviewEventID: reviewEvent}
 	}
 	cases := []struct {
 		name string
@@ -38,24 +42,40 @@ func TestMatchSwapLine(t *testing.T) {
 		rc   receiptFacts
 		want matchVerdict
 	}{
-		{"brand product size store date", sw, line("OATLY OAT MILK 64OZ", 499), goodReceipt, matchProven},
-		{"brand only goes to review", sw, line("OATLY CHOC MILK 64OZ", 499), goodReceipt, matchReview},
-		{"product without brand goes to review", sw, line("SILK OAT MILK 64OZ", 499), goodReceipt, matchReview},
-		{"missing pack size goes to review", sw, line("OATLY OAT MILK", 499), goodReceipt, matchReview},
-		{"wrong pack size goes to review", sw, line("OATLY OAT MILK 32OZ", 499), goodReceipt, matchReview},
-		{"unrelated line", sw, line("BANANAS", 59), goodReceipt, matchNone},
-		{"unpriced line proves nothing", sw, line("OATLY OAT MILK 64OZ", 0), goodReceipt, matchNone},
+		{"brand product size store date", sw, line("OATLY OAT MILK 64OZ", 499), good, matchProven},
+		{"brand only goes to review", sw, line("OATLY CHOC MILK 64OZ", 499), good, matchReview},
+		{"neither brand nor product is not this product", sw, line("SILK CHOC MILK 64OZ", 499), good, matchNone},
+		{"abbreviated product goes to review", sw, line("OATLY OAT MLK 64OZ", 499), good, matchReview},
+		{"product without brand goes to review", sw, line("SILK OAT MILK 64OZ", 499), good, matchReview},
+		{"missing pack size goes to review", sw, line("OATLY OAT MILK", 499), good, matchReview},
+		{"another pack size is not this product", sw, line("OATLY OAT MILK 32OZ", 499), good, matchNone},
+		{"18 oz never proves 8 oz", with(func(s *swapCandidate) { s.Size = "8 oz" }), line("OATLY OAT MILK 18OZ", 499), good, matchNone},
+		{"8 fl oz is printed as 8OZ", with(func(s *swapCandidate) { s.Size = "8 fl oz" }), line("OATLY OAT MILK 8OZ", 499), good, matchProven},
+		{"decimal pack size", with(func(s *swapCandidate) { s.Size = "1.5 lb" }), line("OATLY OAT MILK 1.5LB", 499), good, matchProven},
+		{"unreadable deal size goes to review", with(func(s *swapCandidate) { s.Size = "family size" }), line("OATLY OAT MILK 64OZ", 499), good, matchReview},
+		{"unrelated line", sw, line("BANANAS", 59), good, matchNone},
+		{"unpriced line proves nothing", sw, line("OATLY OAT MILK 64OZ", 0), good, matchNone},
 		{"other store", sw, line("OATLY OAT MILK 64OZ", 499), receiptFacts{StoreName: "Safeway", TransactionDate: "2026-12-11"}, matchNone},
 		{"unknown store goes to review", sw, line("OATLY OAT MILK 64OZ", 499), receiptFacts{TransactionDate: "2026-12-11"}, matchReview},
-		{"no trip store skips the store check", func() swapCandidate { s := sw; s.StoreName = ""; return s }(), line("OATLY OAT MILK 64OZ", 499), receiptFacts{TransactionDate: "2026-12-11"}, matchProven},
+		{"no trip store skips the store check", with(func(s *swapCandidate) { s.StoreName = "" }), line("OATLY OAT MILK 64OZ", 499), receiptFacts{TransactionDate: "2026-12-11"}, matchProven},
 		{"bought before accepting", sw, line("OATLY OAT MILK 64OZ", 499), receiptFacts{StoreName: "Kroger", TransactionDate: "2026-12-01"}, matchNone},
 		{"bought after the deadline", sw, line("OATLY OAT MILK 64OZ", 499), receiptFacts{StoreName: "Kroger", TransactionDate: "2026-12-30"}, matchNone},
 		{"unknown date goes to review", sw, line("OATLY OAT MILK 64OZ", 499), receiptFacts{StoreName: "Kroger"}, matchReview},
-		{"no deal size skips the size check", func() swapCandidate { s := sw; s.Size = ""; return s }(), line("OATLY OAT MILK", 499), goodReceipt, matchProven},
-		{"shopper confirmed review line for this swap", sw, lineCandidate{ID: 1, PriceCents: 499, RawText: "OATLY OATMLK", ShopperConfirmed: true, ReviewEventID: 1}, goodReceipt, matchProven},
-		{"shopper confirmed review line for another swap", sw, lineCandidate{ID: 1, PriceCents: 499, RawText: "OATLY OATMLK", ShopperConfirmed: true, ReviewEventID: 2}, goodReceipt, matchReview},
-		{"shopper confirmation never beats another store", sw, lineCandidate{ID: 1, PriceCents: 499, RawText: "OATLY OATMLK", ShopperConfirmed: true, ReviewEventID: 1}, receiptFacts{StoreName: "Safeway", TransactionDate: "2026-12-11"}, matchNone},
-		{"empty brand and product match nothing", swapCandidate{EventID: 1, AcceptedAt: sw.AcceptedAt, Deadline: sw.Deadline}, line("ANYTHING", 499), goodReceipt, matchNone},
+		{"no deal size skips the size check", with(func(s *swapCandidate) { s.Size = "" }), line("OATLY OAT MILK", 499), good, matchProven},
+		{"shopper confirmed the line flagged for this swap", sw, confirmed("OATLY OAT MLK", 1), good, matchProven},
+		{"shopper confirmed the server's own match", sw, confirmed("OAT MILK 64OZ", 0), good, matchProven},
+		{"shopper confirmed a line flagged for another swap", sw, confirmed("OATLY OAT MLK", 2), good, matchReview},
+		{"shopper confirmation never beats another store", sw, confirmed("OATLY OAT MLK", 1), receiptFacts{StoreName: "Safeway", TransactionDate: "2026-12-11"}, matchNone},
+		{"brand-only line verifies on the shopper's yes (owner decision)", sw, confirmed("OATLY CHOC MILK 64OZ", 1), good, matchProven},
+		{"brand-only line with another pack size never verifies", sw, confirmed("OATLY CHOC MILK 32OZ", 1), good, matchNone},
+		{"shopper confirmation never beats a line without brand or product", sw, confirmed("SILK CHOC MILK 64OZ", 1), good, matchNone},
+		{"shopper confirmation never beats another pack size", sw, confirmed("OATLY OAT MILK 32OZ", 1), good, matchNone},
+		{"shopper confirmation never beats a date out of window", sw, confirmed("OATLY OAT MLK", 1), receiptFacts{StoreName: "Kroger", TransactionDate: "2026-11-01"}, matchNone},
+		{"unconfirmed abbreviation-database match is only reviewed", sw, lineCandidate{ID: 1, PriceCents: 499, RawText: "OTLY OTMLK 64OZ", MatchedName: "Oatly Oat Milk"}, good, matchNone},
+		{"confirmed abbreviation-database match proves it", sw, lineCandidate{ID: 1, PriceCents: 499, RawText: "OTLY OTMLK 64OZ", MatchedName: "Oatly Oat Milk", ShopperConfirmed: true}, good, matchProven},
+		{"a review label never stands in for the printed product", sw, lineCandidate{ID: 1, PriceCents: 499, RawText: "OTLY OTMLK 64OZ", MatchedName: "Oatly Oat Milk 64 oz", ShopperConfirmed: true, ReviewEventID: 1}, good, matchNone},
+		{"confirmed match never beats another pack size", sw, lineCandidate{ID: 1, PriceCents: 499, RawText: "OTLY OTMLK 32OZ", MatchedName: "Oatly Oat Milk", ShopperConfirmed: true}, good, matchNone},
+		{"empty brand and product match nothing", swapCandidate{EventID: 1, AcceptedAt: sw.AcceptedAt, Deadline: sw.Deadline}, line("ANYTHING", 499), good, matchNone},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -64,6 +84,112 @@ func TestMatchSwapLine(t *testing.T) {
 				t.Errorf("matchSwapLine = %v, want %v", got, c.want)
 			}
 		})
+	}
+}
+
+func TestAbbreviates(t *testing.T) {
+	cases := []struct {
+		short, word string
+		want        bool
+	}{
+		{"lt", "light", true},
+		{"mlk", "milk", true},
+		{"milk", "milk", true},
+		{"m", "milk", false},       // one letter says nothing
+		{"oatly", "oat", false},    // longer than the word
+		{"choc", "milk", false},    // another word
+		{"lm", "milk", false},      // must start with the same letter
+		{"mkl", "milk", false},     // letters out of order
+		{"organic", "orig", false}, // longer than the word
+	}
+	for _, c := range cases {
+		if got := abbreviates(c.short, c.word); got != c.want {
+			t.Errorf("abbreviates(%q, %q) = %v, want %v", c.short, c.word, got, c.want)
+		}
+	}
+}
+
+func TestProductEvidence(t *testing.T) {
+	cases := []struct {
+		raw, product string
+		want         int
+	}{
+		{"OATLY OAT MILK 64OZ", "Oat Milk", productPrinted},
+		{"OATLYOATMILK", "Oat Milk", productPrinted},
+		{"HELLMANNS LT MAYO", "Light Mayo", productAbbrev},
+		{"HELLMANNS REAL MAYO", "Light Mayo", productAbsent},
+		{"OATLY CHOC MILK", "Oat Milk", productAbsent},
+		{"ANYTHING", "", productAbsent},
+	}
+	for _, c := range cases {
+		if got := productEvidence(c.raw, c.product); got != c.want {
+			t.Errorf("productEvidence(%q, %q) = %d, want %d", c.raw, c.product, got, c.want)
+		}
+	}
+}
+
+func TestPackSizeEvidence(t *testing.T) {
+	cases := []struct {
+		raw, size string
+		want      int
+	}{
+		{"MILK 64OZ", "64 oz", sizeMatch},
+		{"MILK 64 FL OZ", "64 fl oz", sizeMatch},
+		{"MILK 64OZ", "64 fl oz", sizeMatch},
+		{"MILK 18OZ", "8 oz", sizeMismatch},
+		{"MILK 8OZ", "18 oz", sizeMismatch},
+		{"EGGS 12CT", "12 pack", sizeMatch},
+		{"EGGS 18CT", "12 count", sizeMismatch},
+		{"MILK 1.50LB", "1.5 lb", sizeMatch},
+		{"MILK", "64 oz", sizeMissing},
+		{"MILK 2LB", "64 oz", sizeMissing}, // another unit is no evidence either way
+		{"MILK 64OZ", "", sizeMatch},
+		{"MILK 64OZ", "large", sizeMissing},
+	}
+	for _, c := range cases {
+		if got := packSizeEvidence(c.raw, c.size); got != c.want {
+			t.Errorf("packSizeEvidence(%q, %q) = %d, want %d", c.raw, c.size, got, c.want)
+		}
+	}
+}
+
+func TestAssignLines_MostSpecificFirstAndOneReviewLinePerSwap(t *testing.T) {
+	base := testSwapCandidate()
+	base.Size, base.StoreName = "", ""
+	plain := base
+	plain.EventID = 1
+	barista := base
+	barista.EventID, barista.Product = 2, "Oat Milk Barista"
+	mayo := base
+	mayo.EventID, mayo.Brand, mayo.Product = 3, "Hellmanns", "Light Mayo"
+	rc := receiptFacts{TransactionDate: "2026-12-11"}
+	lines := []lineCandidate{
+		{ID: 10, PriceCents: 400, RawText: "OATLY OAT MILK BARISTA"},
+		{ID: 11, PriceCents: 350, RawText: "OATLY OAT MILK"},
+		{ID: 12, PriceCents: 500, RawText: "HELLMANNS LT MAYO"},
+		{ID: 13, PriceCents: 500, RawText: "HELLMANNS LT MAYO"},
+	}
+	proven, review := assignLines([]swapCandidate{plain, barista, mayo}, lines, rc)
+	got := map[int]int{}
+	for _, a := range proven {
+		got[a.swap.EventID] = a.line.ID
+	}
+	if got[2] != 10 || got[1] != 11 || len(proven) != 2 {
+		t.Fatalf("proven = %v, want barista->10 and plain->11", got)
+	}
+	if len(review) != 1 || review[0].swap.EventID != 3 || review[0].line.ID != 12 {
+		t.Fatalf("review = %+v, want mayo flagged on line 12 only", review)
+	}
+}
+
+func TestFFOutcomeTerminal(t *testing.T) {
+	for o, want := range map[ffOutcome]bool{
+		ffVerified: true, ffEnded: true, ffNotPending: true, ffNotFullyFree: true, ffNotFound: true, ffNotOwner: true,
+		ffNoProof: false, ffBudgetRefused: false,
+	} {
+		if got := ffOutcomeTerminal(o); got != want {
+			t.Errorf("ffOutcomeTerminal(%d) = %v, want %v", o, got, want)
+		}
 	}
 }
 
@@ -78,12 +204,41 @@ type receiptFixture struct {
 func newReceiptFixture(t *testing.T) receiptFixture {
 	t.Helper()
 	server := newTestServer(t)
+	return receiptFixture{server: server}.withUser(t)
+}
+
+// withUser adds a fresh signed-in user on the same server.
+func (f receiptFixture) withUser(t *testing.T) receiptFixture {
+	t.Helper()
 	userID := uniqueReceiptTestUser()
-	if _, err := server.db.Exec("INSERT INTO users (id) VALUES (?)", userID); err != nil {
+	if _, err := f.server.db.Exec("INSERT INTO users (id) VALUES (?)", userID); err != nil {
 		t.Fatalf("insert user: %v", err)
 	}
-	token, _ := server.sessions.CreateSession(userID, "", "clerk")
-	return receiptFixture{server: server, userID: userID, cookies: []*http.Cookie{{Name: "session", Value: token}}}
+	token, _ := f.server.sessions.CreateSession(userID, "", "clerk")
+	return receiptFixture{server: f.server, userID: userID, cookies: []*http.Cookie{{Name: "session", Value: token}}}
+}
+
+// household puts every user in one new household.
+func (f receiptFixture) household(t *testing.T, users ...string) int {
+	t.Helper()
+	var hh int
+	if err := f.server.db.QueryRow("INSERT INTO households DEFAULT VALUES RETURNING id").Scan(&hh); err != nil {
+		t.Fatalf("insert household: %v", err)
+	}
+	for _, u := range users {
+		f.server.db.Exec("UPDATE users SET household_id = ? WHERE id = ?", hh, u)
+		if _, err := f.server.db.Exec("INSERT INTO household_members (household_id, user_id) VALUES (?, ?)", hh, u); err != nil {
+			t.Fatalf("insert member: %v", err)
+		}
+	}
+	return hh
+}
+
+// leave takes userID out of its household.
+func (f receiptFixture) leave(t *testing.T, userID string) {
+	t.Helper()
+	f.server.db.Exec("UPDATE users SET household_id = NULL WHERE id = ?", userID)
+	f.server.db.Exec("DELETE FROM household_members WHERE user_id = ?", userID)
 }
 
 func (f receiptFixture) deal(t *testing.T, brand, product, size, dealType string, maxRebate int) int {
@@ -98,21 +253,60 @@ func (f receiptFixture) deal(t *testing.T, brand, product, size, dealType string
 	return id
 }
 
+// item puts an item on userID's list.
+func (f receiptFixture) item(t *testing.T, userID, name string, checked bool) int {
+	t.Helper()
+	c := 0
+	if checked {
+		c = 1
+	}
+	var id int
+	if err := f.server.db.QueryRow("INSERT INTO list_items (user_id, name, department, checked) VALUES (?, ?, 'Dairy & Eggs', ?) RETURNING id",
+		userID, name, c).Scan(&id); err != nil {
+		t.Fatalf("insert item: %v", err)
+	}
+	return id
+}
+
+// accept records userID accepting dealID on a new checked item of their list.
 func (f receiptFixture) accept(t *testing.T, userID string, dealID int) int {
 	t.Helper()
+	return f.acceptOn(t, userID, dealID, f.item(t, userID, fmt.Sprintf("item-%d", dealID), true))
+}
+
+func (f receiptFixture) acceptOn(t *testing.T, userID string, dealID, itemID int) int {
+	t.Helper()
 	var id int
-	if err := f.server.db.QueryRow(`INSERT INTO swap_events (user_id, deal_id, item_id, action) VALUES (?, ?, 0, 'accepted') RETURNING id`,
-		userID, dealID).Scan(&id); err != nil {
+	if err := f.server.db.QueryRow(`INSERT INTO swap_events (user_id, deal_id, item_id, action) VALUES (?, ?, ?, 'accepted') RETURNING id`,
+		userID, dealID, itemID).Scan(&id); err != nil {
 		t.Fatalf("insert accept: %v", err)
 	}
 	return id
 }
 
-func (f receiptFixture) receipt(t *testing.T, store, date string) int {
+// pendingRebate adds the pending_purchase rebate a fully_free accept makes.
+func (f receiptFixture) pendingRebate(t *testing.T, userID string, eventID, dealID int) int {
 	t.Helper()
 	var id int
-	if err := f.server.db.QueryRow(`INSERT INTO receipts (user_id, image_hash, store_name, transaction_date) VALUES (?, ?, ?, ?) RETURNING id`,
-		f.userID, fmt.Sprintf("h-%d", time.Now().UnixNano()), store, date).Scan(&id); err != nil {
+	if err := f.server.db.QueryRow(`INSERT INTO swap_rebates (user_id, swap_event_id, deal_id, amount_cents, status)
+		VALUES (?, ?, ?, 1000, 'pending_purchase') RETURNING id`, userID, eventID, dealID).Scan(&id); err != nil {
+		t.Fatalf("insert rebate: %v", err)
+	}
+	return id
+}
+
+// receipt stores a receipt with no trip: a receipt saved before trips.
+func (f receiptFixture) receipt(t *testing.T, store, date string) int {
+	t.Helper()
+	return f.tripReceipt(t, 0, store, date)
+}
+
+func (f receiptFixture) tripReceipt(t *testing.T, tripID int, store, date string) int {
+	t.Helper()
+	var id int
+	if err := f.server.db.QueryRow(`INSERT INTO receipts (user_id, image_hash, store_name, transaction_date, trip_id)
+		VALUES (?, ?, ?, ?, NULLIF(?, 0)) RETURNING id`,
+		f.userID, fmt.Sprintf("h-%d", time.Now().UnixNano()), store, date, tripID).Scan(&id); err != nil {
 		t.Fatalf("insert receipt: %v", err)
 	}
 	return id
@@ -128,22 +322,53 @@ func (f receiptFixture) line(t *testing.T, receiptID int, raw string, price int)
 	return id
 }
 
+func (f receiptFixture) confirm(t *testing.T, receiptID, lineID int, yes bool) map[string]interface{} {
+	t.Helper()
+	rr := doRequest(f.server.handleReceiptRouting, "POST", fmt.Sprintf("/api/receipts/%d/confirm", receiptID),
+		map[string]interface{}{"confirmations": []map[string]interface{}{{"line_item_id": lineID, "confirmed": yes}}}, f.cookies)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("confirm: %d %s", rr.Code, rr.Body.String())
+	}
+	return parseJSON(rr)
+}
+
+func (f receiptFixture) count(t *testing.T, q string, args ...interface{}) int {
+	t.Helper()
+	var n int
+	if err := f.server.db.QueryRow(q, args...).Scan(&n); err != nil {
+		t.Fatalf("count %q: %v", q, err)
+	}
+	return n
+}
+
+func (f receiptFixture) spent(t *testing.T, dealID int) int {
+	return f.count(t, "SELECT budget_spent_cents FROM brand_deals WHERE id = ?", dealID)
+}
+
+func (f receiptFixture) rebate(t *testing.T, rebateID int) (string, int) {
+	t.Helper()
+	var status string
+	var amount int
+	f.server.db.QueryRow("SELECT status, verified_amount_cents FROM swap_rebates WHERE id = ?", rebateID).Scan(&status, &amount)
+	return status, amount
+}
+
 func todayUTC() string { return time.Now().UTC().Format("2006-01-02") }
 
-func TestVerifySwapPurchases_BrandOnlyLineGoesToReviewNotVerified(t *testing.T) {
+// --- Row 8 against the database -------------------------------------------
+
+func TestVerifySwapPurchases_AbbreviatedLineGoesToReviewThenVerifiesOnYes(t *testing.T) {
 	f := newReceiptFixture(t)
 	dealID := f.deal(t, "Hellmanns", "Light Mayo", "", "sku_swap", 0)
 	eventID := f.accept(t, f.userID, dealID)
 	receiptID := f.receipt(t, "", todayUTC())
-	lineID := f.line(t, receiptID, "HELLMANNS REAL MAYO", 549)
+	lineID := f.line(t, receiptID, "HELLMANNS LT MAYO", 549)
 
 	if n := f.server.verifySwapPurchases(f.userID, receiptID); n != 0 {
-		t.Fatalf("brand-only line verified %d swaps, want 0", n)
+		t.Fatalf("an abbreviated line verified %d swaps on its own, want 0", n)
 	}
-	var claims int
-	f.server.db.QueryRow("SELECT COUNT(*) FROM swap_claims WHERE swap_event_id = ?", eventID).Scan(&claims)
-	if claims != 0 {
-		t.Fatalf("claims = %d, want 0", claims)
+	if n := f.count(t, "SELECT COUNT(*) FROM swap_claims WHERE swap_event_id = ?", eventID); n != 0 {
+		t.Fatalf("claims = %d, want 0", n)
 	}
 	var conf, matched string
 	var reviewEvent int
@@ -153,21 +378,60 @@ func TestVerifySwapPurchases_BrandOnlyLineGoesToReviewNotVerified(t *testing.T) 
 		t.Fatalf("line not sent to review: confidence=%q matched=%q review_event=%d", conf, matched, reviewEvent)
 	}
 
-	// The shopper says yes in the check-item review: now it is proven.
-	rr := doRequest(f.server.handleReceiptRouting, "POST", fmt.Sprintf("/api/receipts/%d/confirm", receiptID),
-		map[string]interface{}{"confirmations": []map[string]interface{}{{"line_item_id": lineID, "confirmed": true}}}, f.cookies)
-	if rr.Code != http.StatusOK {
-		t.Fatalf("confirm: %d %s", rr.Code, rr.Body.String())
+	if sv := f.confirm(t, receiptID, lineID, true)["swaps_verified"]; sv != float64(1) {
+		t.Fatalf("swaps_verified after the shopper's yes = %v, want 1", sv)
 	}
-	if sv := parseJSON(rr)["swaps_verified"]; sv != float64(1) {
-		t.Fatalf("swaps_verified after review = %v, want 1", sv)
+	f.confirm(t, receiptID, lineID, true) // replay
+	if n := f.count(t, "SELECT COUNT(*) FROM swap_claims WHERE swap_event_id = ?", eventID); n != 1 {
+		t.Fatalf("claims after a replayed confirm = %d, want 1", n)
 	}
-	// A replayed confirm verifies nothing more.
-	rr = doRequest(f.server.handleReceiptRouting, "POST", fmt.Sprintf("/api/receipts/%d/confirm", receiptID),
-		map[string]interface{}{"confirmations": []map[string]interface{}{{"line_item_id": lineID, "confirmed": true}}}, f.cookies)
-	f.server.db.QueryRow("SELECT COUNT(*) FROM swap_claims WHERE swap_event_id = ?", eventID).Scan(&claims)
-	if claims != 1 {
-		t.Fatalf("claims after replay = %d, want 1", claims)
+}
+
+// Owner decision 2026-12-13: a brand-only line plus the shopper's explicit
+// yes verifies, fully_free included; it never verifies on its own.
+func TestVerifySwapPurchases_BrandOnlyFullyFreeLineVerifiesOnlyOnYes(t *testing.T) {
+	f := newReceiptFixture(t)
+	dealID := f.deal(t, "Hellmanns", "Light Mayo", "", "fully_free", 1000)
+	eventID := f.accept(t, f.userID, dealID)
+	rebateID := f.pendingRebate(t, f.userID, eventID, dealID)
+	receiptID := f.receipt(t, "", todayUTC())
+	lineID := f.line(t, receiptID, "HELLMANNS REAL MAYO", 549)
+
+	if n := f.server.verifySwapPurchases(f.userID, receiptID); n != 0 {
+		t.Fatalf("a brand-only line verified %d swaps on its own, want 0", n)
+	}
+	if n := f.count(t, "SELECT COUNT(*) FROM receipt_line_items WHERE id = ? AND review_swap_event_id = ?", lineID, eventID); n != 1 {
+		t.Fatal("the brand-only line was not offered for review")
+	}
+	if s, _ := f.rebate(t, rebateID); s != "pending_purchase" || f.spent(t, dealID) != 0 {
+		t.Fatalf("money moved before the shopper's yes: rebate %s spent %d", s, f.spent(t, dealID))
+	}
+
+	if sv := f.confirm(t, receiptID, lineID, true)["swaps_verified"]; sv != float64(1) {
+		t.Fatalf("swaps_verified after yes = %v, want 1", sv)
+	}
+	if s, a := f.rebate(t, rebateID); s != "verified" || a != 549 {
+		t.Fatalf("rebate = %s/%d, want verified/549", s, a)
+	}
+	if got := f.spent(t, dealID); got != 549+150 {
+		t.Fatalf("spent = %d, want 699", got)
+	}
+}
+
+func TestVerifySwapPurchases_BrandOnlyLineWithAnotherSizeIsNeverReviewed(t *testing.T) {
+	f := newReceiptFixture(t)
+	dealID := f.deal(t, "Hellmanns", "Light Mayo", "30 oz", "fully_free", 1000)
+	eventID := f.accept(t, f.userID, dealID)
+	receiptID := f.receipt(t, "", todayUTC())
+	lineID := f.line(t, receiptID, "HELLMANNS REAL MAYO 15OZ", 549)
+
+	f.server.verifySwapPurchases(f.userID, receiptID)
+	if n := f.count(t, "SELECT COUNT(*) FROM receipt_line_items WHERE id = ? AND review_swap_event_id IS NOT NULL", lineID); n != 0 {
+		t.Fatal("a line with another pack size was offered for review")
+	}
+	f.confirm(t, receiptID, lineID, true)
+	if n := f.count(t, "SELECT COUNT(*) FROM swap_claims WHERE swap_event_id = ?", eventID); n != 0 {
+		t.Fatalf("claims = %d, want 0", n)
 	}
 }
 
@@ -176,11 +440,10 @@ func TestVerifySwapPurchases_RejectedReviewLineIsNotFlaggedAgain(t *testing.T) {
 	dealID := f.deal(t, "Hellmanns", "Light Mayo", "", "sku_swap", 0)
 	f.accept(t, f.userID, dealID)
 	receiptID := f.receipt(t, "", todayUTC())
-	lineID := f.line(t, receiptID, "HELLMANNS REAL MAYO", 549)
+	lineID := f.line(t, receiptID, "HELLMANNS LT MAYO", 549)
 	f.server.verifySwapPurchases(f.userID, receiptID)
 
-	doRequest(f.server.handleReceiptRouting, "POST", fmt.Sprintf("/api/receipts/%d/confirm", receiptID),
-		map[string]interface{}{"confirmations": []map[string]interface{}{{"line_item_id": lineID, "confirmed": false}}}, f.cookies)
+	f.confirm(t, receiptID, lineID, false)
 	f.server.verifySwapPurchases(f.userID, receiptID)
 	var conf string
 	f.server.db.QueryRow("SELECT confidence FROM receipt_line_items WHERE id = ?", lineID).Scan(&conf)
@@ -189,14 +452,16 @@ func TestVerifySwapPurchases_RejectedReviewLineIsNotFlaggedAgain(t *testing.T) {
 	}
 }
 
-// Release review #1: each claim gets its own positive-priced line, the most
-// specific product first, and the rebate is priced by that line alone.
+// Release review item 1: each claim gets its own positive-priced line, the
+// most specific product first, and each rebate is priced by its line alone.
 func TestVerifySwapPurchases_DistinctPricedLinesMostSpecificFirst(t *testing.T) {
 	f := newReceiptFixture(t)
 	plain := f.deal(t, "Oatly", "Oat Milk", "", "fully_free", 1000)
 	barista := f.deal(t, "Oatly", "Oat Milk Barista", "", "fully_free", 1000)
 	plainEvent := f.accept(t, f.userID, plain)
 	baristaEvent := f.accept(t, f.userID, barista)
+	plainRebate := f.pendingRebate(t, f.userID, plainEvent, plain)
+	baristaRebate := f.pendingRebate(t, f.userID, baristaEvent, barista)
 	receiptID := f.receipt(t, "", todayUTC())
 	f.line(t, receiptID, "OATLY OAT MILK BARISTA", 400)
 	f.line(t, receiptID, "OATLY OAT MILK FREE", 0) // unpriced: proves nothing
@@ -205,22 +470,26 @@ func TestVerifySwapPurchases_DistinctPricedLinesMostSpecificFirst(t *testing.T) 
 	if n := f.server.verifySwapPurchases(f.userID, receiptID); n != 2 {
 		t.Fatalf("verified %d, want 2", n)
 	}
-	pBarista, ok, err := provenLineForAcceptance(f.server.db, baristaEvent)
-	if err != nil || !ok || pBarista.PriceCents != 400 {
-		t.Fatalf("barista proven line = %+v ok=%v err=%v, want price 400", pBarista, ok, err)
+	if p, ok, err := provenLineForAcceptance(f.server.db, plainEvent); err != nil || !ok || p.LineItemID != plainLine || p.PriceCents != 350 {
+		t.Fatalf("plain proven line = %+v ok=%v err=%v, want line %d at 350", p, ok, err, plainLine)
 	}
-	pPlain, ok, err := provenLineForAcceptance(f.server.db, plainEvent)
-	if err != nil || !ok || pPlain.LineItemID != plainLine || pPlain.PriceCents != 350 {
-		t.Fatalf("plain proven line = %+v ok=%v err=%v, want line %d at 350", pPlain, ok, err, plainLine)
+	if s, a := f.rebate(t, baristaRebate); s != "verified" || a != 400 {
+		t.Fatalf("barista rebate = %s/%d, want verified/400", s, a)
+	}
+	if s, a := f.rebate(t, plainRebate); s != "verified" || a != 350 {
+		t.Fatalf("plain rebate = %s/%d, want verified/350", s, a)
+	}
+	if f.spent(t, barista) != 400+150 || f.spent(t, plain) != 350+150 {
+		t.Fatalf("spent barista=%d plain=%d, want 550 and 500", f.spent(t, barista), f.spent(t, plain))
 	}
 }
 
-func TestVerifySwapPurchases_UnpricedOnlyLineClaimsNothing(t *testing.T) {
+func TestVerifySwapPurchases_OneUnpricedAndOnePricedLinePayOnce(t *testing.T) {
 	f := newReceiptFixture(t)
 	a := f.deal(t, "Oatly", "Oat Milk", "", "fully_free", 1000)
 	b := f.deal(t, "Oatly", "Oat Milk", "", "fully_free", 1000)
-	f.accept(t, f.userID, a)
-	f.accept(t, f.userID, b)
+	ea, eb := f.accept(t, f.userID, a), f.accept(t, f.userID, b)
+	ra, rb := f.pendingRebate(t, f.userID, ea, a), f.pendingRebate(t, f.userID, eb, b)
 	receiptID := f.receipt(t, "", todayUTC())
 	f.line(t, receiptID, "OATLY OAT MILK", 0)
 	f.line(t, receiptID, "OATLY OAT MILK", 400)
@@ -228,50 +497,156 @@ func TestVerifySwapPurchases_UnpricedOnlyLineClaimsNothing(t *testing.T) {
 	if n := f.server.verifySwapPurchases(f.userID, receiptID); n != 1 {
 		t.Fatalf("verified %d, want 1 (one priced line, one claim)", n)
 	}
-	var debited int
-	f.server.db.QueryRow("SELECT COALESCE(SUM(budget_spent_cents),0) FROM brand_deals WHERE id IN (?, ?)", a, b).Scan(&debited)
-	if debited > 400+150 {
-		t.Fatalf("brands debited %d cents, want at most one $4 rebate plus one fee", debited)
+	sa, _ := f.rebate(t, ra)
+	sb, _ := f.rebate(t, rb)
+	if (sa == "verified") == (sb == "verified") {
+		t.Fatalf("rebates = %s and %s, want exactly one verified", sa, sb)
+	}
+	if total := f.spent(t, a) + f.spent(t, b); total != 400+150 {
+		t.Fatalf("brands debited %d cents, want one $4 rebate plus one fee (550)", total)
 	}
 }
 
-// Release review #6: a claim whose settlement did not run stays on the books
-// as unsettled work and is settled by the next pass, exactly once.
-func TestSettleUnsettledClaims_RetriesStrandedClaimOnce(t *testing.T) {
+// --- Release review item 6 and the deploy-time sweep (item 1 of PR 160) ----
+
+func TestSettle_NewClaimSettlesOncePendingRebate(t *testing.T) {
 	f := newReceiptFixture(t)
 	dealID := f.deal(t, "Oatly", "Oat Milk", "", "fully_free", 1000)
 	eventID := f.accept(t, f.userID, dealID)
-	var rebateID int
-	if err := f.server.db.QueryRow(`INSERT INTO swap_rebates (user_id, swap_event_id, deal_id, amount_cents, status)
-		VALUES (?, ?, ?, 1000, 'pending_purchase') RETURNING id`, f.userID, eventID, dealID).Scan(&rebateID); err != nil {
-		t.Fatalf("insert rebate: %v", err)
+	rebateID := f.pendingRebate(t, f.userID, eventID, dealID)
+	receiptID := f.receipt(t, "", todayUTC())
+	f.line(t, receiptID, "OATLY OAT MILK", 400)
+
+	f.server.verifySwapPurchases(f.userID, receiptID)
+	f.server.verifySwapPurchases(f.userID, receiptID)
+	f.server.settleUnsettledClaims("")
+
+	if s, a := f.rebate(t, rebateID); s != "verified" || a != 400 {
+		t.Fatalf("rebate = %s/%d, want verified/400", s, a)
 	}
+	if got := f.spent(t, dealID); got != 550 {
+		t.Fatalf("spent = %d, want 550 (debited once)", got)
+	}
+	if n := f.count(t, "SELECT COUNT(*) FROM swap_claims WHERE swap_event_id = ? AND needs_settle = 0 AND settled_at IS NOT NULL", eventID); n != 1 {
+		t.Fatal("claim not marked settled")
+	}
+}
+
+func TestSettle_StrandedNewClaimIsRetriedOnce(t *testing.T) {
+	f := newReceiptFixture(t)
+	dealID := f.deal(t, "Oatly", "Oat Milk", "", "fully_free", 1000)
+	eventID := f.accept(t, f.userID, dealID)
+	rebateID := f.pendingRebate(t, f.userID, eventID, dealID)
 	receiptID := f.receipt(t, "", todayUTC())
 	lineID := f.line(t, receiptID, "OATLY OAT MILK", 400)
-	// The claim row was written, then the process died before settling.
-	if _, err := f.server.db.Exec(`INSERT INTO swap_claims (receipt_id, swap_event_id, deal_id, user_id, status, verified_at, line_item_id)
-		VALUES (?, ?, ?, ?, 'verified', NOW(), ?)`, receiptID, eventID, dealID, f.userID, lineID); err != nil {
+	// The claim was written by the verified-line path, then the process died.
+	if _, err := f.server.db.Exec(`INSERT INTO swap_claims (receipt_id, swap_event_id, deal_id, user_id, status, verified_at, line_item_id, needs_settle)
+		VALUES (?, ?, ?, ?, 'verified', NOW(), ?, 1)`, receiptID, eventID, dealID, f.userID, lineID); err != nil {
 		t.Fatalf("insert claim: %v", err)
 	}
-
 	f.server.settleUnsettledClaims("")
 	f.server.settleUnsettledClaims("")
+	if s, a := f.rebate(t, rebateID); s != "verified" || a != 400 {
+		t.Fatalf("rebate = %s/%d, want verified/400", s, a)
+	}
+	if got := f.spent(t, dealID); got != 550 {
+		t.Fatalf("spent = %d, want 550 (debited once)", got)
+	}
+}
 
-	var status string
-	var amount int
-	f.server.db.QueryRow("SELECT status, verified_amount_cents FROM swap_rebates WHERE id = ?", rebateID).Scan(&status, &amount)
-	if status != "verified" || amount != 400 {
-		t.Fatalf("rebate = %s/%d, want verified/400", status, amount)
+// PR 160 review item 1: the sweep at boot must never debit a brand from a
+// claim written before the verified-line path. It stays pending for admin.
+func TestSettle_SweepNeverSettlesLegacyClaims(t *testing.T) {
+	f := newReceiptFixture(t)
+	dealID := f.deal(t, "Oatly", "Oat Milk", "", "fully_free", 1000)
+	eventID := f.accept(t, f.userID, dealID)
+	rebateID := f.pendingRebate(t, f.userID, eventID, dealID)
+	receiptID := f.receipt(t, "", todayUTC())
+	lineID := f.line(t, receiptID, "OATLY BRAND ANYTHING", 900)
+	if _, err := f.server.db.Exec(`INSERT INTO swap_claims (receipt_id, swap_event_id, deal_id, user_id, status, verified_at, line_item_id)
+		VALUES (?, ?, ?, ?, 'verified', NOW(), ?)`, receiptID, eventID, dealID, f.userID, lineID); err != nil {
+		t.Fatalf("insert legacy claim: %v", err)
 	}
-	var spent int
-	f.server.db.QueryRow("SELECT budget_spent_cents FROM brand_deals WHERE id = ?", dealID).Scan(&spent)
-	if spent != 400+150 {
-		t.Fatalf("budget_spent = %d, want 550 (debited once)", spent)
+	f.server.settleUnsettledClaims("")
+	if s, _ := f.rebate(t, rebateID); s != "pending_purchase" {
+		t.Fatalf("legacy claim settled the rebate: %s", s)
 	}
-	var unsettled int
-	f.server.db.QueryRow("SELECT COUNT(*) FROM swap_claims WHERE swap_event_id = ? AND settled_at IS NULL", eventID).Scan(&unsettled)
-	if unsettled != 0 {
-		t.Fatalf("claim still unsettled after a successful settle")
+	if got := f.spent(t, dealID); got != 0 {
+		t.Fatalf("legacy claim debited the brand %d cents", got)
+	}
+	// Nor can the shopper-triggered verify use it.
+	if res, err := f.server.verifyFullyFreeRebate(f.userID, rebateID); err != nil || res.outcome != ffNoProof {
+		t.Fatalf("verify on a legacy claim = %+v, %v; want no proof", res, err)
+	}
+}
+
+func TestSettle_RejectedLineNeverDebits(t *testing.T) {
+	f := newReceiptFixture(t)
+	dealID := f.deal(t, "Oatly", "Oat Milk", "", "fully_free", 1000)
+	eventID := f.accept(t, f.userID, dealID)
+	rebateID := f.pendingRebate(t, f.userID, eventID, dealID)
+	receiptID := f.receipt(t, "", todayUTC())
+	lineID := f.line(t, receiptID, "OATLY OAT MILK", 400)
+	f.server.db.Exec("UPDATE receipt_line_items SET matched_name = 'Oat Milk' WHERE id = ?", lineID)
+	// A claim written but not yet settled, as after a crash.
+	f.server.db.Exec(`INSERT INTO swap_claims (receipt_id, swap_event_id, deal_id, user_id, status, verified_at, line_item_id, needs_settle)
+		VALUES (?, ?, ?, ?, 'verified', NOW(), ?, 1)`, receiptID, eventID, dealID, f.userID, lineID)
+
+	f.confirm(t, receiptID, lineID, false)
+	f.server.settleUnsettledClaims("")
+
+	if s, _ := f.rebate(t, rebateID); s != "pending_purchase" {
+		t.Fatalf("rebate = %s after its line was rejected, want pending_purchase", s)
+	}
+	if got := f.spent(t, dealID); got != 0 {
+		t.Fatalf("spent = %d from a rejected line", got)
+	}
+	if n := f.count(t, "SELECT COUNT(*) FROM swap_claims WHERE swap_event_id = ? AND status = 'verified'", eventID); n != 0 {
+		t.Fatal("the claim on a rejected line is still verified")
+	}
+}
+
+func TestSettle_SettledClaimLineCannotBeRejected(t *testing.T) {
+	f := newReceiptFixture(t)
+	dealID := f.deal(t, "Oatly", "Oat Milk", "", "fully_free", 1000)
+	eventID := f.accept(t, f.userID, dealID)
+	f.pendingRebate(t, f.userID, eventID, dealID)
+	receiptID := f.receipt(t, "", todayUTC())
+	lineID := f.line(t, receiptID, "OATLY OAT MILK", 400)
+	f.server.verifySwapPurchases(f.userID, receiptID)
+
+	f.confirm(t, receiptID, lineID, false)
+	var conf string
+	f.server.db.QueryRow("SELECT confidence FROM receipt_line_items WHERE id = ?", lineID).Scan(&conf)
+	if conf == "rejected" {
+		t.Fatal("a line whose claim already paid was rejected")
+	}
+	if n := f.count(t, "SELECT COUNT(*) FROM swap_claims WHERE swap_event_id = ? AND status = 'verified'", eventID); n != 1 {
+		t.Fatal("a settled claim was withdrawn")
+	}
+}
+
+// PR 160 review item 5: a refusal while the rebate's own hold is live is not
+// terminal: the claim stays work for the next pass.
+func TestSettle_BudgetRefusedWhileHoldLiveStaysWork(t *testing.T) {
+	f := newReceiptFixture(t)
+	dealID := f.deal(t, "Oatly", "Oat Milk", "", "fully_free", 1000)
+	f.server.db.Exec("UPDATE brand_deals SET total_budget_cents = 200, budget_reserved_cents = 100 WHERE id = ?", dealID)
+	eventID := f.accept(t, f.userID, dealID)
+	rebateID := f.pendingRebate(t, f.userID, eventID, dealID)
+	f.server.db.Exec("UPDATE swap_rebates SET reserved_cents = 100, reserved_until = NOW() + INTERVAL '1 hour' WHERE id = ?", rebateID)
+	receiptID := f.receipt(t, "", todayUTC())
+	f.line(t, receiptID, "OATLY OAT MILK", 400)
+
+	f.server.verifySwapPurchases(f.userID, receiptID)
+	if s, _ := f.rebate(t, rebateID); s != "pending_purchase" {
+		t.Fatalf("rebate = %s, want pending_purchase", s)
+	}
+	if n := f.count(t, "SELECT COUNT(*) FROM swap_claims WHERE swap_event_id = ? AND needs_settle = 1", eventID); n != 1 {
+		t.Fatal("a refused settlement was marked done")
+	}
+	if got := f.spent(t, dealID); got != 0 {
+		t.Fatalf("spent = %d after a refusal", got)
 	}
 }
 
@@ -279,11 +654,14 @@ func TestSettleUnsettledClaims_RetriesStrandedClaimOnce(t *testing.T) {
 // Build requirement 5: durable trips.
 // =============================================================================
 
-func TestListClear_SnapshotsTripBeforeClearing(t *testing.T) {
+// PR 160 review item 7: a clear snapshots only the acceptances on the items
+// it removed, in the same transaction.
+func TestListClear_SnapshotsOnlyTheClearedItemsAcceptances(t *testing.T) {
 	f := newReceiptFixture(t)
-	dealID := f.deal(t, "Oatly", "Oat Milk", "64 oz", "sku_swap", 0)
-	eventID := f.accept(t, f.userID, dealID)
-	f.server.db.Exec("INSERT INTO list_items (user_id, name, department, checked) VALUES (?, 'Oat Milk', 'Dairy & Eggs', 1)", f.userID)
+	bought := f.deal(t, "Oatly", "Oat Milk", "64 oz", "sku_swap", 0)
+	notYet := f.deal(t, "Hellmanns", "Light Mayo", "", "sku_swap", 0)
+	boughtEvent := f.acceptOn(t, f.userID, bought, f.item(t, f.userID, "Oat Milk", true))
+	notYetEvent := f.acceptOn(t, f.userID, notYet, f.item(t, f.userID, "Mayo", false))
 
 	rr := doRequest(f.server.handleListClear, "POST", "/api/list/clear", nil, f.cookies)
 	if rr.Code != http.StatusOK {
@@ -296,75 +674,106 @@ func TestListClear_SnapshotsTripBeforeClearing(t *testing.T) {
 	var owner, product, size string
 	var deadlineOK bool
 	if err := f.server.db.QueryRow(`SELECT rebate_user_id, offer_product, offer_size, deadline > accepted_at
-		FROM trip_swaps WHERE trip_id = ? AND swap_event_id = ?`, int(tripID), eventID).Scan(&owner, &product, &size, &deadlineOK); err != nil {
-		t.Fatalf("trip swap not snapshotted: %v", err)
+		FROM trip_swaps WHERE trip_id = ? AND swap_event_id = ?`, int(tripID), boughtEvent).Scan(&owner, &product, &size, &deadlineOK); err != nil {
+		t.Fatalf("cleared item's acceptance not snapshotted: %v", err)
 	}
 	if owner != f.userID || product != "Oat Milk" || size != "64 oz" || !deadlineOK {
 		t.Fatalf("snapshot = %s/%s/%s deadline ok %v", owner, product, size, deadlineOK)
 	}
-
-	// A second clear does not move the acceptance into another trip.
-	rr = doRequest(f.server.handleListClear, "POST", "/api/list/clear", nil, f.cookies)
-	var rows int
-	f.server.db.QueryRow("SELECT COUNT(*) FROM trip_swaps WHERE swap_event_id = ?", eventID).Scan(&rows)
-	if rows != 1 {
-		t.Fatalf("acceptance snapshotted %d times, want 1", rows)
+	if n := f.count(t, "SELECT COUNT(*) FROM trip_swaps WHERE swap_event_id = ?", notYetEvent); n != 0 {
+		t.Fatal("an acceptance on an item still on the list was put in the trip")
 	}
-	if again, _ := parseJSON(rr)["trip_id"].(float64); again != tripID {
-		t.Fatalf("second clear trip_id = %v, want the same trip %v", again, tripID)
+
+	// A clear that removes nothing saves no trip.
+	trips := f.count(t, "SELECT COUNT(*) FROM trips")
+	rr = doRequest(f.server.handleListClear, "POST", "/api/list/clear", nil, f.cookies)
+	if _, has := parseJSON(rr)["trip_id"]; has {
+		t.Fatalf("an empty clear returned a trip: %s", rr.Body.String())
+	}
+	if got := f.count(t, "SELECT COUNT(*) FROM trips"); got != trips {
+		t.Fatalf("an empty clear made %d trips", got-trips)
 	}
 }
 
-func TestSnapshotTrip_ConcurrentClearsPutEachAcceptanceInOneTrip(t *testing.T) {
+func TestListClear_ConcurrentClearsPutEachAcceptanceInOneTrip(t *testing.T) {
 	f := newReceiptFixture(t)
 	dealID := f.deal(t, "Oatly", "Oat Milk", "", "sku_swap", 0)
 	eventID := f.accept(t, f.userID, dealID)
-	var wg sync.WaitGroup
-	for i := 0; i < 6; i++ {
-		wg.Add(1)
-		go func() { defer wg.Done(); snapshotTrip(f.server.db, f.userID) }()
+	hammer(t, 6, func(int) { doRequest(f.server.handleListClear, "POST", "/api/list/clear", nil, f.cookies) })
+	if n := f.count(t, "SELECT COUNT(*) FROM trip_swaps WHERE swap_event_id = ?", eventID); n != 1 {
+		t.Fatalf("acceptance in %d trips, want 1", n)
 	}
-	wg.Wait()
-	var rows int
-	f.server.db.QueryRow("SELECT COUNT(*) FROM trip_swaps WHERE swap_event_id = ?", eventID).Scan(&rows)
-	if rows != 1 {
-		t.Fatalf("acceptance in %d trips, want 1", rows)
+	if n := f.count(t, "SELECT COUNT(*) FROM trips t WHERE NOT EXISTS (SELECT 1 FROM trip_swaps ts WHERE ts.trip_id = t.id) AND t.user_id = ?", f.userID); n != 0 {
+		t.Fatalf("%d empty trips left behind", n)
 	}
 }
 
-func scanTripReceipt(f receiptFixture, cookies []*http.Cookie, image string, tripID int) map[string]interface{} {
+func TestClearListSavingTrip_OverwriteSnapshotsTheWholeList(t *testing.T) {
+	f := newReceiptFixture(t)
+	a := f.deal(t, "Oatly", "Oat Milk", "", "sku_swap", 0)
+	b := f.deal(t, "Hellmanns", "Light Mayo", "", "sku_swap", 0)
+	ea := f.acceptOn(t, f.userID, a, f.item(t, f.userID, "Oat Milk", false))
+	eb := f.acceptOn(t, f.userID, b, f.item(t, f.userID, "Mayo", true))
+	if err := f.server.clearListSavingTrip(f.userID); err != nil {
+		t.Fatalf("clearListSavingTrip: %v", err)
+	}
+	if n := f.count(t, "SELECT COUNT(*) FROM list_items WHERE user_id = ?", f.userID); n != 0 {
+		t.Fatalf("%d items left", n)
+	}
+	if n := f.count(t, "SELECT COUNT(DISTINCT trip_id) FROM trip_swaps WHERE swap_event_id IN (?, ?)", ea, eb); n != 1 {
+		t.Fatalf("acceptances in %d trips, want both in one", n)
+	}
+}
+
+func TestCurrentTripFor_ScanBeforeClearSnapshotsListAcceptances(t *testing.T) {
+	f := newReceiptFixture(t)
+	dealID := f.deal(t, "Oatly", "Oat Milk", "", "sku_swap", 0)
+	eventID := f.accept(t, f.userID, dealID)
+	tripID, err := currentTripFor(f.server.db, f.userID)
+	if err != nil || tripID == 0 {
+		t.Fatalf("currentTripFor = %d, %v", tripID, err)
+	}
+	if n := f.count(t, "SELECT COUNT(*) FROM trip_swaps WHERE trip_id = ? AND swap_event_id = ?", tripID, eventID); n != 1 {
+		t.Fatal("acceptance on the list not in the current trip")
+	}
+	again, err := currentTripFor(f.server.db, f.userID)
+	if err != nil || again != tripID {
+		t.Fatalf("second currentTripFor = %d, %v; want the same trip %d", again, err, tripID)
+	}
+}
+
+func scanTripReceipt(f receiptFixture, image string, tripID int) map[string]interface{} {
 	body := map[string]interface{}{"text": "", "is_receipt": true, "images": []string{image}}
 	if tripID > 0 {
 		body["trip_id"] = tripID
 	}
-	rr := doRequest(f.server.handleParseAndAdd, "POST", "/api/list/parse", body, cookies)
+	rr := doRequest(f.server.handleParseAndAdd, "POST", "/api/list/parse", body, f.cookies)
 	out := parseJSON(rr)
 	out["_code"] = float64(rr.Code)
 	return out
 }
 
-func TestReceiptScan_UsesTripAndPaysTheRebateOwner(t *testing.T) {
-	f := newReceiptFixture(t)
+func stubReceiptScan(f receiptFixture) chan int {
 	f.server.config.AnthropicAPIKey = "test"
 	f.server.parseReceipt = func(string, []string, []ListItem) ([]string, error) { return nil, nil }
-	enhanced := make(chan int, 2)
-	f.server.receiptEnhancer = func(userID string, receiptID int, _ []string, _ []string) { enhanced <- receiptID }
+	enhanced := make(chan int, 8)
+	f.server.receiptEnhancer = func(_ string, receiptID int, _ []string, _ []string) { enhanced <- receiptID }
+	return enhanced
+}
 
-	// A housemate accepted the swap; the scanner is in the same household.
-	var hh int
-	f.server.db.QueryRow("INSERT INTO households DEFAULT VALUES RETURNING id").Scan(&hh)
-	mate := uniqueReceiptTestUser()
-	f.server.db.Exec("INSERT INTO users (id, household_id) VALUES (?, ?)", mate, hh)
-	f.server.db.Exec("UPDATE users SET household_id = ? WHERE id = ?", hh, f.userID)
-	f.server.db.Exec("INSERT INTO household_members (household_id, user_id) VALUES (?, ?), (?, ?)", hh, f.userID, hh, mate)
+func TestReceiptScan_UsesTripAndPaysTheRebateOwner(t *testing.T) {
+	f := newReceiptFixture(t)
+	enhanced := stubReceiptScan(f)
+	mate := f.withUser(t)
+	f.household(t, f.userID, mate.userID)
 	dealID := f.deal(t, "Oatly", "Oat Milk", "", "sku_swap", 0)
-	eventID := f.accept(t, mate, dealID)
+	eventID := f.accept(t, mate.userID, dealID)
 
-	tripID, err := snapshotTrip(f.server.db, f.userID)
+	tripID, err := currentTripFor(f.server.db, f.userID)
 	if err != nil || tripID == 0 {
-		t.Fatalf("snapshotTrip = %d, %v", tripID, err)
+		t.Fatalf("currentTripFor = %d, %v", tripID, err)
 	}
-	out := scanTripReceipt(f, f.cookies, "img-trip-1", tripID)
+	out := scanTripReceipt(f, "img-trip-1", tripID)
 	if out["_code"] != float64(201) || out["trip_id"] != float64(tripID) {
 		t.Fatalf("scan = %v", out)
 	}
@@ -376,15 +785,97 @@ func TestReceiptScan_UsesTripAndPaysTheRebateOwner(t *testing.T) {
 	}
 	var claimUser string
 	f.server.db.QueryRow("SELECT user_id FROM swap_claims WHERE swap_event_id = ? AND status = 'verified'", eventID).Scan(&claimUser)
-	if claimUser != mate {
-		t.Fatalf("claim belongs to %q, want the rebate owner %q", claimUser, mate)
+	if claimUser != mate.userID {
+		t.Fatalf("claim belongs to %q, want the rebate owner %q", claimUser, mate.userID)
 	}
 
-	// The same photo again returns the existing result, not a new upload,
-	// and does not spend a scan slot.
-	again := scanTripReceipt(f, f.cookies, "img-trip-1", tripID)
+	// The same photo again returns the existing result and spends no slot.
+	again := scanTripReceipt(f, "img-trip-1", tripID)
 	if again["action"] != "receipt_duplicate" || again["receipt_id"] != float64(receiptID) || again["swaps_verified"] != float64(1) {
 		t.Fatalf("replay = %v, want the existing receipt %d with 1 swap verified", again, receiptID)
+	}
+}
+
+// PR 160 review item 4: one photo is one upload for the whole household,
+// whichever trip each housemate names.
+func TestReceiptScan_HousemateCannotReuseTheSamePhoto(t *testing.T) {
+	f := newReceiptFixture(t)
+	enhanced := stubReceiptScan(f)
+	mate := f.withUser(t)
+	f.household(t, f.userID, mate.userID)
+	f.accept(t, f.userID, f.deal(t, "Oatly", "Oat Milk", "", "sku_swap", 0))
+	tripA, _ := currentTripFor(f.server.db, f.userID)
+	if out := scanTripReceipt(f, "img-shared", tripA); out["_code"] != float64(201) {
+		t.Fatalf("first scan = %v", out)
+	}
+	first := <-enhanced
+
+	f.accept(t, mate.userID, f.deal(t, "Hellmanns", "Light Mayo", "", "sku_swap", 0))
+	tripB, _ := currentTripFor(f.server.db, mate.userID)
+	if tripB == tripA {
+		t.Fatal("expected a second trip for the new acceptance")
+	}
+	out := scanTripReceipt(mate, "img-shared", tripB)
+	if out["action"] != "receipt_duplicate" || out["receipt_id"] != float64(first) {
+		t.Fatalf("housemate's replay = %v, want the stored receipt %d", out, first)
+	}
+	if n := f.count(t, "SELECT COUNT(*) FROM receipts WHERE household_id IS NOT NULL AND image_hash = (SELECT image_hash FROM receipts WHERE id = ?)", first); n != 1 {
+		t.Fatalf("%d receipts stored for one photo", n)
+	}
+}
+
+func TestReceiptScan_HouseholdImageIndexIsAtomic(t *testing.T) {
+	f := newReceiptFixture(t)
+	mate := f.withUser(t)
+	hh := f.household(t, f.userID, mate.userID)
+	ins := func(user string) (int64, error) {
+		res, err := f.server.db.Exec(`INSERT INTO receipts (user_id, image_hash, household_id) VALUES (?, 'same-hash', ?) ON CONFLICT DO NOTHING`, user, hh)
+		if err != nil {
+			return 0, err
+		}
+		return res.RowsAffected()
+	}
+	if n, err := ins(f.userID); err != nil || n != 1 {
+		t.Fatalf("first insert = %d, %v", n, err)
+	}
+	if n, err := ins(mate.userID); err != nil || n != 0 {
+		t.Fatalf("housemate's insert of the same image = %d, %v; want 0", n, err)
+	}
+}
+
+// PR 160 review item 3: household trips need current membership.
+func TestReceiptScan_FormerMemberCannotUseTheHouseholdTrip(t *testing.T) {
+	f := newReceiptFixture(t)
+	stubReceiptScan(f)
+	mate := f.withUser(t)
+	f.household(t, f.userID, mate.userID)
+	f.accept(t, mate.userID, f.deal(t, "Oatly", "Oat Milk", "", "sku_swap", 0))
+	tripID, _ := currentTripFor(f.server.db, f.userID) // the leaver saved it
+	f.leave(t, f.userID)
+
+	if tripVisibleTo(f.server.db, tripID, f.userID) {
+		t.Fatal("a former member can still see the household trip")
+	}
+	if out := scanTripReceipt(f, "img-leaver", tripID); out["_code"] != float64(404) {
+		t.Fatalf("former member's scan = %v, want 404", out)
+	}
+}
+
+func TestVerifySwapPurchases_FormerHousematesSwapIsNotClaimable(t *testing.T) {
+	f := newReceiptFixture(t)
+	mate := f.withUser(t)
+	f.household(t, f.userID, mate.userID)
+	eventID := f.accept(t, mate.userID, f.deal(t, "Oatly", "Oat Milk", "", "sku_swap", 0))
+	tripID, _ := currentTripFor(f.server.db, f.userID)
+	f.leave(t, mate.userID)
+
+	receiptID := f.tripReceipt(t, tripID, "", todayUTC())
+	f.line(t, receiptID, "OATLY OAT MILK", 450)
+	if n := f.server.verifySwapPurchases(f.userID, receiptID); n != 0 {
+		t.Fatalf("verified %d swaps of a former housemate, want 0", n)
+	}
+	if n := f.count(t, "SELECT COUNT(*) FROM swap_claims WHERE swap_event_id = ?", eventID); n != 0 {
+		t.Fatal("claim written for a former housemate")
 	}
 }
 
@@ -395,36 +886,57 @@ func TestReceiptScan_OtherHouseholdsTripIsRefused(t *testing.T) {
 		t.Fatal("parser must not run for a trip the caller cannot see")
 		return nil, nil
 	}
-	other := newReceiptFixture(t)
-	other.server = f.server
-	otherUser := uniqueReceiptTestUser()
-	f.server.db.Exec("INSERT INTO users (id) VALUES (?)", otherUser)
-	dealID := f.deal(t, "Oatly", "Oat Milk", "", "sku_swap", 0)
-	f.accept(t, otherUser, dealID)
-	tripID, _ := snapshotTrip(f.server.db, otherUser)
+	other := f.withUser(t)
+	other.accept(t, other.userID, f.deal(t, "Oatly", "Oat Milk", "", "sku_swap", 0))
+	tripID, _ := currentTripFor(f.server.db, other.userID)
 	if tripID == 0 {
 		t.Fatal("no trip")
 	}
-	out := scanTripReceipt(f, f.cookies, "img-foreign", tripID)
-	if out["_code"] != float64(404) {
+	if out := scanTripReceipt(f, "img-foreign", tripID); out["_code"] != float64(404) {
 		t.Fatalf("foreign trip scan = %v, want 404", out)
+	}
+}
+
+// PR 160 review item 6: every new receipt names a trip, so it can only prove
+// that trip's acceptances, never every acceptance the scanner has.
+func TestReceiptScan_NewReceiptAlwaysHasATripAndStaysInsideIt(t *testing.T) {
+	f := newReceiptFixture(t)
+	enhanced := stubReceiptScan(f)
+	dealID := f.deal(t, "Oatly", "Oat Milk", "", "sku_swap", 0)
+	itemID := f.item(t, f.userID, "Oat Milk", false)
+	eventID := f.acceptOn(t, f.userID, dealID, itemID)
+	// The item leaves the list without a clear: its acceptance is in no trip.
+	f.server.db.Exec("DELETE FROM list_items WHERE id = ?", itemID)
+
+	if out := scanTripReceipt(f, "img-no-trip", 0); out["_code"] != float64(201) {
+		t.Fatalf("scan = %v", out)
+	}
+	receiptID := <-enhanced
+	if n := f.count(t, "SELECT COUNT(*) FROM receipts WHERE id = ? AND trip_id IS NOT NULL", receiptID); n != 1 {
+		t.Fatal("a new receipt was stored without a trip")
+	}
+	f.server.db.Exec("UPDATE receipts SET transaction_date = ? WHERE id = ?", todayUTC(), receiptID)
+	f.line(t, receiptID, "OATLY OAT MILK", 450)
+	if n := f.server.verifySwapPurchases(f.userID, receiptID); n != 0 {
+		t.Fatalf("a receipt proved %d acceptances outside its trip", n)
+	}
+	if n := f.count(t, "SELECT COUNT(*) FROM swap_claims WHERE swap_event_id = ?", eventID); n != 0 {
+		t.Fatal("claim written outside the trip")
 	}
 }
 
 func TestReceiptScan_DuplicateDoesNotSpendASlot(t *testing.T) {
 	f := newReceiptFixture(t)
-	f.server.config.AnthropicAPIKey = "test"
-	f.server.parseReceipt = func(string, []string, []ListItem) ([]string, error) { return nil, nil }
-	f.server.receiptEnhancer = func(string, int, []string, []string) {}
-	if out := scanTripReceipt(f, f.cookies, "img-dup-slot", 0); out["_code"] != float64(201) {
+	stubReceiptScan(f)
+	if out := scanTripReceipt(f, "img-dup-slot", 0); out["_code"] != float64(201) {
 		t.Fatalf("first scan = %v", out)
 	}
 	for i := 0; i < receiptSlotsPerDay+1; i++ {
-		if out := scanTripReceipt(f, f.cookies, "img-dup-slot", 0); out["action"] != "receipt_duplicate" {
+		if out := scanTripReceipt(f, "img-dup-slot", 0); out["action"] != "receipt_duplicate" {
 			t.Fatalf("replay %d = %v, want receipt_duplicate", i, out)
 		}
 	}
-	if out := scanTripReceipt(f, f.cookies, "img-dup-slot-2", 0); out["_code"] != float64(201) {
+	if out := scanTripReceipt(f, "img-dup-slot-2", 0); out["_code"] != float64(201) {
 		t.Fatalf("a new receipt after replays = %v, want 201 (replays spent no slots)", out)
 	}
 }
@@ -490,5 +1002,23 @@ func TestImageParse_FailedParseReleasesThePhoto(t *testing.T) {
 	rr := doRequest(f.server.handleParseAndAdd, "POST", "/api/list/parse", body, f.cookies)
 	if rr.Code != http.StatusCreated || !strings.Contains(rr.Body.String(), "Eggs") {
 		t.Fatalf("retry after failure: %d %s", rr.Code, rr.Body.String())
+	}
+}
+
+func TestClaimPhotoCapture_OncePerDay(t *testing.T) {
+	f := newReceiptFixture(t)
+	h := photoCaptureHash("", []string{"x"})
+	if ok, err := claimPhotoCapture(f.server.db, f.userID, h); err != nil || !ok {
+		t.Fatalf("first claim = %v, %v", ok, err)
+	}
+	if ok, _ := claimPhotoCapture(f.server.db, f.userID, h); ok {
+		t.Fatal("second claim within a day succeeded")
+	}
+	f.server.db.Exec("UPDATE photo_captures SET created_at = NOW() - INTERVAL '25 hours' WHERE user_id = ?", f.userID)
+	if ok, err := claimPhotoCapture(f.server.db, f.userID, h); err != nil || !ok {
+		t.Fatalf("claim after a day = %v, %v; want true", ok, err)
+	}
+	if photoCaptureHash("a", []string{"b"}) == photoCaptureHash("ab", nil) {
+		t.Fatal("capture hashes collide across text and image boundaries")
 	}
 }

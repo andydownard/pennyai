@@ -2954,7 +2954,7 @@ func TestVerifySwapPurchases_AlreadyVerifiedSkipped(t *testing.T) {
 	}
 }
 
-func TestVerifySwapPurchases_BrandNameAloneGoesToReview(t *testing.T) {
+func TestVerifySwapPurchases_BrandNameAloneIsNotProof(t *testing.T) {
 	server := newTestServer(t)
 	_, userID := loginUser(t, server, "+15550030004")
 
@@ -2973,7 +2973,7 @@ func TestVerifySwapPurchases_BrandNameAloneGoesToReview(t *testing.T) {
 
 	verified := server.verifySwapPurchases(userID, int(receiptID))
 	if verified != 0 {
-		t.Errorf("FIX_LIST row 8: a brand-only line verified %d swaps, want 0 (it goes to review)", verified)
+		t.Errorf("FIX_LIST row 8: a brand-only line verified %d swaps, want 0", verified)
 	}
 }
 

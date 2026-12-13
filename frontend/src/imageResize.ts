@@ -5,6 +5,10 @@
 
 export const PHOTO_MAX_PX = 1024
 
+// Receipts keep more pixels: a long receipt's small print must stay readable.
+// 1568 px is the longest side the reading model uses without scaling down.
+export const RECEIPT_MAX_PX = 1568
+
 export function fitWithin(width: number, height: number, max = PHOTO_MAX_PX): { w: number; h: number } {
   if (width <= max && height <= max) return { w: width, h: height }
   if (width > height) return { w: max, h: Math.round(height * max / width) }

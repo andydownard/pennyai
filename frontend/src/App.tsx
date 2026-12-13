@@ -16,7 +16,7 @@ migrateLegacyStorage()
 
 import { QRCodeCanvas } from 'qrcode.react'
 import { fetchAPI, fetchAction, setSessionExpiredHandler } from './api'
-import { resizeImageFile } from './imageResize'
+import { resizeImageFile, RECEIPT_MAX_PX } from './imageResize'
 import { currentTrip, forgetTrip } from './tripStore'
 import { haptic } from './haptics'
 import { useToast } from './hooks/useToast'
@@ -1810,9 +1810,9 @@ function AppInner() {
     const file = e.target.files?.[0]
     e.target.value = ''
     if (!file) return
-    // The same 1024 px resize as list photos (FIX_LIST row 37): a full-size phone photo is
+    // The shared resize, at 1568 px for receipts (FIX_LIST row 37): a full-size phone photo is
     // 5 to 10 MB and failed to upload.
-    resizeImageFile(file)
+    resizeImageFile(file, RECEIPT_MAX_PX)
       .then(resized => handleReceiptSubmit([resized]))
       .catch(() => showToast('Could not read that photo. Try again?', 'error'))
   }

@@ -928,15 +928,6 @@ func (s *Server) handleListClear(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Save the trip before anything is cleared (build requirement 5): the
-	// accepted swaps, who gets each rebate, and their deadlines outlive the
-	// list. No trip, no clear.
-	tripID, err := snapshotTrip(s.db, session.UserID)
-	if err != nil {
-		dbError(w, err, "We couldn't clear your list. Please try again.")
-		return
-	}
-
 	whereClause, whereArgs := householdItemsWhereClause(s.db, session.UserID)
 	query := "DELETE FROM list_items WHERE " + whereClause
 	args := append([]interface{}{}, whereArgs...)
@@ -945,7 +936,7 @@ func (s *Server) handleListClear(w http.ResponseWriter, r *http.Request) {
 	}
 	if hasIDs {
 		if len(ids) == 0 {
-			writeJSON(w, http.StatusOK, clearResult(tripID))
+			writeJSON(w, http.StatusOK, clearResult(0))
 			return
 		}
 		query += " AND id IN (" + strings.TrimSuffix(strings.Repeat("?,", len(ids)), ",") + ")"
@@ -953,13 +944,15 @@ func (s *Server) handleListClear(w http.ResponseWriter, r *http.Request) {
 			args = append(args, id)
 		}
 	}
-	query += " RETURNING name, COALESCE(brand,''), COALESCE(department,''), COALESCE(quantity,1), COALESCE(size,''), COALESCE(notes,'')"
+	query += " RETURNING id, name, COALESCE(brand,''), COALESCE(department,''), COALESCE(quantity,1), COALESCE(size,''), COALESCE(notes,'')"
 
-	// Delete and stash in one transaction: the stash holds exactly the rows
-	// this request deleted. A concurrent clear by a housemate cannot delete
-	// the same row (the second DELETE skips rows the first removed), so no
-	// item lands in two stashes. A clear that deletes nothing leaves the
-	// previous stash in place, so a repeat clear cannot destroy Penny's undo.
+	// Delete, stash and save the trip in one transaction: the stash holds
+	// exactly the rows this request deleted, and the trip holds exactly the
+	// accepted swaps on those rows (build requirement 5). A concurrent clear
+	// by a housemate cannot delete the same row (the second DELETE skips rows
+	// the first removed), so no item lands in two stashes or two trips. A
+	// clear that deletes nothing leaves the previous stash in place and saves
+	// no trip; a failed clear saves neither.
 	tx, err := s.db.Begin()
 	if err != nil {
 		dbError(w, err, "We couldn't clear your list. Please try again.")
@@ -973,17 +966,26 @@ func (s *Server) handleListClear(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var stashed []stashedItem
+	var deletedIDs []int
 	for rows.Next() {
 		var si stashedItem
-		if err := rows.Scan(&si.Name, &si.Brand, &si.Department, &si.Quantity, &si.Size, &si.Notes); err != nil {
+		var id int
+		if err := rows.Scan(&id, &si.Name, &si.Brand, &si.Department, &si.Quantity, &si.Size, &si.Notes); err != nil {
 			rows.Close()
 			dbError(w, err, "We couldn't clear your list. Please try again.")
 			return
 		}
 		stashed = append(stashed, si)
+		deletedIDs = append(deletedIDs, id)
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
+		dbError(w, err, "We couldn't clear your list. Please try again.")
+		return
+	}
+
+	tripID, err := snapshotTripTx(tx, session.UserID, deletedIDs)
+	if err != nil {
 		dbError(w, err, "We couldn't clear your list. Please try again.")
 		return
 	}

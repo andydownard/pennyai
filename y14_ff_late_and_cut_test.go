@@ -31,8 +31,10 @@ func y14Receipt(t *testing.T, server *Server, userID, product string, priceCents
 	t.Helper()
 	var receiptID int
 	if err := server.db.QueryRow(
-		"INSERT INTO receipts (user_id, image_hash) VALUES (?, ?) RETURNING id",
-		userID, fmt.Sprintf("y14-%s-%d-%d", userID, priceCents, time.Now().UnixNano()),
+		// Dated today: a receipt proves a swap only when its purchase date is
+		// inside the deal window (PR 160). Brand and product are printed.
+		"INSERT INTO receipts (user_id, image_hash, transaction_date) VALUES (?, ?, ?) RETURNING id",
+		userID, fmt.Sprintf("y14-%s-%d-%d", userID, priceCents, time.Now().UnixNano()), time.Now().UTC().Format("2006-01-02"),
 	).Scan(&receiptID); err != nil {
 		t.Fatalf("insert receipt: %v", err)
 	}
@@ -136,6 +138,32 @@ func TestY14_A0_ScanVerifiesFullyFreeRebate(t *testing.T) {
 	server.db.QueryRow("SELECT COUNT(*) FROM swap_rebates sr WHERE sr.id = ? AND "+payableRebateSQL, rebateID, rebateHoldCutoff()).Scan(&payable)
 	if payable != 1 {
 		t.Errorf("after the hold: payable %d, want 1", payable)
+	}
+}
+
+// A receipt whose purchase date could not be read proves nothing on its own:
+// the line goes to the shopper's review and no money moves until they confirm.
+func TestY14_A0_DatelessReceiptGoesToReview(t *testing.T) {
+	server := newTestServer(t)
+	dealID := createFullyFreeDeal(t, server, "Acme", "Acme Organic Milk", "milk", 500, 1200)
+	s, rebateID := y14AcceptedRebate(t, server, dealID)
+	receiptID := y14Receipt(t, server, s.id, "Acme Organic Milk", 450)
+	server.db.Exec("UPDATE receipts SET transaction_date = '' WHERE id = ?", receiptID)
+	server.db.Exec("UPDATE receipt_line_items SET matched_name = '', confidence = 'low' WHERE receipt_id = ?", receiptID)
+
+	if n := server.verifySwapPurchases(s.id, receiptID); n != 0 {
+		t.Fatalf("a dateless receipt wrote %d claims, want 0", n)
+	}
+	var flagged int
+	server.db.QueryRow("SELECT COUNT(*) FROM receipt_line_items WHERE receipt_id = ? AND review_swap_event_id IS NOT NULL", receiptID).Scan(&flagged)
+	if flagged != 1 {
+		t.Fatalf("lines flagged for review: %d, want 1", flagged)
+	}
+	if r := y14LoadRebate(t, server, rebateID); r.status != "pending_purchase" {
+		t.Fatalf("rebate %+v, want pending_purchase", r)
+	}
+	if m := reb10Deal(t, server, dealID); m.spent != 0 {
+		t.Errorf("spent %d, want 0", m.spent)
 	}
 }
 
@@ -259,10 +287,11 @@ func TestY14_A0_NonFullyFreeClaimUntouched(t *testing.T) {
 	if code, body := reb1Accept(f.server, f.dealID, 1, f.cookies); code != http.StatusCreated {
 		t.Fatalf("accept: %d %s", code, body)
 	}
-	var product string
-	f.server.db.QueryRow("SELECT offer_product FROM brand_deals WHERE id = ?", f.dealID).Scan(&product)
+	// The printed line names brand, product and pack size (PR 160).
+	var brand, product, size string
+	f.server.db.QueryRow("SELECT offer_brand, offer_product, offer_size FROM brand_deals WHERE id = ?", f.dealID).Scan(&brand, &product, &size)
 	spent := reb1BudgetSpent(t, f.server, f.dealID)
-	if n := f.server.verifySwapPurchases("user-1", y14Receipt(t, f.server, "user-1", product, 400)); n != 1 {
+	if n := f.server.verifySwapPurchases("user-1", y14Receipt(t, f.server, "user-1", brand+" "+product+" "+size, 400)); n != 1 {
 		t.Fatalf("claims: %d, want 1", n)
 	}
 	var status string

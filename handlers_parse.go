@@ -413,26 +413,35 @@ func (s *Server) handleReceiptScan(w http.ResponseWriter, session Session, image
 		return
 	}
 
-	if tripID > 0 {
-		if !tripVisibleTo(s.db, tripID, session.UserID) {
-			writeNotFound(w, "Trip not found")
-			return
-		}
-	} else if snap, err := snapshotTrip(s.db, session.UserID); err != nil {
-		log.Printf("[receipt] trip snapshot for user %s failed: %v", session.UserID, err)
-	} else {
-		tripID = snap
+	if tripID > 0 && !tripVisibleTo(s.db, tripID, session.UserID) {
+		writeNotFound(w, "Trip not found")
+		return
 	}
 
-	// SHA-256 dedup check
+	// SHA-256 dedup check: one upload per image per user and per household.
 	hasher := sha256.New()
 	for _, img := range images {
 		hasher.Write([]byte(img))
 	}
 	imageHash := hex.EncodeToString(hasher.Sum(nil))
+	householdID := getUserHouseholdID(s.db, session.UserID)
 
-	if s.writeExistingReceipt(w, session.UserID, imageHash, tripID) {
+	if s.writeExistingReceipt(w, session.UserID, imageHash, householdID) {
 		return
+	}
+
+	// Every new receipt names a trip. If the trip cannot be saved, nothing
+	// is scanned: a receipt without a trip would be matched outside it. A
+	// trip id the device kept is used unless a newer trip exists (the
+	// shopper accepted swaps since), so new acceptances can be proven.
+	snap, err := currentTripFor(s.db, session.UserID)
+	if err != nil || snap == 0 {
+		log.Printf("[receipt] trip for user %s unavailable: %v", session.UserID, err)
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Couldn't read the receipt. Try again?"})
+		return
+	}
+	if snap > tripID {
+		tripID = snap
 	}
 
 	// Rate limit: receipt slots (3/day, 10/week) and verdict attempts
@@ -517,16 +526,19 @@ func (s *Server) handleReceiptScan(w http.ResponseWriter, session Session, image
 	// (REB-6); a loser checks nothing off, starts no verification, and gets the
 	// duplicate answer. RowsAffected is read before LastInsertId, which is
 	// stale on a skipped insert.
-	// idx_receipts_trip_hash_uniq does the same per trip.
-	result, insertErr := s.db.Exec(`INSERT INTO receipts (user_id, image_hash, items_found, items_matched, trip_id) VALUES (?, ?, ?, 0, NULLIF(?, 0))
+	// idx_receipts_household_hash_uniq and idx_receipts_trip_hash_uniq do the
+	// same across the household and the trip, so two housemates cannot each
+	// claim from one photo.
+	result, insertErr := s.db.Exec(`INSERT INTO receipts (user_id, image_hash, items_found, items_matched, trip_id, household_id)
+		VALUES (?, ?, ?, 0, NULLIF(?, 0), NULLIF(?, 0))
 		ON CONFLICT DO NOTHING`,
-		session.UserID, imageHash, len(matchedNames), tripID)
+		session.UserID, imageHash, len(matchedNames), tripID, householdID)
 	receiptID := 0
 	if insertErr != nil {
 		log.Printf("[receipt] failed to store receipt for user %s: %v", session.UserID, insertErr)
 	} else {
 		if n, err := result.RowsAffected(); err == nil && n == 0 {
-			if !s.writeExistingReceipt(w, session.UserID, imageHash, tripID) {
+			if !s.writeExistingReceipt(w, session.UserID, imageHash, householdID) {
 				writeJSON(w, http.StatusOK, ParseResponse{
 					Items:   []ListItem{},
 					Skipped: []SkippedItem{},
@@ -583,14 +595,14 @@ func (s *Server) handleReceiptScan(w http.ResponseWriter, session Session, image
 }
 
 // writeExistingReceipt answers a replayed receipt with the receipt already
-// stored for this image (the caller's own, or one on the same trip) and
-// reports whether there was one. Nothing is written.
-func (s *Server) writeExistingReceipt(w http.ResponseWriter, userID, imageHash string, tripID int) bool {
+// stored for this image (the caller's own, or a housemate's in the caller's
+// current household) and reports whether there was one. Nothing is written.
+func (s *Server) writeExistingReceipt(w http.ResponseWriter, userID, imageHash string, householdID int64) bool {
 	var receiptID, existingTrip, swapsVerified int
 	err := s.db.QueryRow(`SELECT id, COALESCE(trip_id, 0), swaps_verified FROM receipts
-		WHERE image_hash = ? AND (user_id = ? OR (trip_id IS NOT NULL AND trip_id = NULLIF(?, 0)))
+		WHERE image_hash = ? AND (user_id = ? OR (household_id IS NOT NULL AND household_id = NULLIF(?, 0)))
 		ORDER BY (user_id = ?) DESC, id LIMIT 1`,
-		imageHash, userID, tripID, userID).Scan(&receiptID, &existingTrip, &swapsVerified)
+		imageHash, userID, householdID, userID).Scan(&receiptID, &existingTrip, &swapsVerified)
 	if err != nil {
 		return false
 	}

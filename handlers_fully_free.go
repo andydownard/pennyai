@@ -336,10 +336,10 @@ func (s *Server) endFullyFreeRebate(tx *PGTx, rebateID int, userID string, dealI
 // verified claim (provenLineForAcceptance). Each claim has its own
 // positive-priced line, so two claims on one receipt can never both be priced
 // from the same line (release review item 1). offerBrand and offerProduct are
-// kept for the signature; the match was decided when the claim was written.
+// rechecked against the line before any money moves.
 func (s *Server) fullyFreeReceiptPrice(userID string, swapEventID int, offerBrand, offerProduct string) (int, bool, error) {
 	p, found, err := provenLineForAcceptance(s.db, swapEventID)
-	if err != nil || !found || p.UserID != userID {
+	if err != nil || !found || p.UserID != userID || !p.stillNames(offerBrand, offerProduct) {
 		return 0, false, err
 	}
 	return p.PriceCents, true, nil

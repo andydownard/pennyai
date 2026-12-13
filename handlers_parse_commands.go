@@ -442,7 +442,7 @@ func (s *Server) buildSlowPathResponse(session Session, text string, hhIDs []str
 		resp.Action = "done_shopping"
 		resp.Message = cmd.Message
 		// The trip the receipt will prove (build requirement 5).
-		if tripID, err := snapshotTrip(s.db, session.UserID); err != nil {
+		if tripID, err := currentTripFor(s.db, session.UserID); err != nil {
 			log.Printf("[parse] trip snapshot for user %s failed: %v", session.UserID, err)
 		} else {
 			resp.TripID = tripID

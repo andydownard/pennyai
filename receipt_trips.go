@@ -6,7 +6,9 @@ import (
 	"encoding/hex"
 	"fmt"
 	"log"
+	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -57,15 +59,26 @@ func initReceiptTripSchema(db dbExecer) error {
 	createIndexIfNotExists(db, "CREATE INDEX IF NOT EXISTS idx_trip_swaps_trip ON trip_swaps(trip_id)")
 	createIndexIfNotExists(db, "CREATE INDEX IF NOT EXISTS idx_trips_household ON trips(household_id)")
 
-	// One upload per image per trip, alongside the existing one per user.
+	// One upload per image per trip and per household, alongside the existing
+	// one per user. Rows saved before these columns carry NULL and are not
+	// constrained, so the indexes build on any existing data.
 	addColumnIfNotExists(db, "receipts", "trip_id", "INTEGER DEFAULT NULL")
+	addColumnIfNotExists(db, "receipts", "household_id", "INTEGER DEFAULT NULL")
 	createIndexIfNotExists(db, `CREATE UNIQUE INDEX IF NOT EXISTS idx_receipts_trip_hash_uniq
 		ON receipts(trip_id, image_hash) WHERE trip_id IS NOT NULL`)
+	createIndexIfNotExists(db, `CREATE UNIQUE INDEX IF NOT EXISTS idx_receipts_household_hash_uniq
+		ON receipts(household_id, image_hash) WHERE household_id IS NOT NULL`)
 
-	// A claim is unsettled work until its settlement ran (review item 6).
+	// Settlement work (review item 6). Only a claim written by the
+	// verified-line path (verifySwapPurchases) has needs_settle = 1; it is the
+	// durable retry work and is cleared, with settled_at, once settlement
+	// reaches a terminal outcome. Claims written before this column have 0 and
+	// are never settled by a sweep: they stay pending for admin review.
 	addColumnIfNotExists(db, "swap_claims", "settled_at", "TIMESTAMPTZ DEFAULT NULL")
-	createIndexIfNotExists(db, `CREATE INDEX IF NOT EXISTS idx_swap_claims_unsettled
-		ON swap_claims(id) WHERE status = 'verified' AND settled_at IS NULL`)
+	addColumnIfNotExists(db, "swap_claims", "needs_settle", "INTEGER NOT NULL DEFAULT 0")
+	addColumnIfNotExists(db, "swap_claims", "settle_attempts", "INTEGER NOT NULL DEFAULT 0")
+	createIndexIfNotExists(db, `CREATE INDEX IF NOT EXISTS idx_swap_claims_needs_settle
+		ON swap_claims(id) WHERE needs_settle = 1`)
 
 	// Check-item review: which acceptance a line was flagged for, and whether
 	// the shopper said yes.
@@ -127,7 +140,7 @@ type receiptFacts struct {
 }
 
 // condense lowercases s and keeps letters and digits only, so "Hellmann's
-// Light Mayo, 30 oz" and "HELLMANNS LIGHT MAYO 30OZ" compare equal.
+// Light Mayo" and "HELLMANNS LIGHT MAYO" compare equal.
 func condense(s string) string {
 	var b strings.Builder
 	for _, r := range strings.ToLower(s) {
@@ -138,40 +151,160 @@ func condense(s string) string {
 	return b.String()
 }
 
-// sizeMatches reports whether text names the pack size: "64 fl oz" matches
-// "64FLOZ" and "64OZ".
-func sizeMatches(text, size string) bool {
-	cs := condense(size)
-	if cs == "" {
-		return true
+// words splits s into lowercase runs of letters and digits.
+func words(s string) []string {
+	return strings.FieldsFunc(strings.ToLower(s), func(r rune) bool {
+		return !((r >= 'a' && r <= 'z') || (r >= '0' && r <= '9'))
+	})
+}
+
+// abbreviates reports whether short is a receipt abbreviation of word: it
+// starts with the same letter and its letters appear in word in order
+// ("lt" for light, "mlk" for milk).
+func abbreviates(short, word string) bool {
+	if len(short) < 2 || len(short) > len(word) || short[0] != word[0] {
+		return false
 	}
-	return strings.Contains(text, cs) || strings.Contains(text, strings.Replace(cs, "fl", "", 1))
+	i := 0
+	for j := 0; j < len(word) && i < len(short); j++ {
+		if word[j] == short[i] {
+			i++
+		}
+	}
+	return i == len(short)
+}
+
+// Product evidence on a printed line.
+const (
+	productAbsent  = iota // some product word is not on the line: a different product
+	productAbbrev         // every product word is on the line, some abbreviated
+	productPrinted        // the product name is printed in full
+)
+
+func productEvidence(raw, product string) int {
+	cp := condense(product)
+	if cp == "" {
+		return productAbsent
+	}
+	if strings.Contains(condense(raw), cp) {
+		return productPrinted
+	}
+	lineWords := words(raw)
+	for _, pw := range words(product) {
+		found := false
+		for _, lw := range lineWords {
+			if lw == pw || abbreviates(lw, pw) {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return productAbsent
+		}
+	}
+	return productAbbrev
+}
+
+// packSizeRe finds a quantity and unit ("64 fl oz", "18OZ", "12 CT"). The
+// quantity must not follow another digit or a point, so "18OZ" never reads
+// as 8 oz.
+var packSizeRe = regexp.MustCompile(`(?i)(?:^|[^0-9.])(\d+(?:\.\d+)?)\s*(fl\.?\s*oz|oz|lbs?|ct|count|pk|pack|kg|g|ml|l|gal|qt|pt)\b`)
+
+type packSize struct{ qty, unit string }
+
+func unitFamily(u string) string {
+	u = strings.NewReplacer(" ", "", ".", "").Replace(strings.ToLower(u))
+	switch u {
+	case "floz", "oz":
+		return "oz"
+	case "lb", "lbs":
+		return "lb"
+	case "ct", "count", "pk", "pack":
+		return "ct"
+	}
+	return u
+}
+
+func parsePackSizes(s string) []packSize {
+	var out []packSize
+	for _, m := range packSizeRe.FindAllStringSubmatch(s, -1) {
+		f, err := strconv.ParseFloat(m[1], 64)
+		if err != nil {
+			continue
+		}
+		out = append(out, packSize{strconv.FormatFloat(f, 'f', -1, 64), unitFamily(m[2])})
+	}
+	return out
+}
+
+// Pack size evidence on a printed line.
+const (
+	sizeMatch    = iota // the deal's quantity and unit are printed
+	sizeMissing         // no size of that unit is printed (or the deal's size is unreadable)
+	sizeMismatch        // another quantity of the same unit is printed
+)
+
+func packSizeEvidence(raw, dealSize string) int {
+	if strings.TrimSpace(dealSize) == "" {
+		return sizeMatch
+	}
+	want := parsePackSizes(dealSize)
+	if len(want) == 0 {
+		return sizeMissing
+	}
+	verdict := sizeMissing
+	for _, got := range parsePackSizes(raw) {
+		if got.unit != want[0].unit {
+			continue
+		}
+		if got.qty == want[0].qty {
+			return sizeMatch
+		}
+		verdict = sizeMismatch
+	}
+	return verdict
 }
 
 // matchSwapLine decides whether line proves sw on a receipt with facts rc.
 // score ranks proven pairs: the longer the product named, the more specific
 // the match, so "Oat Milk Barista" claims its line before "Oat Milk" does.
 //
-// A clear contradiction (unpriced line, another store, a date outside the
-// window) is matchNone. Missing evidence (pack size, brand, store or date not
-// on the receipt) is matchReview. A shopper's yes in review settles missing
-// evidence for the acceptance the line was flagged for, never a contradiction.
+// Proof is read from the printed line only. A contradiction is matchNone and
+// nothing overrides it: an unpriced line, neither brand nor product on the
+// line, another pack size, another store, a date outside the window.
+// Uncertain evidence is matchReview: brand only (product not printed), brand
+// not printed, product abbreviated, pack size not printed, store or date
+// unreadable. The shopper's explicit yes in the check-item review verifies an
+// uncertain line, never a contradiction.
 func matchSwapLine(sw swapCandidate, ln lineCandidate, rc receiptFacts) (matchVerdict, int) {
 	if ln.PriceCents <= 0 {
 		return matchNone, 0
 	}
-	// Proof is read from the printed line only. matched_name is a guess (a
-	// list name, an abbreviation, or the label a review flag wrote), so it
-	// counts only once the shopper has confirmed it.
-	text := condense(ln.RawText)
-	brand, product := condense(sw.Brand), condense(sw.Product)
-	brandOK := brand != "" && strings.Contains(text, brand)
-	productOK := product != "" && strings.Contains(text, product)
-	if !brandOK && !productOK {
+	// The server's own match (a list name or an abbreviation-database entry,
+	// never a review label) counts as evidence once the shopper confirmed it:
+	// "HLMNS MYO" confirmed as "Hellmanns Light Mayo" is that product. Until
+	// then such a line is only in the check-item review.
+	confirmedName := ""
+	if ln.ShopperConfirmed && ln.ReviewEventID == 0 {
+		confirmedName = ln.MatchedName
+	}
+	pe := productEvidence(ln.RawText, sw.Product)
+	if pe == productAbsent && confirmedName != "" && productEvidence(confirmedName, sw.Product) == productPrinted {
+		pe = productAbbrev
+	}
+	brand := condense(sw.Brand)
+	brandOK := brand != "" && strings.Contains(condense(ln.RawText), brand)
+	// A line with the brand but not the product is the shopper's call (owner
+	// decision 2026-12-13, fully_free included): it goes to review and their
+	// explicit yes verifies it. With neither, it is not this product.
+	if pe == productAbsent && !brandOK {
 		return matchNone, 0
 	}
-
-	uncertain := !brandOK || !productOK || !sizeMatches(text, sw.Size)
+	size := packSizeEvidence(ln.RawText, sw.Size)
+	if size == sizeMismatch {
+		return matchNone, 0
+	}
+	uncertain := !brandOK || pe != productPrinted || size != sizeMatch
 
 	// Store: no trip store means no evidence either way.
 	if ts := condense(sw.StoreName); ts != "" {
@@ -196,21 +329,14 @@ func matchSwapLine(sw swapCandidate, ln lineCandidate, rc receiptFacts) (matchVe
 		}
 	}
 
-	score := len(product)
+	score := len(condense(sw.Product))
 	if !uncertain {
 		return matchProven, score
 	}
-	if ln.ShopperConfirmed {
-		if ln.ReviewEventID == sw.EventID {
-			return matchProven, score
-		}
-		// The shopper confirmed the server's own match for this line.
-		name := condense(ln.MatchedName)
-		if ln.ReviewEventID == 0 &&
-			(brandOK || (brand != "" && strings.Contains(name, brand))) &&
-			(productOK || (product != "" && strings.Contains(name, product))) {
-			return matchProven, score
-		}
+	// A shopper's yes counts for the acceptance the line was flagged for, or
+	// for the server's own match when the line was never flagged.
+	if ln.ShopperConfirmed && (ln.ReviewEventID == sw.EventID || ln.ReviewEventID == 0) {
+		return matchProven, score
 	}
 	return matchReview, 0
 }
@@ -222,18 +348,84 @@ func truncDay(t time.Time) time.Time {
 
 // --- Trips --------------------------------------------------------------------
 
-// snapshotTrip saves a trip for userID's household with every accepted swap
-// that is not yet in a trip, not yet proven and not past its deadline, and
-// returns its id. With nothing new to save it returns the household's latest
-// trip (0 if none). Run it before a list is cleared.
-func snapshotTrip(db *PGDB, userID string) (int, error) {
+// tripHousehold returns userID's household id (0 for none) and its members
+// (just userID when there is no household).
+func tripHousehold(db dbExecer, userID string) (int64, []string) {
 	hh := getUserHouseholdID(db, userID)
 	members, _ := getHouseholdUserIDs(db, userID)
-	placeholders := strings.TrimSuffix(strings.Repeat("?,", len(members)), ",")
-	args := make([]interface{}, 0, len(members))
-	for _, m := range members {
-		args = append(args, m)
+	if len(members) == 0 {
+		members = []string{userID}
 	}
+	return hh, members
+}
+
+func inArgs(values []string) (string, []interface{}) {
+	args := make([]interface{}, len(values))
+	for i, v := range values {
+		args[i] = v
+	}
+	return strings.TrimSuffix(strings.Repeat("?,", len(values)), ","), args
+}
+
+// snapshotTripTx saves, inside tx, a trip holding the household's accepted
+// swaps on the list items itemIDs: those not in a trip yet, not proven and
+// not past their deadline. It returns the new trip's id, or 0 when there was
+// nothing to save (no trip row is left behind). Run it in the same
+// transaction that removes those items, so an acceptance is snapshotted
+// exactly when its item leaves the list, and a failed clear saves nothing.
+func snapshotTripTx(tx dbExecer, userID string, itemIDs []int) (int, error) {
+	if len(itemIDs) == 0 {
+		return 0, nil
+	}
+	hh, members := tripHousehold(tx, userID)
+	memberIn, memberArgs := inArgs(members)
+	itemIn := strings.TrimSuffix(strings.Repeat("?,", len(itemIDs)), ",")
+	itemArgs := make([]interface{}, len(itemIDs))
+	for i, id := range itemIDs {
+		itemArgs[i] = id
+	}
+
+	// trips.store_name stays '' until the app records where the shopper
+	// shops (nothing does yet); matchSwapLine skips the store check then.
+	var tripID int
+	if err := tx.QueryRow("INSERT INTO trips (user_id, household_id) VALUES (?, NULLIF(?, 0)) RETURNING id",
+		userID, hh).Scan(&tripID); err != nil {
+		return 0, err
+	}
+	args := append(append([]interface{}{tripID}, memberArgs...), itemArgs...)
+	res, err := tx.Exec(`INSERT INTO trip_swaps (trip_id, swap_event_id, deal_id, rebate_user_id, offer_brand, offer_product, offer_size, accepted_at, deadline)
+		SELECT ?, se.id, se.deal_id, se.user_id, bd.offer_brand, bd.offer_product, bd.offer_size, se.created_at,
+		       se.created_at + make_interval(days => GREATEST(bd.receipt_grace_days, 1))
+		FROM swap_events se JOIN brand_deals bd ON bd.id = se.deal_id
+		WHERE se.user_id IN (`+memberIn+`) AND se.item_id IN (`+itemIn+`) AND se.action = 'accepted'
+		  AND se.created_at + make_interval(days => GREATEST(bd.receipt_grace_days, 1)) >= NOW()
+		  AND NOT EXISTS (SELECT 1 FROM swap_claims sc WHERE sc.swap_event_id = se.id AND sc.status = 'verified')
+		ON CONFLICT (swap_event_id) DO NOTHING`, args...)
+	if err != nil {
+		return 0, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return 0, err
+	}
+	if n == 0 {
+		if _, err := tx.Exec("DELETE FROM trips WHERE id = ?", tripID); err != nil {
+			return 0, err
+		}
+		return 0, nil
+	}
+	return tripID, nil
+}
+
+// currentTripFor returns the trip a receipt scanned now proves: the
+// household's accepted swaps on items still on the list are snapshotted
+// first (the shopper scanned before clearing), otherwise the household's
+// latest trip. A household that has never saved a trip gets an empty one, so
+// every new receipt names a trip and is never matched against acceptances
+// outside it.
+func currentTripFor(db *PGDB, userID string) (int, error) {
+	hh, members := tripHousehold(db, userID)
+	memberIn, memberArgs := inArgs(members)
 
 	tx, err := db.Begin()
 	if err != nil {
@@ -241,53 +433,91 @@ func snapshotTrip(db *PGDB, userID string) (int, error) {
 	}
 	defer tx.Rollback()
 
-	var storeName string
-	tx.QueryRow(`SELECT COALESCE(s.name, '') FROM shopping_trips st JOIN stores s ON s.id = st.store_id
-		WHERE st.user_id = ? AND st.trip_date >= date('now', '-1 day') ORDER BY st.created_at DESC LIMIT 1`, userID).Scan(&storeName)
-
-	var tripID int
-	if err := tx.QueryRow("INSERT INTO trips (user_id, household_id, store_name) VALUES (?, NULLIF(?, 0), ?) RETURNING id",
-		userID, hh, storeName).Scan(&tripID); err != nil {
-		return 0, err
-	}
-	res, err := tx.Exec(`INSERT INTO trip_swaps (trip_id, swap_event_id, deal_id, rebate_user_id, offer_brand, offer_product, offer_size, accepted_at, deadline)
-		SELECT ?, se.id, se.deal_id, se.user_id, bd.offer_brand, bd.offer_product, bd.offer_size, se.created_at,
-		       se.created_at + make_interval(days => GREATEST(bd.receipt_grace_days, 1))
-		FROM swap_events se JOIN brand_deals bd ON bd.id = se.deal_id
-		WHERE se.user_id IN (`+placeholders+`) AND se.action = 'accepted'
-		  AND se.created_at + make_interval(days => GREATEST(bd.receipt_grace_days, 1)) >= NOW()
-		  AND NOT EXISTS (SELECT 1 FROM swap_claims sc WHERE sc.swap_event_id = se.id AND sc.status = 'verified')
-		ON CONFLICT (swap_event_id) DO NOTHING`, append([]interface{}{tripID}, args...)...)
+	var itemIDs []int
+	rows, err := tx.Query("SELECT id FROM list_items WHERE user_id IN ("+memberIn+")", memberArgs...)
 	if err != nil {
 		return 0, err
 	}
-	if n, _ := res.RowsAffected(); n > 0 {
-		return tripID, tx.Commit()
+	for rows.Next() {
+		var id int
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return 0, err
+		}
+		itemIDs = append(itemIDs, id)
 	}
-	tx.Rollback()
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return 0, err
+	}
 
-	// Nothing new: the latest trip this household (or this user) saved.
-	var latest int
-	err = db.QueryRow(`SELECT id FROM trips WHERE (user_id = ? OR (household_id IS NOT NULL AND household_id = NULLIF(?, 0)))
-		ORDER BY id DESC LIMIT 1`, userID, hh).Scan(&latest)
-	if err == sql.ErrNoRows {
-		return 0, nil
+	tripID, err := snapshotTripTx(tx, userID, itemIDs)
+	if err != nil {
+		return 0, err
 	}
-	return latest, err
+	if tripID == 0 {
+		err = tx.QueryRow(`SELECT id FROM trips WHERE `+visibleTripSQL+` ORDER BY id DESC LIMIT 1`,
+			userID, userID).Scan(&tripID)
+		if err == sql.ErrNoRows {
+			err = tx.QueryRow("INSERT INTO trips (user_id, household_id) VALUES (?, NULLIF(?, 0)) RETURNING id",
+				userID, hh).Scan(&tripID)
+		}
+		if err != nil {
+			return 0, err
+		}
+	}
+	return tripID, tx.Commit()
 }
 
-// tripVisibleTo reports whether userID saved tripID or is in its household now.
+// visibleTripSQL selects trips userID may use now (two ? for userID): a
+// household trip only while userID is in that household today, a personal
+// trip only by the user who saved it and only while it is still personal.
+const visibleTripSQL = `((household_id IS NOT NULL AND household_id = (SELECT household_id FROM users WHERE id = ?))
+	OR (household_id IS NULL AND user_id = ?))`
+
+// clearListSavingTrip deletes the household's whole list and, in the same
+// transaction, saves the trip for the accepted swaps on the deleted items.
+func (s *Server) clearListSavingTrip(userID string) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	whereClause, whereArgs := householdItemsWhereClause(tx, userID)
+	rows, err := tx.Query("DELETE FROM list_items WHERE "+whereClause+" RETURNING id", whereArgs...)
+	if err != nil {
+		return err
+	}
+	var ids []int
+	for rows.Next() {
+		var id int
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return err
+		}
+		ids = append(ids, id)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if _, err := snapshotTripTx(tx, userID, ids); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// tripVisibleTo reports whether userID may use tripID now.
 func tripVisibleTo(db dbExecer, tripID int, userID string) bool {
 	var ok int
-	err := db.QueryRow(`SELECT 1 FROM trips t WHERE t.id = ? AND (t.user_id = ?
-		OR (t.household_id IS NOT NULL AND t.household_id = (SELECT household_id FROM users WHERE id = ?)))`,
-		tripID, userID, userID).Scan(&ok)
+	err := db.QueryRow(`SELECT 1 FROM trips WHERE id = ? AND `+visibleTripSQL, tripID, userID, userID).Scan(&ok)
 	return err == nil
 }
 
 // claimableSwaps returns the acceptances receiptID can prove for scannerID:
-// its trip's unproven acceptances, or for a receipt saved before trips
-// existed, the scanner's own unproven acceptances.
+// its trip's unproven acceptances whose rebate owner is the scanner or still
+// in the trip's household. Only a receipt saved before trips existed has no
+// trip; it may prove the scanner's own unproven acceptances.
 func claimableSwaps(db dbExecer, receiptID int, scannerID string) ([]swapCandidate, error) {
 	var tripID int
 	if err := db.QueryRow("SELECT COALESCE(trip_id, 0) FROM receipts WHERE id = ? AND user_id = ?", receiptID, scannerID).Scan(&tripID); err != nil {
@@ -303,8 +533,10 @@ func claimableSwaps(db dbExecer, receiptID int, scannerID string) ([]swapCandida
 				t.store_name, to_char(ts.accepted_at AT TIME ZONE 'UTC', 'YYYY-MM-DD'), to_char(ts.deadline AT TIME ZONE 'UTC', 'YYYY-MM-DD')
 			FROM trip_swaps ts JOIN trips t ON t.id = ts.trip_id
 			WHERE ts.trip_id = ?
+			  AND (ts.rebate_user_id = ? OR (t.household_id IS NOT NULL
+			       AND t.household_id = (SELECT household_id FROM users u WHERE u.id = ts.rebate_user_id)))
 			  AND NOT EXISTS (SELECT 1 FROM swap_claims sc WHERE sc.swap_event_id = ts.swap_event_id AND sc.status = 'verified')
-			ORDER BY ts.swap_event_id`, tripID)
+			ORDER BY ts.swap_event_id`, tripID, scannerID)
 	} else {
 		rows, err = db.Query(`SELECT se.id, se.deal_id, se.user_id, bd.offer_brand, bd.offer_product, bd.offer_size, '',
 				to_char(se.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD'),
@@ -404,16 +636,35 @@ type ProvenLine struct {
 	LineItemID  int
 	UserID      string // who gets the rebate
 	PriceCents  int
+	RawText     string // the printed line, for a settlement-time recheck
+	Confirmed   bool   // the shopper said yes to this line in review
+}
+
+// stillNames reports whether the proven line still names the offer: the
+// brand or the product is printed on it, or the shopper confirmed it.
+// Settlement rechecks this before any money moves.
+func (p ProvenLine) stillNames(offerBrand, offerProduct string) bool {
+	if p.Confirmed {
+		return true
+	}
+	b := condense(offerBrand)
+	return (b != "" && strings.Contains(condense(p.RawText), b)) || productEvidence(p.RawText, offerProduct) != productAbsent
 }
 
 // provenLineForAcceptance returns the proven line for swapEventID, or false
-// when the acceptance has no verified claim with a positive-priced line.
+// when there is none. Only a claim written by the verified-line path counts
+// (needs_settle = 1 while it waits, settled_at once settled), and only while
+// its line is positive-priced and not rejected by the shopper. A claim saved
+// before that path existed proves nothing here: it stays pending for admin
+// review instead of debiting a brand from proof nobody rechecked.
 func provenLineForAcceptance(db dbExecer, swapEventID int) (ProvenLine, bool, error) {
 	var p ProvenLine
-	err := db.QueryRow(`SELECT sc.id, sc.swap_event_id, sc.deal_id, sc.receipt_id, rli.id, sc.user_id, rli.price_cents
+	err := db.QueryRow(`SELECT sc.id, sc.swap_event_id, sc.deal_id, sc.receipt_id, rli.id, sc.user_id, rli.price_cents,
+		       rli.raw_text, rli.shopper_confirmed = 1
 		FROM swap_claims sc JOIN receipt_line_items rli ON rli.id = sc.line_item_id AND rli.receipt_id = sc.receipt_id
-		WHERE sc.swap_event_id = ? AND sc.status = 'verified' AND rli.price_cents > 0`, swapEventID).
-		Scan(&p.ClaimID, &p.SwapEventID, &p.DealID, &p.ReceiptID, &p.LineItemID, &p.UserID, &p.PriceCents)
+		WHERE sc.swap_event_id = ? AND sc.status = 'verified' AND (sc.needs_settle = 1 OR sc.settled_at IS NOT NULL)
+		  AND rli.price_cents > 0 AND rli.confidence <> 'rejected'`, swapEventID).
+		Scan(&p.ClaimID, &p.SwapEventID, &p.DealID, &p.ReceiptID, &p.LineItemID, &p.UserID, &p.PriceCents, &p.RawText, &p.Confirmed)
 	if err == sql.ErrNoRows {
 		return ProvenLine{}, false, nil
 	}
@@ -425,21 +676,23 @@ func provenLineForAcceptance(db dbExecer, swapEventID int) (ProvenLine, bool, er
 
 // --- Settlement retry (review item 6) ----------------------------------------
 
-// settleUnsettledClaims runs settlement for every verified claim whose
-// settlement has not finished (userID "" means every user) and marks each one
-// settled once it has. The claim row itself is the durable retry work: it is
-// written unsettled, so a crash between the claim and its settlement leaves
-// work that the next receipt, confirm or sweep picks up. Settlement is
-// idempotent (it acts only on a pending_purchase rebate under a row lock), so
-// a retry never pays twice.
+// settleUnsettledClaims settles every claim that still needs it (userID ""
+// means every user): claims written by verifySwapPurchases with
+// needs_settle = 1. The flag is set in the claim's own INSERT, so a crash
+// between the claim and its settlement leaves durable work that the next
+// receipt, confirm or sweep picks up. Only a terminal outcome clears it.
+// Settlement is idempotent (it acts only on a pending_purchase rebate under a
+// row lock), so a retry never pays twice.
 func (s *Server) settleUnsettledClaims(userID string) {
-	q := "SELECT id, user_id, swap_event_id FROM swap_claims WHERE status = 'verified' AND settled_at IS NULL"
+	q := "SELECT id, user_id, swap_event_id FROM swap_claims WHERE status = 'verified' AND needs_settle = 1"
 	args := []interface{}{}
 	if userID != "" {
 		q += " AND user_id = ?"
 		args = append(args, userID)
 	}
-	rows, err := s.db.Query(q+" ORDER BY id LIMIT 500", args...)
+	// Fewest attempts first, so a claim refused again and again (its hold
+	// still live) never keeps newer claims from being reached.
+	rows, err := s.db.Query(q+" ORDER BY settle_attempts, id LIMIT 500", args...)
 	if err != nil {
 		log.Printf("[receipt] unsettled claim lookup failed: %v", err)
 		return
@@ -451,16 +704,23 @@ func (s *Server) settleUnsettledClaims(userID string) {
 	var todo []work
 	for rows.Next() {
 		var w work
-		if rows.Scan(&w.claimID, &w.userID, &w.eventID) == nil {
-			todo = append(todo, w)
+		if err := rows.Scan(&w.claimID, &w.userID, &w.eventID); err != nil {
+			log.Printf("[receipt] unsettled claim scan failed: %v", err)
+			continue // not settled; the next pass reads it again
 		}
+		todo = append(todo, w)
+	}
+	if err := rows.Err(); err != nil {
+		log.Printf("[receipt] unsettled claim iteration failed: %v", err)
 	}
 	rows.Close()
 	for _, w := range todo {
 		if !s.verifyFullyFreeRebatesForEvent(w.userID, w.eventID) {
-			continue // left unsettled; the next pass tries again
+			// Left unsettled; the next pass tries again, after newer work.
+			s.db.Exec("UPDATE swap_claims SET settle_attempts = settle_attempts + 1 WHERE id = ? AND needs_settle = 1", w.claimID)
+			continue
 		}
-		if _, err := s.db.Exec("UPDATE swap_claims SET settled_at = NOW() WHERE id = ? AND settled_at IS NULL", w.claimID); err != nil {
+		if _, err := s.db.Exec("UPDATE swap_claims SET needs_settle = 0, settled_at = NOW() WHERE id = ? AND needs_settle = 1", w.claimID); err != nil {
 			log.Printf("[receipt] marking claim %d settled failed: %v", w.claimID, err)
 		}
 	}
