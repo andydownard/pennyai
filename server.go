@@ -445,6 +445,7 @@ func main() {
 	http.HandleFunc("/api/milestones/check", server.handleMilestoneCheck)
 	http.HandleFunc("/api/milestones/ack", server.handleMilestoneAck)
 	http.HandleFunc("/api/penny/insights", server.handlePennyInsights)
+	http.HandleFunc("/api/penny/forget", server.handleForgetFact)
 	http.HandleFunc("/api/preferences", server.handleDietaryPreferences)
 	http.HandleFunc("/api/preferences/reset", server.handlePreferenceReset)
 	http.HandleFunc("/api/household/dietary", server.handleHouseholdDietary)

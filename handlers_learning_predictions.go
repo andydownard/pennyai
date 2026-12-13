@@ -14,8 +14,9 @@ func (s *Server) processSwapPredictions() {
 		       COALESCE(se.time_to_action_ms, 0)
 		FROM swap_events se
 		JOIN brand_deals bd ON bd.id = se.deal_id
+		JOIN users u ON u.id = se.user_id AND COALESCE(u.penny_autotune, 0) = 1
 		WHERE se.action IN ('offered', 'accepted', 'declined')
-	`)
+	`) // learning off: no predictions about that user
 	if err != nil {
 		log.Printf("[predictions] failed to query swap_events: %v", err)
 		return

@@ -150,7 +150,7 @@ func createPhonelessTestUser(db *PGDB, name string) (User, error) {
 	}
 	defer tx.Rollback()
 	id := uuid.New().String()
-	if _, err := tx.Exec("INSERT INTO users (id, phone, name) VALUES (?, NULL, ?)", id, name); err != nil {
+	if _, err := tx.Exec("INSERT INTO users (id, phone, name, penny_deals) VALUES (?, NULL, ?, 1)", id, name); err != nil {
 		return User{}, fmt.Errorf("creating test user: %w", err)
 	}
 	hID, err := createSoloHouseholdTx(tx, id)

@@ -458,12 +458,14 @@ function AppInner() {
     pennySlider, setPennySlider,
     pennyAutotune,
     storeOrderEnabled,
+    pennyDeals,
     loadSettings,
     handleSettingsAutoSave,
     handleOpenInviteSheet,
     handleShareInviteLink,
     toggleAutotune,
     toggleStoreOrder,
+    toggleDeals,
   } = useSettingsState({
     screen,
     currentUserId,
@@ -2241,6 +2243,8 @@ function AppInner() {
           pennySlider={pennySlider}
           pennyAutotune={pennyAutotune}
           storeOrderEnabled={storeOrderEnabled}
+          pennyDeals={pennyDeals}
+          onDealsToggle={toggleDeals}
           onSliderChange={setPennySlider}
           onAutotuneToggle={toggleAutotune}
           onStoreOrderToggle={toggleStoreOrder}

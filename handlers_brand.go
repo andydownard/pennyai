@@ -843,7 +843,7 @@ func (s *Server) handleCategoryIntel(w http.ResponseWriter, r *http.Request) {
 	if !requireMethod(w, r, http.MethodGet) {
 		return
 	}
-	_, ok := s.requireBrandSession(w, r)
+	bs, ok := s.requireBrandSession(w, r)
 	if !ok {
 		return
 	}
@@ -858,62 +858,54 @@ func (s *Server) handleCategoryIntel(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Find live deals in this category (by competitor_product containing the
-	// category keyword). Only active deals: shoppers already see those, while
-	// pending, rejected and paused deals stay private to their brand. LIKE
-	// wildcards in the term are matched literally.
+	// Totals for live deals in this category (by competitor_product containing
+	// the category keyword). Only active deals count: pending, rejected and
+	// paused deals stay private to their brand. LIKE wildcards in the term are
+	// matched literally. A brand sees category totals only, never another
+	// brand's per-deal counts. The caller's own deals are left out, and the
+	// rest count only when they come from at least two other brands, so a
+	// narrow search cannot single out one rival's deal. Each total is shown
+	// only when at least minAggregateShoppers different shoppers are behind
+	// that action.
 	likeTerm := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(strings.ToLower(category))
-	rows, err := s.db.Query(`
-		SELECT bd.competitor_product, bd.offer_brand, bd.offer_product,
-			   COUNT(CASE WHEN se.action = 'accepted' THEN 1 END) as accepted,
-			   COUNT(CASE WHEN se.action = 'offered' THEN 1 END) as offered
+	var accepted, offered, acceptShoppers, offerShoppers, acceptBrands, offerBrands int
+	if err := s.db.QueryRow(`
+		SELECT COUNT(CASE WHEN se.action = 'accepted' THEN 1 END),
+			   COUNT(CASE WHEN se.action = 'offered' THEN 1 END),
+			   COUNT(DISTINCT CASE WHEN se.action = 'accepted' THEN se.user_id END),
+			   COUNT(DISTINCT CASE WHEN se.action = 'offered' THEN se.user_id END),
+			   COUNT(DISTINCT CASE WHEN se.action = 'accepted' THEN bd.brand_user_id END),
+			   COUNT(DISTINCT CASE WHEN se.action = 'offered' THEN bd.brand_user_id END)
 		FROM brand_deals bd
-		LEFT JOIN swap_events se ON se.deal_id = bd.id
+		JOIN swap_events se ON se.deal_id = bd.id AND se.action IN ('offered', 'accepted')
 		WHERE bd.competitor_product ILIKE ? ESCAPE '\' AND bd.status = 'active'
-		GROUP BY bd.id
-		ORDER BY accepted DESC`, "%"+likeTerm+"%")
-	if err != nil {
+		  AND bd.brand_user_id IS NOT NULL AND bd.brand_user_id <> ?`, "%"+likeTerm+"%", bs.BrandUserID,
+	).Scan(&accepted, &offered, &acceptShoppers, &offerShoppers, &acceptBrands, &offerBrands); err != nil {
 		dbError(w, err, "Failed to query category intel")
 		return
 	}
-	defer rows.Close()
-
-	type intelRow struct {
-		CompetitorProduct string `json:"competitor_product"`
-		OfferBrand        string `json:"offer_brand"`
-		OfferProduct      string `json:"offer_product"`
-		Accepted          int    `json:"accepted"`
-		Offered           int    `json:"offered"`
+	// Each action has its own floors: enough other brands and enough
+	// shoppers behind that action. suppressed: the offer total is withheld
+	// (and so everything); swap_outs_suppressed: the accept total is.
+	suppressed := offerBrands < minIntelBrands || offerShoppers < minAggregateShoppers
+	swapOutsSuppressed := suppressed || acceptBrands < minIntelBrands || acceptShoppers < minAggregateShoppers
+	if suppressed {
+		offered = 0
 	}
-	results := []intelRow{}
-	for rows.Next() {
-		var r intelRow
-		rows.Scan(&r.CompetitorProduct, &r.OfferBrand, &r.OfferProduct, &r.Accepted, &r.Offered)
-		results = append(results, r)
+	if swapOutsSuppressed {
+		accepted = 0
 	}
 
-	// Aggregate: total swap-outs, top replacements
-	totalSwapOuts := 0
-	brandCounts := map[string]int{}
-	for _, r := range results {
-		totalSwapOuts += r.Accepted
-		brandCounts[r.OfferBrand] += r.Accepted
-	}
-
-	type topBrand struct {
-		Brand string `json:"brand"`
-		Count int    `json:"count"`
-	}
-	topBrands := []topBrand{}
-	for brand, count := range brandCounts {
-		topBrands = append(topBrands, topBrand{Brand: brand, Count: count})
-	}
-
+	// top_brands and details stay in the reply, always empty, for clients
+	// that read them.
 	writeJSON(w, http.StatusOK, map[string]interface{}{
-		"category":        category,
-		"total_swap_outs": totalSwapOuts,
-		"top_brands":      topBrands,
-		"details":         results,
+		"category":             category,
+		"total_swap_outs":      accepted,
+		"total_offered":        offered,
+		"suppressed":           suppressed,
+		"swap_outs_suppressed": swapOutsSuppressed,
+		"top_brands":           []struct{}{},
+		"details":              []struct{}{},
 	})
 }
 
