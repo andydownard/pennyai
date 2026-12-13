@@ -2185,9 +2185,9 @@ func TestCov2_Join_LeavePreviousHousehold(t *testing.T) {
 	body := parseJSON(rr)
 	code := body["code"].(string)
 
-	// User2 joins user1's household (leaving their own)
+	// User2 joins user1's household (leaving their own, which they confirm)
 	rr = doRequest(server.handleJoin, "POST", "/api/join",
-		map[string]string{"code": code}, []*http.Cookie{cookie2})
+		map[string]interface{}{"code": code, "confirm_leave": true}, []*http.Cookie{cookie2})
 	if rr.Code != http.StatusOK {
 		t.Fatalf("Join: got %d, want 200; body=%s", rr.Code, rr.Body.String())
 	}
