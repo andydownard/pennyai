@@ -472,6 +472,30 @@ func inArgs(values []string) (string, []interface{}) {
 	return strings.TrimSuffix(strings.Repeat("?,", len(values)), ","), args
 }
 
+// openAcceptanceSQL is true for accepted swap se of deal bd that is inside
+// its receipt window and not proven yet.
+var openAcceptanceSQL = `se.action = 'accepted'
+	AND se.created_at + make_interval(days => ` + receiptGraceDaysSQL("bd.receipt_grace_days") + `) >= NOW()
+	AND NOT EXISTS (SELECT 1 FROM swap_claims sc WHERE sc.swap_event_id = se.id AND sc.status = 'verified')`
+
+// insertTripSwapsSQL saves into trip ? (its first placeholder) the open
+// acceptances matching where (conditions on se and bd, whose placeholders
+// follow), with the terms a receipt must match and the deadline. An
+// acceptance already in a trip stays in that one.
+func insertTripSwapsSQL(where string) string {
+	return `INSERT INTO trip_swaps (trip_id, swap_event_id, deal_id, rebate_user_id, offer_brand, offer_product, offer_size, accepted_at, deadline, competitor_product)
+		SELECT ?, se.id, se.deal_id, se.user_id, bd.offer_brand, bd.offer_product, bd.offer_size, se.created_at,
+		       se.created_at + make_interval(days => ` + receiptGraceDaysSQL("bd.receipt_grace_days") + `), COALESCE(bd.competitor_product, '')
+		FROM swap_events se JOIN brand_deals bd ON bd.id = se.deal_id
+		WHERE ` + openAcceptanceSQL + ` AND ` + where + `
+		ON CONFLICT (swap_event_id) DO NOTHING`
+}
+
+// orphanAcceptanceSQL is true for acceptance se when it is in no trip and
+// its list items are gone: it was cleared before trips existed.
+const orphanAcceptanceSQL = `NOT EXISTS (SELECT 1 FROM trip_swaps ots WHERE ots.swap_event_id = se.id)
+	AND NOT EXISTS (SELECT 1 FROM list_items li WHERE li.id = se.item_id OR li.id = se.added_item_id)`
+
 // snapshotTripTx saves, inside tx, a trip holding the household's accepted
 // swaps on the list items itemIDs: those not in a trip yet, not proven and
 // not past their deadline. It returns the new trip's id, or 0 when there was
@@ -500,14 +524,7 @@ func snapshotTripTx(tx dbExecer, userID string, itemIDs []int) (int, error) {
 		return 0, err
 	}
 	args := append(append(append([]interface{}{tripID}, memberArgs...), itemArgs...), itemArgs...)
-	res, err := tx.Exec(`INSERT INTO trip_swaps (trip_id, swap_event_id, deal_id, rebate_user_id, offer_brand, offer_product, offer_size, accepted_at, deadline, competitor_product)
-		SELECT ?, se.id, se.deal_id, se.user_id, bd.offer_brand, bd.offer_product, bd.offer_size, se.created_at,
-		       se.created_at + make_interval(days => `+receiptGraceDaysSQL("bd.receipt_grace_days")+`), COALESCE(bd.competitor_product, '')
-		FROM swap_events se JOIN brand_deals bd ON bd.id = se.deal_id
-		WHERE se.user_id IN (`+memberIn+`) AND (se.item_id IN (`+itemIn+`) OR se.added_item_id IN (`+itemIn+`)) AND se.action = 'accepted'
-		  AND se.created_at + make_interval(days => `+receiptGraceDaysSQL("bd.receipt_grace_days")+`) >= NOW()
-		  AND NOT EXISTS (SELECT 1 FROM swap_claims sc WHERE sc.swap_event_id = se.id AND sc.status = 'verified')
-		ON CONFLICT (swap_event_id) DO NOTHING`, args...)
+	res, err := tx.Exec(insertTripSwapsSQL(`se.user_id IN (`+memberIn+`) AND (se.item_id IN (`+itemIn+`) OR se.added_item_id IN (`+itemIn+`))`), args...)
 	if err != nil {
 		return 0, err
 	}
@@ -606,33 +623,9 @@ const visibleTripSQL = `((household_id IS NOT NULL AND household_id = (SELECT ho
 // clearListSavingTrip deletes the household's whole list and, in the same
 // transaction, saves the trip for the accepted swaps on the deleted items.
 func (s *Server) clearListSavingTrip(userID string) error {
-	tx, err := s.db.Begin()
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	whereClause, whereArgs := householdItemsWhereClause(tx, userID)
-	rows, err := tx.Query("DELETE FROM list_items WHERE "+whereClause+" RETURNING id", whereArgs...)
-	if err != nil {
-		return err
-	}
-	var ids []int
-	for rows.Next() {
-		var id int
-		if err := rows.Scan(&id); err != nil {
-			rows.Close()
-			return err
-		}
-		ids = append(ids, id)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return err
-	}
-	if _, err := snapshotTripTx(tx, userID, ids); err != nil {
-		return err
-	}
-	return tx.Commit()
+	whereClause, whereArgs := householdItemsWhereClause(s.db, userID)
+	_, err := s.deleteListItemsSavingTrip(userID, "DELETE FROM list_items WHERE "+whereClause, whereArgs...)
+	return err
 }
 
 // condenseSQL is condense in SQL: col lowercased, letters and digits only.
@@ -714,11 +707,7 @@ func (s *Server) deleteListItemsSavingTrip(userID, deleteSQL string, args ...int
 // a trip is never touched again.
 func (s *Server) backfillOrphanAcceptances() {
 	rows, err := s.db.Query(`SELECT DISTINCT se.user_id FROM swap_events se JOIN brand_deals bd ON bd.id = se.deal_id
-		WHERE se.action = 'accepted'
-		  AND se.created_at + make_interval(days => ` + receiptGraceDaysSQL("bd.receipt_grace_days") + `) >= NOW()
-		  AND NOT EXISTS (SELECT 1 FROM trip_swaps ts WHERE ts.swap_event_id = se.id)
-		  AND NOT EXISTS (SELECT 1 FROM swap_claims sc WHERE sc.swap_event_id = se.id AND sc.status = 'verified')
-		  AND NOT EXISTS (SELECT 1 FROM list_items li WHERE li.id = se.item_id OR li.id = se.added_item_id)`)
+		WHERE ` + openAcceptanceSQL + ` AND ` + orphanAcceptanceSQL)
 	if err != nil {
 		log.Printf("[trips] orphan acceptance lookup failed: %v", err)
 		return
@@ -749,15 +738,7 @@ func (s *Server) backfillOrphansFor(userID string) error {
 		userID, userID).Scan(&tripID); err != nil {
 		return err
 	}
-	res, err := tx.Exec(`INSERT INTO trip_swaps (trip_id, swap_event_id, deal_id, rebate_user_id, offer_brand, offer_product, offer_size, accepted_at, deadline, competitor_product)
-		SELECT ?, se.id, se.deal_id, se.user_id, bd.offer_brand, bd.offer_product, bd.offer_size, se.created_at,
-		       se.created_at + make_interval(days => `+receiptGraceDaysSQL("bd.receipt_grace_days")+`), COALESCE(bd.competitor_product, '')
-		FROM swap_events se JOIN brand_deals bd ON bd.id = se.deal_id
-		WHERE se.user_id = ? AND se.action = 'accepted'
-		  AND se.created_at + make_interval(days => `+receiptGraceDaysSQL("bd.receipt_grace_days")+`) >= NOW()
-		  AND NOT EXISTS (SELECT 1 FROM swap_claims sc WHERE sc.swap_event_id = se.id AND sc.status = 'verified')
-		  AND NOT EXISTS (SELECT 1 FROM list_items li WHERE li.id = se.item_id OR li.id = se.added_item_id)
-		ON CONFLICT (swap_event_id) DO NOTHING`, tripID, userID)
+	res, err := tx.Exec(insertTripSwapsSQL("se.user_id = ? AND "+orphanAcceptanceSQL), tripID, userID)
 	if err != nil {
 		return err
 	}
