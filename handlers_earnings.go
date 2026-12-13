@@ -215,7 +215,7 @@ func (s *Server) handleEarningsUpload(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Determine upload directory
-	uploadDir := filepath.Join("data", "earnings-attachments")
+	uploadDir := earningsAttachmentsDir
 	if err := os.MkdirAll(uploadDir, 0755); err != nil {
 		dbError(w, err, "Upload failed")
 		return

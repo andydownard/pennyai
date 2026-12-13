@@ -607,6 +607,10 @@ func initDB(db *sql.DB) error {
 	// The long-email reply guards (inbound_emails.replied_at,
 	// users.last_email_reply_at): nullable, additive.
 	addInboundReplyColumns(db)
+	// Download my data and Delete my account (account_data.go).
+	if err := initAccountDataSchema(db); err != nil {
+		return err
+	}
 
 	// receipts: tracks receipt photo submissions for dedup
 	_, err = db.Exec(`

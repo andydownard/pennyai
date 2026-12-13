@@ -82,12 +82,14 @@ func (s *SessionStore) GetSession(token string) (Session, bool) {
 	var userID sql.NullString
 	var displayName sql.NullString
 	var email sql.NullString
-	// Join with users to get display_name and email.
+	// Join with users to get display_name and email. A deleted account has no
+	// sessions, even one a sign-in wrote while the delete ran.
 	err := s.db.QueryRow(
 		`SELECT s.user_id, s.phone, s.role, s.created_at, u.display_name, u.email
 		 FROM sessions s
 		 LEFT JOIN users u ON s.user_id = u.id
-		 WHERE s.token = ? AND s.expires_at > ?`,
+		 WHERE s.token = ? AND s.expires_at > ?
+		   AND NOT EXISTS (SELECT 1 FROM account_deletions d WHERE d.user_id = s.user_id)`,
 		token, time.Now().UTC(),
 	).Scan(&userID, &phone, &session.AuthMethod, &session.CreatedAt, &displayName, &email)
 	if err != nil {

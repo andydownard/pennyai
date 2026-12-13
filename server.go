@@ -355,6 +355,8 @@ func main() {
 	// Release fully_free budget reservations older than 24 hours (REB-10).
 	server.startFullyFreeReservationSweep()
 	server.startLedgerHoldSweep()
+	// Build "Download my data" files; purge deleted accounts after 30 days.
+	server.startAccountDataJobs()
 
 	http.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -404,6 +406,9 @@ func main() {
 	http.HandleFunc("/api/settings", server.handleSettings)
 	http.HandleFunc("/api/settings/invite", server.handleInvite)
 	http.HandleFunc("/api/settings/leave-household", server.handleLeaveHousehold)
+	http.HandleFunc("/api/account/export", server.handleAccountExport)
+	http.HandleFunc("/api/account/export/download", server.handleAccountExportDownload)
+	http.HandleFunc("/api/account/delete", server.handleAccountDelete)
 	http.HandleFunc("/api/join", server.handleJoin)
 	http.HandleFunc("/api/email", server.handleEmailWebhook)
 	http.HandleFunc("/api/referral", server.handleReferral)
@@ -703,6 +708,7 @@ func pruneLimiters(server *Server) {
 	pruneBucketLimiter(&abEventLimiter, abEventWindow)
 	pruneBucketLimiter(&brandDepositLimiter, brandDepositWindow)
 	pruneBucketLimiter(&adminPayoutLimiter, adminPayoutWindow)
+	pruneBucketLimiter(&accountActionLimiter, time.Hour)
 	server.pruneLogoMisses()
 }
 
