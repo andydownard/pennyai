@@ -14,6 +14,7 @@ vi.mock('@clerk/clerk-react', () => ({
 
 import { useAuthState, type MeResponse } from './useAuthState'
 import { ClerkSessionExchange } from '../auth/ClerkSessionExchange'
+import { memoryOpStore, setOpStore } from '../offlineQueue'
 import {
   _resetClerkTokenRegistry,
   notifyClerkExchanged,
@@ -134,6 +135,27 @@ describe('useAuthState', () => {
       expect(signOut).not.toHaveBeenCalled()
       expect(setScreen).not.toHaveBeenCalled()
       expect(showToast).toHaveBeenCalledWith(expect.stringMatching(/sign out/i), 'error')
+    })
+
+    it('drops the offline check-off queue once the Groflo session has ended (Build requirement 7)', async () => {
+      const store = memoryOpStore()
+      setOpStore(store)
+      await store.put({ opId: 'a', scope: 'u1:7', userId: 'u1', householdId: 7, itemId: 1, checked: true, queuedAt: 1 })
+      const { result } = setup()
+      await act(async () => { await result.current.handleLogout() })
+      expect(await store.all()).toEqual([])
+      setOpStore(null)
+    })
+
+    it('keeps the queue when the Groflo session could not be ended', async () => {
+      failLogout = true
+      const store = memoryOpStore()
+      setOpStore(store)
+      await store.put({ opId: 'a', scope: 'u1:7', userId: 'u1', householdId: 7, itemId: 1, checked: true, queuedAt: 1 })
+      const { result } = setup()
+      await act(async () => { await result.current.handleLogout() })
+      expect(await store.all()).toHaveLength(1)
+      setOpStore(null)
     })
 
     it('stays put and says so when the server could not end the session', async () => {

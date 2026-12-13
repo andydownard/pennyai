@@ -72,13 +72,14 @@ test.describe('Check-off names its state', () => {
     await expect(check).toBeVisible({ timeout: 10_000 })
 
     const [asked] = await Promise.all([page.waitForRequest(isToggle), check.click()])
-    expect(asked.postDataJSON()).toEqual({ checked: true })
+    // Build req 7: each check-off is an op with an id, the check version and its account and household.
+    expect(asked.postDataJSON()).toMatchObject({ checked: true, op_id: expect.any(String), version: expect.any(Number) })
     const uncheck = page.getByRole('button', { name: 'Uncheck Milk' })
     await expect(uncheck).toBeVisible()
     await expect.poll(async () => (await itemNamed(page, 'Milk')).checked).toBe(true)
 
     const [askedAgain] = await Promise.all([page.waitForRequest(isToggle), uncheck.click()])
-    expect(askedAgain.postDataJSON()).toEqual({ checked: false })
+    expect(askedAgain.postDataJSON()).toMatchObject({ checked: false, op_id: expect.any(String) })
     await expect.poll(async () => (await itemNamed(page, 'Milk')).checked).toBe(false)
   })
 
@@ -104,12 +105,12 @@ test.describe('Check-off names its state', () => {
 
       // This phone still shows Milk unchecked, so the shopper checks it off: the app queues "checked".
       await check.click()
-      await expect(page.getByText(/1 change will sync/)).toBeVisible()
+      await expect(page.getByText('Offline. 1 change waiting to sync.')).toBeVisible()
 
       const replay = page.waitForRequest(isToggle)
       await page.context().setOffline(false)
       const sent = await replay
-      expect(sent.postDataJSON()).toEqual({ checked: true })
+      expect(sent.postDataJSON()).toMatchObject({ checked: true })
       await (await sent.response())?.finished()
 
       // Replaying "checked" on an item that is already checked changes nothing. A blind flip would

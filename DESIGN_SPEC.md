@@ -82,7 +82,12 @@ A `/join/<code>` link and a shared-list invite both open the same prompt; nothin
 
 ### Shopping list
 
-- **Check-off and urgent send the wanted state** (FE-8, L29): `{"checked": bool}` or `{"urgent": bool}`, never a bare flip, so a repeat or a housemate's tap cannot undo it. Offline check-offs queue the wanted state, last tap per item wins, and replay it when the connection returns.
+- **Check-off and urgent send the wanted state** (FE-8, L29): `{"checked": bool}` or `{"urgent": bool}`, never a bare flip, so a repeat or a housemate's tap cannot undo it. Every check-off goes through one durable queue (Build req 7, PR 164; `frontend/src/offlineQueue.ts`):
+  - Each op is "set checked to X" with an op id, the item version the shopper saw, and the account and household it was made in. It is saved in IndexedDB before it is sent; a newer tap swaps an unsent op in one transaction. A failed save says "Couldn't save this change on your phone." and the change is still sent.
+  - It queues on any failed request (network, 5xx, 429), not only when the browser says offline, and retries on reconnect, on return to the tab and every 15 seconds. A sent op is never replaced; the next tap for that item waits behind it and starts from the version it committed (`op_version`).
+  - A version conflict keeps the other phone's change and drops the later taps for that item; Penny says "{Item} changed on another phone. Tap again if you still need it." A 404 or a scope refusal drops the op quietly and reloads the list.
+  - A reload keeps the queue. Taps made before `/auth/me` answers wait and go out under the first confirmed account and household. A confirmed change of account or household drops the queue, never sends it; a failed lookup leaves it alone. Sign-out clears it.
+  - The line reads "Offline. N changes waiting to sync." while waiting, and "All changes synced." only after the server has acknowledged every change. No em dash.
 - **A failed load says so** (FE-3, L29). With nothing on screen, the list shows "I couldn't load your list." and a Try again button, not the empty state. A failed refresh keeps the last good list. A load that ended because the session expired is not reported as a failure.
 - **Done message** (FE-10, L30). When every item is checked, the button reads "Clear checked items" and clears checked items only.
 - **Penny's clear buttons clear what she counted** (B-R2, W7, 2026-12-05). "Clear N checked items", "Clear entire list (N items)" and "Yes, clear all N items" send the ids of the items on screen when Penny asked, so an item a housemate added meanwhile stays. Since Y1 (2026-12-05) the done message's "Clear checked items" sends the ids of the items checked when Penny showed it, and save-then-clear and the trip summary (`DoneSummaryModal`) send the ids of the items checked when the shopper tapped, so an item checked later is not deleted unseen.
@@ -94,6 +99,17 @@ A `/join/<code>` link and a shared-list invite both open the same prompt; nothin
 - **Tap targets, text sizes, check-off** (FIX_LIST rows 44, 45, 52; 2026-12-13). Every tap target is at least 44 x 44 px; a small pill or dot sits inside a 44 px button, and no negative offset goes past its container's padding, so no hit area is clipped. Switches carry a spoken label (the claim switch says "I'll get it"). No text is under 13 px (`FONT_2XS`); form fields are `max(16px, 1rem)` so iOS does not zoom. `fontFloor.test.ts` and `tapTargets.test.tsx` enforce this. iPhone ignores vibration, so a check-off also shows: the circle pops and the row flashes green for 700 ms.
 - **Analytics** (FIX_LIST row 51; 2026-12-13). No Google Analytics, in the app or on the marketing site. PostHog gets event names plus an allow-list of fields (`analytics.ts`: counts, share method, source, status, month and similar), never money amounts, brands or deal IDs. Sentry gets error reports. The privacy policy lists both, and the photo, receipt-check and inbound-email processors.
 - **Link previews** (FIX_LIST rows 40, 41; 2026-12-13). Previews point at `groflo.rallytasks.com`. `/r/` (referral), `/join/` (household invite) and `/shared/` (shared list) each have their own title and description; only `/join/` promises a household.
+
+### Store Mode (`/store`)
+
+Replaces Trip Planner (owner decision). Design: `StoreMode.dc.html`. `frontend/src/components/StoreMode.tsx`.
+- Entry: "I'm at the store" on Home, full width just above Penny's bar (thumb zone), shown while something is unchecked. The button and the Store Mode title use the `store` icon from `PageIcon.tsx`.
+- The list sorted by the department order learned for the store (`GET /api/list/department-order?store=`), else the usual layout; other departments follow A to Z. Each department header shows how many are left.
+- Rows are at least 56 px. A tap anywhere checks an item off or back on; the check circle is on the right edge. A checked row stays in place, dimmed and struck through. A row with an accepted paid swap says "Sponsored · {Brand}".
+- The quiet sync line (see Shopping list). Live updates, the reconnect refresh and the return-to-tab refresh run here as on Home.
+- Screen Wake Lock while the page is open, asked for again when the tab comes back; nothing happens where the browser has none.
+- On open it records the chosen store (`PUT /api/household/store`) so the trip can be saved with it.
+- One "Done shopping" button (filled once everything is checked) goes to the receipt flow. Empty list: "Your list is empty" with "Go to my list". All checked: "Everything is checked off", and Penny's line says "That's everything."
 
 ### Trip summary
 
