@@ -91,6 +91,13 @@ func loadConfig() Config {
 			npsInterval = parsed
 		}
 	}
+	testMode := os.Getenv("TEST_MODE") == "true"
+	// TEST_MODE never sends email: a test server (the Playwright suite registers brands, which
+	// mails a verify link) must not reach SendGrid, even with a real key in a developer's .env.
+	sendGridKey := os.Getenv("SENDGRID_API_KEY")
+	if testMode {
+		sendGridKey = ""
+	}
 
 	return Config{
 					AnthropicAPIKey:     os.Getenv("ANTHROPIC_API_KEY"),
@@ -104,9 +111,9 @@ func loadConfig() Config {
 		EmailWebhookSecret:  os.Getenv("EMAIL_WEBHOOK_SECRET"),
 		AppBaseURL:          appBaseURL(os.Getenv),
 		SecureCookies:       os.Getenv("RAILWAY_ENVIRONMENT_NAME") != "",
-		TestMode:            os.Getenv("TEST_MODE") == "true",
+		TestMode:            testMode,
 		BrandFundsRequired:  os.Getenv("BRAND_FUNDS_REQUIRED") == "1",
-		SendGridAPIKey:      os.Getenv("SENDGRID_API_KEY"),
+		SendGridAPIKey:      sendGridKey,
 		BlueCartAPIKey:      os.Getenv("BLUECART_API_KEY"),
 			GitHubPAT:           os.Getenv("GH_PAT"),
 		GitHubRepo:          os.Getenv("GH_REPO"),
