@@ -124,4 +124,19 @@ describe('api auth header', () => {
       expect(res.error).toBe('This account is already connected to a different Rally sign-in.')
     })
   })
+
+  describe('fetchAction readBody', () => {
+    beforeEach(() => vi.stubEnv('VITE_CLERK_PUBLISHABLE_KEY', ''))
+
+    it('returns the JSON body only when asked', async () => {
+      fetchMock.mockResolvedValue(okResponse({ venmo_username: 'alexm' }))
+      expect(await fetchAction('/x', { method: 'POST' })).toEqual({ ok: true, status: 200 })
+      expect(await fetchAction('/x', { method: 'POST' }, { readBody: true })).toEqual({ ok: true, status: 200, data: { venmo_username: 'alexm' } })
+    })
+
+    it('reports a request that never got an answer as status 0', async () => {
+      fetchMock.mockRejectedValue(new TypeError('offline'))
+      expect(await fetchAction('/x', { method: 'POST' }, { readBody: true })).toEqual({ ok: false, status: 0, error: 'Network error' })
+    })
+  })
 })

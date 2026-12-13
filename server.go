@@ -114,6 +114,7 @@ func loadConfig() Config {
 		AdminClerkUserIDs:   splitCSV(os.Getenv("ADMIN_CLERK_USER_IDS")),
 		GeminiAPIKey:        os.Getenv("GEMINI_API_KEY"),
 		OpenAIAPIKey:        os.Getenv("OPENAI_API_KEY"),
+		ShopperCashoutEnabled: os.Getenv("SHOPPER_CASHOUT_ENABLED") == "1",
 	}
 }
 
@@ -427,6 +428,7 @@ func main() {
 		server.handleAdminDeals(w, r)
 	})
 	http.HandleFunc("/api/admin/payouts", server.handleAdminPayouts)
+	http.HandleFunc("/api/admin/payouts/", server.handleAdminPayoutAction)
 	http.HandleFunc("/api/admin/business-metrics", server.handleBusinessMetrics)
 	http.HandleFunc("/api/admin/churn-risk", server.handleChurnRisk)
 	http.HandleFunc("/api/admin/cohort-analysis", server.handleCohortAnalysis)

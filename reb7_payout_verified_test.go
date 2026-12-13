@@ -14,6 +14,7 @@ import (
 // for a NULL verified_at. Returns the rebate id.
 func reb7SeedRebate(t *testing.T, server *Server, userID string, amount int, status, verifiedAgo string) int64 {
 	t.Helper()
+	ensureTestVenmo(t, server, userID)
 	dealRes, err := server.db.Exec(`INSERT INTO brand_deals (competitor_product, offer_brand, offer_product, discount_cents, daily_budget_cents, status, deal_type)
 		VALUES ('Brand A', 'Brand B', 'Product B', 150, 10000, 'active', 'fully_free')`)
 	if err != nil {
@@ -64,7 +65,7 @@ func reb7GetPayouts(t *testing.T, server *Server, cookie *http.Cookie) []map[str
 
 func reb7PostPayout(t *testing.T, server *Server, cookie *http.Cookie, userID string) int {
 	t.Helper()
-	rr := doRequest(server.handleAdminPayouts, "POST", "/api/admin/payouts",
+	rr := adminStartReq(server,
 		map[string]interface{}{"user_id": userID}, []*http.Cookie{cookie})
 	if rr.Code != http.StatusOK {
 		t.Fatalf("POST payouts: got %d: %s", rr.Code, rr.Body.String())
