@@ -1,11 +1,13 @@
 import { test, expect, type Page } from '@playwright/test'
 
 // The brand portal, served by the same Go server at /brand/ from static-brand/. The CI e2e job
-// does not build the portal yet, so these tests skip until it is built:
+// builds it before Playwright runs; locally these tests skip until it is built:
 //   cd frontend-brand && npm ci && npm run build
 test.beforeEach(async ({ request }) => {
   const res = await request.get('/brand/')
-  test.skip(!res.ok() || !(await res.text()).includes('id="root"'), 'brand portal not built (static-brand/)')
+  const built = res.ok() && (await res.text()).includes('id="root"')
+  if (process.env.CI) expect(built, 'the e2e job builds static-brand/ before Playwright').toBe(true)
+  else test.skip(!built, 'brand portal not built (static-brand/)')
 })
 
 /** Open the signed-in portal's menu (phone width) and go to a screen. */
