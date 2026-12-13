@@ -557,6 +557,10 @@ func (s *Server) recordVerifiedClaim(receiptID, swapEventID, dealID int, userID,
 		return 0, err
 	}
 	defer tx.Rollback()
+	// One purchase, one claim: claims on the same purchase take turns.
+	if err := lockPurchaseClaims(tx, receiptID, lineItemID); err != nil {
+		return 0, err
+	}
 	// Lock the scanner, the owner and the line; recheck membership and that
 	// the line is still priced and not rejected (PR 160 re-review 3, 4).
 	if ok, err := lockClaimParties(tx, receiptID, swapEventID, userID, lineItemID); err != nil || !ok {
@@ -573,10 +577,10 @@ func (s *Server) recordVerifiedClaim(receiptID, swapEventID, dealID int, userID,
 		WHERE EXISTS (SELECT 1 FROM receipts r JOIN swap_events se ON se.id = ? AND se.user_id = ?
 		              WHERE r.id = ? AND `+receiptArrivalSQL("r")+` >= se.created_at)
 		  AND EXISTS (SELECT 1 FROM receipt_line_items li WHERE li.id = ? AND li.receipt_id = ? AND li.price_cents > 0)
-		  AND NOT `+samePurchaseClaimedSQL("?", "?")+`
+		  AND NOT `+samePurchaseClaimedSQL("?", "?", "?")+`
 		ON CONFLICT DO NOTHING`,
 		receiptID, swapEventID, dealID, userID, payoutHeldUntil, lineItemID, swapEventID, userID, receiptID, lineItemID, receiptID,
-		receiptID, lineItemID)
+		receiptID, lineItemID, swapEventID)
 	if err != nil {
 		return 0, err
 	}

@@ -90,7 +90,7 @@ Raised by the lanes that merged (W1 to W14, then Y1 to Y15). Not yet triaged int
 - **Swaps (W10, W1, W5).**
   - A 409 on swap accept shows "Something went wrong. Try again." and leaves the card, so the shopper can loop on it (needs a panel).
   - The SwapCard double-tap test is weak.
-  - Done in PR 160 (TECH_DESIGN_PENNY_SWAPS.md 12.9): `fullyFreeReceiptPrice` prices from the claim's own `line_item_id`; a receipt dated before the accept proves nothing; one photo is one upload per household. One paper receipt photographed twice (different bytes) by two households can still serve both.
+  - Done in PR 160 (TECH_DESIGN_PENNY_SWAPS.md 12.9): `fullyFreeReceiptPrice` prices from the claim's own `line_item_id`; a receipt dated before the accept proves nothing; one photo is one upload per household. Since the Fable re-check a retaken photo pays once per household (same date, total, line text and price), but one paper receipt photographed by two unrelated households can still serve both (Andy decides).
   - Claims written before PR 160 that had not paid are set to `superseded` once at deploy (Fable re-check); the new matcher can prove those acceptances again from their receipts. No admin tool reviews them.
   - The admin deal PUT has no fully_free budget rule.
 - **Chat (W8).**

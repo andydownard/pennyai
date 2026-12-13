@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"testing"
+	"time"
 )
 
 func fbHousehold(t *testing.T, server *Server, users ...string) int {
@@ -57,25 +58,50 @@ func fbLine(t *testing.T, server *Server, receiptID int, raw string, price int) 
 	return id
 }
 
-// 1. One purchase, one claim: a retaken photo of one paper receipt (new
-// bytes) never pays a second acceptance.
-func TestFable_RephotoOfOnePurchasePaysOnce(t *testing.T) {
-	server := newTestServer(t)
-	enhanced := fbStubScan(server)
-	_, brandID := mlFundedBrand(t, server, "rephoto@fb.com", 50000)
+// fbPaperReceipt prints one paper receipt's lines on receiptID: a line that
+// proves nothing first, so line ids never equal receipt ids, then the milk.
+// Returns the milk line.
+func fbPaperReceipt(t *testing.T, server *Server, receiptID int) int {
+	t.Helper()
+	fbLine(t, server, receiptID, "BANANAS", 59)
+	return fbLine(t, server, receiptID, "ACME ORGANIC MILK", 399)
+}
+
+// fbTwoShoppers funds a brand deal and has two shoppers accept it.
+func fbTwoShoppers(t *testing.T, server *Server, email string) (int, []reb10Shopper) {
+	t.Helper()
+	_, brandID := mlFundedBrand(t, server, email, 50000)
 	dealID := mlSkuDeal(t, server, brandID, 200, 100000)
-	sh := reb10Shoppers(t, server, dealID, 2)
-	fbHousehold(t, server, sh[0].id, sh[1].id)
+	return dealID, reb10Shoppers(t, server, dealID, 2)
+}
+
+func fbAcceptAll(t *testing.T, server *Server, dealID int, sh []reb10Shopper) {
+	t.Helper()
 	for _, s := range sh {
 		if code, body := reb10Accept(server, dealID, s); code != 201 {
 			t.Fatalf("accept: %d %v", code, body)
 		}
 	}
+}
+
+func fbRebatesPaid(t *testing.T, server *Server, dealID int) int {
+	t.Helper()
+	return mlCount(t, server, "SELECT COUNT(*) FROM brand_transactions WHERE deal_id = ? AND type = 'rebate_paid'", dealID)
+}
+
+// 1. One purchase, one claim: a housemate's retaken photo of one paper
+// receipt (new bytes) never pays a second acceptance.
+func TestFable_RephotoOfOnePurchasePaysOnce(t *testing.T) {
+	server := newTestServer(t)
+	enhanced := fbStubScan(server)
+	dealID, sh := fbTwoShoppers(t, server, "rephoto@fb.com")
+	fbHousehold(t, server, sh[0].id, sh[1].id)
+	fbAcceptAll(t, server, dealID, sh)
 	if out := fbScan(server, sh[0].cookies, "paper-receipt-photo-1", 0); out["_code"] != float64(201) {
 		t.Fatalf("scan 1 = %v", out)
 	}
 	r1 := <-enhanced
-	fbLine(t, server, r1, "ACME ORGANIC MILK", 399)
+	fbPaperReceipt(t, server, r1)
 	if n := server.verifySwapPurchases(sh[0].id, r1); n != 1 {
 		t.Fatalf("first photo verified %d, want 1", n)
 	}
@@ -83,12 +109,36 @@ func TestFable_RephotoOfOnePurchasePaysOnce(t *testing.T) {
 		t.Fatalf("scan 2 = %v", out)
 	}
 	r2 := <-enhanced
-	fbLine(t, server, r2, "ACME ORGANIC MILK", 399)
+	fbPaperReceipt(t, server, r2)
 	if n := server.verifySwapPurchases(sh[1].id, r2); n != 0 {
 		t.Fatalf("a retaken photo of the same purchase verified %d", n)
 	}
-	if paid := mlCount(t, server, "SELECT COUNT(*) FROM brand_transactions WHERE deal_id = ? AND type = 'rebate_paid'", dealID); paid != 1 {
+	if paid := fbRebatesPaid(t, server, dealID); paid != 1 {
 		t.Fatalf("one purchase paid %d rebates", paid)
+	}
+}
+
+// The rule is per household: two households whose receipts happen to share
+// date, total, line and price each bought their own.
+func TestFable_TwoHouseholdsWithTheSamePurchaseFactsEachPay(t *testing.T) {
+	server := newTestServer(t)
+	enhanced := fbStubScan(server)
+	dealID, sh := fbTwoShoppers(t, server, "twohouseholds@fb.com")
+	fbHousehold(t, server, sh[0].id)
+	fbHousehold(t, server, sh[1].id)
+	fbAcceptAll(t, server, dealID, sh)
+	for i, s := range sh {
+		if out := fbScan(server, s.cookies, fmt.Sprintf("own-receipt-%d", i), 0); out["_code"] != float64(201) {
+			t.Fatalf("scan %d = %v", i, out)
+		}
+		r := <-enhanced
+		fbPaperReceipt(t, server, r)
+		if n := server.verifySwapPurchases(s.id, r); n != 1 {
+			t.Fatalf("household %d's own receipt verified %d, want 1", i, n)
+		}
+	}
+	if paid := fbRebatesPaid(t, server, dealID); paid != 2 {
+		t.Fatalf("two households' purchases paid %d rebates, want 2", paid)
 	}
 }
 
@@ -96,51 +146,106 @@ func TestFable_RephotoOfOnePurchasePaysOnce(t *testing.T) {
 func TestFable_TwoUnitsOnOneReceiptPayTwice(t *testing.T) {
 	server := newTestServer(t)
 	enhanced := fbStubScan(server)
-	_, brandID := mlFundedBrand(t, server, "twounits@fb.com", 50000)
-	dealID := mlSkuDeal(t, server, brandID, 200, 100000)
-	sh := reb10Shoppers(t, server, dealID, 2)
+	dealID, sh := fbTwoShoppers(t, server, "twounits@fb.com")
 	fbHousehold(t, server, sh[0].id, sh[1].id)
-	for _, s := range sh {
-		reb10Accept(server, dealID, s)
-	}
+	fbAcceptAll(t, server, dealID, sh)
 	if out := fbScan(server, sh[0].cookies, "two-units", 0); out["_code"] != float64(201) {
 		t.Fatalf("scan = %v", out)
 	}
 	r := <-enhanced
-	fbLine(t, server, r, "ACME ORGANIC MILK", 399)
+	fbPaperReceipt(t, server, r)
 	fbLine(t, server, r, "ACME ORGANIC MILK", 399)
 	if n := server.verifySwapPurchases(sh[0].id, r); n != 2 {
 		t.Fatalf("two printed units verified %d, want 2", n)
 	}
 }
 
-func TestFable_IdenticalPhotoAfterLeavingHouseholdPaysOnce(t *testing.T) {
+// A housemate who leaves cannot claim the household's purchase again from
+// their new household, with the same photo or a new one.
+func TestFable_PhotoAfterLeavingHouseholdPaysOnce(t *testing.T) {
+	for _, photo := range []string{"one-photo", "another-photo"} {
+		t.Run(photo, func(t *testing.T) {
+			server := newTestServer(t)
+			enhanced := fbStubScan(server)
+			dealID, sh := fbTwoShoppers(t, server, photo+"@fb.com")
+			fbHousehold(t, server, sh[0].id, sh[1].id)
+			fbAcceptAll(t, server, dealID, sh)
+			if out := fbScan(server, sh[0].cookies, "one-photo", 0); out["_code"] != float64(201) {
+				t.Fatalf("scan 1 = %v", out)
+			}
+			r1 := <-enhanced
+			fbPaperReceipt(t, server, r1)
+			if n := server.verifySwapPurchases(sh[0].id, r1); n != 1 {
+				t.Fatalf("first photo verified %d, want 1", n)
+			}
+			if rr := doRequest(server.handleLeaveHousehold, "POST", "/api/settings/leave-household", nil, sh[1].cookies); rr.Code != 200 {
+				t.Fatalf("leave: %d %s", rr.Code, rr.Body.String())
+			}
+			// The same bytes may be answered as the stored receipt; a new
+			// photo is read, and its purchase is the household's.
+			if out := fbScan(server, sh[1].cookies, photo, 0); out["action"] != "receipt_duplicate" {
+				if out["_code"] != float64(201) {
+					t.Fatalf("scan after leaving = %v", out)
+				}
+				r2 := <-enhanced
+				fbPaperReceipt(t, server, r2)
+				if n := server.verifySwapPurchases(sh[1].id, r2); n != 0 {
+					t.Fatalf("the household's purchase verified %d more after a housemate left", n)
+				}
+			}
+			if paid := fbRebatesPaid(t, server, dealID); paid != 1 {
+				t.Fatalf("one purchase paid %d rebates", paid)
+			}
+		})
+	}
+}
+
+// Two photos of one purchase proven at the same moment take turns: the
+// second claim waits for the first and then sees it.
+func TestFable_ConcurrentClaimsOnOnePurchaseTakeTurns(t *testing.T) {
 	server := newTestServer(t)
 	enhanced := fbStubScan(server)
-	_, brandID := mlFundedBrand(t, server, "leave@fb.com", 50000)
-	dealID := mlSkuDeal(t, server, brandID, 200, 100000)
-	sh := reb10Shoppers(t, server, dealID, 2)
+	dealID, sh := fbTwoShoppers(t, server, "race@fb.com")
 	fbHousehold(t, server, sh[0].id, sh[1].id)
-	for _, s := range sh {
-		reb10Accept(server, dealID, s)
+	fbAcceptAll(t, server, dealID, sh)
+	var receipts, lines []int
+	for i, s := range sh {
+		if out := fbScan(server, s.cookies, fmt.Sprintf("race-photo-%d", i), 0); out["_code"] != float64(201) {
+			t.Fatalf("scan %d = %v", i, out)
+		}
+		r := <-enhanced
+		receipts = append(receipts, r)
+		lines = append(lines, fbPaperReceipt(t, server, r))
 	}
-	if out := fbScan(server, sh[0].cookies, "one-photo", 0); out["_code"] != float64(201) {
-		t.Fatalf("scan 1 = %v", out)
+	ev0, ev1 := mlEventID(t, server, dealID, sh[0].id), mlEventID(t, server, dealID, sh[1].id)
+
+	// The first claim is being written and has not committed.
+	tx, err := server.db.Begin()
+	if err != nil {
+		t.Fatal(err)
 	}
-	r1 := <-enhanced
-	fbLine(t, server, r1, "ACME ORGANIC MILK", 399)
-	server.verifySwapPurchases(sh[0].id, r1)
-	if rr := doRequest(server.handleLeaveHousehold, "POST", "/api/settings/leave-household", nil, sh[1].cookies); rr.Code != 200 {
-		t.Fatalf("leave: %d %s", rr.Code, rr.Body.String())
+	defer tx.Rollback()
+	if err := lockPurchaseClaims(tx, receipts[0], lines[0]); err != nil {
+		t.Fatalf("lock: %v", err)
 	}
-	out := fbScan(server, sh[1].cookies, "one-photo", 0)
-	if out["action"] != "receipt_duplicate" {
-		r2 := <-enhanced
-		fbLine(t, server, r2, "ACME ORGANIC MILK", 399)
-		server.verifySwapPurchases(sh[1].id, r2)
+	if _, err := tx.Exec(`INSERT INTO swap_claims (receipt_id, swap_event_id, deal_id, user_id, status, verified_at, line_item_id, line_proof)
+		VALUES (?, ?, ?, ?, 'verified', NOW(), ?, 1)`, receipts[0], ev0, dealID, sh[0].id, lines[0]); err != nil {
+		t.Fatalf("first claim: %v", err)
 	}
-	if paid := mlCount(t, server, "SELECT COUNT(*) FROM brand_transactions WHERE deal_id = ? AND type = 'rebate_paid'", dealID); paid > 1 {
-		t.Fatalf("the same photo paid %d rebates after a housemate left", paid)
+	second := make(chan int64, 1)
+	go func() {
+		n, err := server.recordVerifiedClaim(receipts[1], ev1, dealID, sh[1].id, "2099-01-01 00:00:00", lines[1])
+		if err != nil {
+			t.Errorf("second claim: %v", err)
+		}
+		second <- n
+	}()
+	time.Sleep(300 * time.Millisecond)
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if n := <-second; n != 0 {
+		t.Fatalf("the second photo of one purchase wrote %d claims while the first was in flight", n)
 	}
 }
 

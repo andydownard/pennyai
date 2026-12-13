@@ -635,20 +635,44 @@ func (s *Server) clearListSavingTrip(userID string) error {
 	return tx.Commit()
 }
 
-// samePurchaseClaimedSQL is true when the line lineExpr on receipt
-// receiptExpr is a purchase another receipt already proved (Fable re-check
-// item 1): a different receipt with the same purchase date and total holds a
-// verified claim on a line with the same printed text (letters and digits)
-// and price. A retaken photo of one paper receipt has new bytes, so image
-// dedupe misses it; this catches it, for any user, before and after deploy.
-// A receipt without a date or a total is never matched this way.
-func samePurchaseClaimedSQL(receiptExpr, lineExpr string) string {
-	return fmt.Sprintf(`EXISTS (SELECT 1 FROM receipts nr JOIN receipt_line_items nl ON nl.id = %[2]s AND nl.receipt_id = nr.id
+// condenseSQL is condense in SQL: col lowercased, letters and digits only.
+func condenseSQL(col string) string {
+	return "regexp_replace(lower(" + col + "), '[^a-z0-9]', '', 'g')"
+}
+
+// samePurchaseClaimedSQL is true when line lineExpr of receipt receiptExpr,
+// offered as proof of acceptance eventExpr, is a purchase the household
+// already claimed (Fable re-check item 1): another receipt with the same
+// purchase date and total holds a verified claim on a line with the same
+// printed text (letters and digits) and price, and that receipt was scanned
+// by this receipt's scanner, in this receipt's household, or in the
+// household of the trip holding the acceptance (so a housemate who leaves
+// cannot claim the household's purchase again). A retaken photo has new
+// bytes, so image dedupe misses it; this catches it. A receipt without a
+// date or a total is never matched this way. Two households may each claim
+// one paper receipt (Andy decides). Placeholders, in order: receipt, line,
+// acceptance. Run it after lockPurchaseClaims.
+func samePurchaseClaimedSQL(receiptExpr, lineExpr, eventExpr string) string {
+	return `EXISTS (SELECT 1 FROM receipts nr JOIN receipt_line_items nl ON nl.receipt_id = nr.id
 		JOIN receipts orr ON orr.id <> nr.id AND orr.transaction_date = nr.transaction_date AND orr.total_cents = nr.total_cents
 		JOIN swap_claims oc ON oc.receipt_id = orr.id AND oc.status = 'verified'
 		JOIN receipt_line_items ol ON ol.id = oc.line_item_id AND ol.price_cents = nl.price_cents
-		  AND regexp_replace(lower(ol.raw_text), '[^a-z0-9]', '', 'g') = regexp_replace(lower(nl.raw_text), '[^a-z0-9]', '', 'g')
-		WHERE nr.id = %[1]s AND nr.transaction_date <> '' AND nr.total_cents > 0)`, receiptExpr, lineExpr)
+		  AND ` + condenseSQL("ol.raw_text") + ` = ` + condenseSQL("nl.raw_text") + `
+		WHERE nr.id = ` + receiptExpr + ` AND nl.id = ` + lineExpr + `
+		  AND nr.transaction_date <> '' AND nr.total_cents > 0
+		  AND (orr.user_id = nr.user_id OR orr.household_id = nr.household_id
+		       OR orr.household_id = (SELECT pt.household_id FROM trip_swaps pts JOIN trips pt ON pt.id = pts.trip_id
+		                              WHERE pts.swap_event_id = ` + eventExpr + `)))`
+}
+
+// lockPurchaseClaims makes, inside tx, claims on one purchase (the receipt's
+// date and total, the line's printed text and price) take turns, so two
+// photos of one receipt proven at the same moment cannot both find no claim
+// (samePurchaseClaimedSQL). Take it before any other lock of the claim.
+func lockPurchaseClaims(tx dbExecer, receiptID, lineItemID int) error {
+	_, err := tx.Exec(`SELECT pg_advisory_xact_lock(hashtext('purchase:' || r.transaction_date || ':' || r.total_cents || ':' || li.price_cents || ':' || `+condenseSQL("li.raw_text")+`))
+		FROM receipts r JOIN receipt_line_items li ON li.receipt_id = r.id WHERE r.id = ? AND li.id = ?`, receiptID, lineItemID)
+	return err
 }
 
 // deleteListItemsSavingTrip runs deleteSQL (a DELETE FROM list_items ...
