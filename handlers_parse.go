@@ -533,7 +533,8 @@ func (s *Server) handleReceiptScan(w http.ResponseWriter, session Session, image
 	var checkedItems []ListItem
 	for _, matchName := range matchedNames {
 		for _, item := range currentItems {
-			if strings.EqualFold(item.Name, matchName) && !item.Checked {
+			// The model saw (and answers with) the prompt form of each name.
+			if strings.EqualFold(promptField(item.Name, receiptPromptNameMax), matchName) && !item.Checked {
 				s.db.Exec("UPDATE list_items SET checked = 1, checked_by = ?, checked_at = CURRENT_TIMESTAMP WHERE id = ? AND checked = 0", session.UserID, item.ID)
 				recordModification(s.db, item.ID, session.UserID, "checked", "receipt scan", "app")
 				item.Checked = true

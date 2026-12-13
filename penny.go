@@ -794,6 +794,10 @@ Return ONLY JSON, no markdown.`+injectionBoundaryNotice, listContext.String(), n
 	return &cmd, nil
 }
 
+// receiptPromptNameMax caps each list name in the receipt prompt. The model
+// answers with names in that promptField form, so matching uses it too.
+const receiptPromptNameMax = 100
+
 // parseReceiptWithClaude extracts item names from a receipt photo and cross-references
 // them against the user's current shopping list. Returns matched item names.
 // Also performs AI forgery detection — returns empty results if the image is likely fake.
@@ -806,7 +810,7 @@ func parseReceiptWithClaude(apiKey string, images []string, currentItems []ListI
 		if len(listNames) >= receiptListMaxEntries {
 			break
 		}
-		entry := promptField(item.Name, 100)
+		entry := promptField(item.Name, receiptPromptNameMax)
 		if entry == "" {
 			continue
 		}
