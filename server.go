@@ -506,6 +506,7 @@ func main() {
 	http.HandleFunc("/brand/funding", server.handleBrandFunding)
 	http.HandleFunc("/brand/statement", server.handleBrandStatement)
 	http.HandleFunc("/brand/deposit", server.handleBrandDeposit)
+	http.HandleFunc("/brand/deposit-status", server.handleBrandDepositStatus)
 	http.HandleFunc("/brand/export", server.handleBrandExport)
 	http.HandleFunc("/brand/stripe-webhook", server.handleStripeWebhook)
 	http.HandleFunc("/brand/unsubscribe", server.handleBrandUnsubscribe)
