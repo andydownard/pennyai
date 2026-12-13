@@ -179,6 +179,10 @@ func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if cookie, err := r.Cookie("session"); err == nil {
+		// A signed-out phone gets no household nudges.
+		if session, ok := s.sessions.GetSession(cookie.Value); ok {
+			s.forgetNudgeDevices(session.UserID)
+		}
 		s.sessions.DeleteSession(cookie.Value)
 	}
 
