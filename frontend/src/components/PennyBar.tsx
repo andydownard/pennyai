@@ -119,6 +119,18 @@ const actionBtnStyle: React.CSSProperties = {
   display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
 }
 
+// A brand choice: the same 44 x 44 px hit area around a pill as the action buttons (FIX_LIST row 44).
+const quietPill: React.CSSProperties = { background: 'transparent', color: 'var(--text)', border: '1px solid var(--border)' }
+function Chip({ onClick, ariaLabel, pad, pill, children }: {
+  onClick: () => void; ariaLabel?: string; pad: string; pill?: React.CSSProperties; children: React.ReactNode
+}) {
+  return (
+    <button onClick={onClick} aria-label={ariaLabel} style={{ ...actionBtnStyle, margin: '-6px 0' }}>
+      <span style={{ ...btnStyle, display: 'inline-block', padding: pad, whiteSpace: 'nowrap', ...pill }}>{children}</span>
+    </button>
+  )
+}
+
 const chatBarStyle: React.CSSProperties = {
   flexShrink: 0,
   padding: '6px 6px 6px 2px',
@@ -141,7 +153,7 @@ const chatInputStyle: React.CSSProperties = {
 
 const chatSendStyle = (active: boolean): React.CSSProperties => ({
   ...layout.rowCenter,
-  flexShrink: 0, width: '40px', height: '40px', borderRadius: '50%',
+  flexShrink: 0, width: '44px', height: '44px', borderRadius: '50%',
   backgroundColor: 'transparent', color: active ? 'var(--brand)' : 'var(--text-secondary)',
   border: 'none', cursor: active ? 'pointer' : 'default',
   transition: 'color 0.15s',
@@ -259,13 +271,14 @@ export function PennyBar({
         {hasDisambig && (() => {
           const d = disambig[disambigIndex]
           const isAuto = d.auto_assigned && !showAltsForAuto
+          const pad = keyboardOpen ? '4px 10px' : '5px 12px'
           return (
             <div style={{ position: 'relative' }}>
               <div style={{ display: 'flex', flexWrap: 'nowrap', overflowX: 'auto', gap: '6px', padding: keyboardOpen ? `4px 12px 6px ${indent(18)}px` : `4px 16px 10px ${indent(28)}px`, WebkitOverflowScrolling: 'touch' as any, scrollbarWidth: 'none' as any, msOverflowStyle: 'none' as any }}>
                 {isAuto ? (
                   <>
-                    <button onClick={() => { setShowAltsForAuto(false); onBrandPick(d.current_brand) }} style={{ ...btnStyle, padding: keyboardOpen ? '4px 10px' : '5px 12px', flexShrink: 0 }}>OK</button>
-                    <button onClick={() => setShowAltsForAuto(true)} style={{ ...btnStyle, background: 'transparent', color: 'var(--text)', border: '1px solid var(--border)', padding: keyboardOpen ? '4px 10px' : '5px 12px', flexShrink: 0 }}>Change</button>
+                    <Chip onClick={() => { setShowAltsForAuto(false); onBrandPick(d.current_brand) }} pad={pad}>OK</Chip>
+                    <Chip onClick={() => setShowAltsForAuto(true)} pad={pad} pill={quietPill}>Change</Chip>
                     {disambig.length > 1 && (
                       <span style={{ fontFamily: FONT, fontSize: '0.8125rem', color: 'var(--text-secondary)', alignSelf: 'center', paddingLeft: '4px', flexShrink: 0 }}>{disambigIndex + 1}/{disambig.length}</span>
                     )}
@@ -273,17 +286,14 @@ export function PennyBar({
                 ) : (
                   <>
                     {d.current_brand && !d.alternatives.includes(d.current_brand) && (
-                      <button onClick={() => { setShowAltsForAuto(false); onBrandPick(d.current_brand) }} style={{ ...btnStyle, padding: keyboardOpen ? '4px 10px' : '5px 12px', flexShrink: 0, boxShadow: '0 0 0 2px var(--brand)' }}>{d.current_brand}</button>
+                      <Chip onClick={() => { setShowAltsForAuto(false); onBrandPick(d.current_brand) }} pad={pad} pill={{ boxShadow: '0 0 0 2px var(--brand)' }}>{d.current_brand}</Chip>
                     )}
                     {d.alternatives.filter(a => a !== '').map((alt, i) => (
-                      <button key={i} onClick={() => { setShowAltsForAuto(false); onBrandPick(alt) }} style={{
-                        ...btnStyle,
-                        padding: keyboardOpen ? '4px 10px' : '5px 12px',
-                        flexShrink: 0,
-                        ...(alt === d.current_brand ? { boxShadow: '0 0 0 2px var(--brand)' } : { background: 'transparent', color: 'var(--text)', border: '1px solid var(--border)' }),
-                      }}>{alt}</button>
+                      <Chip key={i} onClick={() => { setShowAltsForAuto(false); onBrandPick(alt) }} pad={pad}
+                        pill={alt === d.current_brand ? { boxShadow: '0 0 0 2px var(--brand)' } : quietPill}>{alt}</Chip>
                     ))}
-                    <button onClick={() => { setShowAltsForAuto(false); onSkipDisambig() }} aria-label="Skip brand selection" style={{ ...btnStyle, background: 'transparent', color: 'var(--text-secondary)', border: '1px solid var(--border)', padding: keyboardOpen ? '4px 10px' : '5px 12px', flexShrink: 0 }}>Skip</button>
+                    <Chip onClick={() => { setShowAltsForAuto(false); onSkipDisambig() }} ariaLabel="Skip brand selection" pad={pad}
+                      pill={{ ...quietPill, color: 'var(--text-secondary)' }}>Skip</Chip>
                     {disambig.length > 1 && !keyboardOpen && (
                       <span style={{ fontFamily: FONT, fontSize: '0.8125rem', color: 'var(--text-secondary)', alignSelf: 'center', paddingLeft: '4px', flexShrink: 0 }}>{disambigIndex + 1}/{disambig.length}</span>
                     )}
@@ -306,13 +316,16 @@ export function PennyBar({
                 aria-label={`Remove image ${idx + 1}`}
                 onClick={() => onRemoveImage(idx)}
                 style={{
-                  position: 'absolute', top: '-6px', right: '-6px',
-                  width: '18px', height: '18px', borderRadius: '50%',
-                  backgroundColor: 'var(--text)', color: '#fff', border: 'none',
-                  fontSize: FONT_2XS, lineHeight: '18px', textAlign: 'center',
+                  position: 'absolute', top: '-12px', right: '-12px',
+                  width: '44px', height: '44px', background: 'transparent', border: 'none',
+                  display: 'flex', alignItems: 'center', justifyContent: 'center',
                   cursor: 'pointer', padding: 0,
                 }}
-              >×</button>
+              ><span aria-hidden="true" style={{
+                width: '22px', height: '22px', borderRadius: '50%',
+                backgroundColor: 'var(--text)', color: '#fff',
+                fontSize: FONT_2XS, lineHeight: '22px', textAlign: 'center',
+              }}>×</span></button>
             </div>
           ))}
         </div>
@@ -325,7 +338,7 @@ export function PennyBar({
             title="Take photo"
             aria-label="Take photo with camera"
             onClick={() => onOpenCamera()}
-            style={{ ...btnUtils.icon, flexShrink: 0, width: '40px', height: '44px', minWidth: 'auto', minHeight: 'auto' }}
+            style={{ ...btnUtils.icon, flexShrink: 0, width: '44px', height: '44px', minWidth: 'auto', minHeight: 'auto' }}
           >
             <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="var(--brand)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
               <path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/>
@@ -336,7 +349,7 @@ export function PennyBar({
             title="Add from photo library"
             aria-label="Add from photo library"
             onClick={() => onAddPhoto()}
-            style={{ ...btnUtils.icon, flexShrink: 0, width: '36px', height: '44px', minWidth: 'auto', minHeight: 'auto' }}
+            style={{ ...btnUtils.icon, flexShrink: 0, width: '44px', height: '44px', minWidth: 'auto', minHeight: 'auto' }}
           >
             <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="var(--brand)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
               <rect x="3" y="3" width="18" height="18" rx="2" ry="2"/>
@@ -375,7 +388,7 @@ export function PennyBar({
                 <svg
                   width="36" height="36"
                   viewBox="0 0 36 36"
-                  style={{ position: 'absolute', top: '2px', left: '2px', pointerEvents: 'none' }}
+                  style={{ position: 'absolute', top: '4px', left: '4px', pointerEvents: 'none' }}
                 >
                   <circle
                     cx="18" cy="18" r="15"

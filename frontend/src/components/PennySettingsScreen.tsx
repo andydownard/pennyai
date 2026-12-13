@@ -69,7 +69,7 @@ export function PennySettings({
               <div style={{ fontFamily: FONT, fontSize: FONT_SM, color: 'var(--text)' }}>Learn from my choices</div>
               <div style={{ fontFamily: FONT, fontSize: '0.8125rem', color: 'var(--text-secondary)', marginTop: '1px' }}>Penny remembers your brand preferences over time</div>
             </div>
-            <ToggleSwitch value={pennyAutotune} onChange={onAutotuneToggle} />
+            <ToggleSwitch value={pennyAutotune} onChange={onAutotuneToggle} label="Learn from my choices" />
           </div>
 
           {/* Reorder list by how I shop toggle */}
@@ -81,7 +81,7 @@ export function PennySettings({
               <div style={{ fontFamily: FONT, fontSize: FONT_SM, color: 'var(--text)' }}>Reorder list by how I shop</div>
               <div style={{ fontFamily: FONT, fontSize: '0.8125rem', color: 'var(--text-secondary)', marginTop: '1px' }}>Penny learns your aisle pattern at each store</div>
             </div>
-            <ToggleSwitch value={storeOrderEnabled} onChange={onStoreOrderToggle} />
+            <ToggleSwitch value={storeOrderEnabled} onChange={onStoreOrderToggle} label="Reorder list by how I shop" />
           </div>
 
           {/* Allergies and diets (G30): the same sheet as Penny's onboarding question */}

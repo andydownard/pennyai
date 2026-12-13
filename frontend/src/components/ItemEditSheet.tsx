@@ -38,7 +38,7 @@ interface ItemEditSheetProps {
     sheetButton: React.CSSProperties
     sheetDeleteBtn: React.CSSProperties
   }
-  ToggleSwitch: React.ComponentType<{ value: boolean; onChange: () => void; label?: string }>
+  ToggleSwitch: React.ComponentType<{ value: boolean; onChange: () => void; label: string }>
   QuantityControl: React.ComponentType<{ value: number; onChange: (v: number) => void }>
 }
 
@@ -197,6 +197,7 @@ export function ItemEditSheet({
             <ToggleSwitch
               value={item.claimed_by_id === currentUserId}
               onChange={() => onClaim(item.id)}
+              label="I'll get it"
             />
           )}
         </div>

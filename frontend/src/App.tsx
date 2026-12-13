@@ -251,13 +251,13 @@ function QuantityControl({ value, onChange }: {
       <button
         onClick={() => onChange(Math.max(1, value - 1))}
         aria-label={`Decrease quantity, currently ${value}`}
-        style={{ ...buttons.reset, ...layout.rowCenter, width: '38px', height: '42px', fontSize: FONT_LG, color: 'var(--brand)' }}
+        style={{ ...buttons.reset, ...layout.rowCenter, width: '44px', height: '44px', fontSize: FONT_LG, color: 'var(--brand)' }}
       >−</button>
       <span aria-live="polite" aria-atomic="true" style={{ fontFamily: FONT, fontSize: FONT_MD, fontWeight: 600, color: 'var(--text)', minWidth: '24px', textAlign: 'center' }}>{value}</span>
       <button
         onClick={() => onChange(value + 1)}
         aria-label={`Increase quantity, currently ${value}`}
-        style={{ ...buttons.reset, ...layout.rowCenter, width: '38px', height: '42px', fontSize: FONT_LG, color: 'var(--brand)' }}
+        style={{ ...buttons.reset, ...layout.rowCenter, width: '44px', height: '44px', fontSize: FONT_LG, color: 'var(--brand)' }}
       >+</button>
     </div>
   )

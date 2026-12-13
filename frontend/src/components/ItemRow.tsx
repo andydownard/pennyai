@@ -76,6 +76,7 @@ const styles = {
     ...layout.row,
     padding: '12px 8px 12px 14px',
     flexShrink: 0,
+    minWidth: '44px',
     minHeight: '44px',
   } as React.CSSProperties,
 
