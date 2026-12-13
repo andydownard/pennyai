@@ -555,6 +555,7 @@ var accountPurgeSQL = []string{
 	// What Penny learned, and what the person told us.
 	"DELETE FROM user_signals WHERE user_id = ?",
 	"DELETE FROM penny_learnings WHERE scope = 'user' AND scope_id = ?",
+	"DELETE FROM learning_forgotten WHERE user_id = ?",
 	"DELETE FROM penny_context_cache WHERE user_id = ?",
 	"DELETE FROM brand_choices WHERE user_id = ?",
 	"DELETE FROM brand_preferences WHERE user_id = ?",

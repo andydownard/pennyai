@@ -810,6 +810,7 @@ func adFullAccount(t *testing.T, server *Server, userID, otherID string) (keptRe
 	adExec(t, server, "INSERT INTO inbound_emails (user_id, message_key) VALUES (?, 'm1')", userID)
 	adExec(t, server, "INSERT INTO user_signals (user_id, signal) VALUES (?, 'item_added')", userID)
 	adExec(t, server, "INSERT INTO penny_learnings (scope, scope_id, key, value) VALUES ('user', ?, 'shop_day', 'Thursday')", userID)
+	adExec(t, server, "INSERT INTO learning_forgotten (user_id, fact) VALUES (?, 'brand:milk')", userID)
 	adExec(t, server, "INSERT INTO penny_context_cache (user_id) VALUES (?)", userID)
 	adExec(t, server, `INSERT INTO user_dietary_profiles (user_id, allergens) VALUES (?, '["shellfish"]'::jsonb)`, userID)
 	adExec(t, server, "INSERT INTO department_order_events (user_id, department) VALUES (?, 'Dairy')", userID)
@@ -881,6 +882,7 @@ func TestAccountPurge_After30DaysKeepsOnlyMoneyRecords(t *testing.T) {
 		"SELECT COUNT(*) FROM inbound_emails WHERE user_id = ?",
 		"SELECT COUNT(*) FROM user_signals WHERE user_id = ?",
 		"SELECT COUNT(*) FROM penny_learnings WHERE scope = 'user' AND scope_id = ?",
+		"SELECT COUNT(*) FROM learning_forgotten WHERE user_id = ?",
 		"SELECT COUNT(*) FROM penny_context_cache WHERE user_id = ?",
 		"SELECT COUNT(*) FROM user_dietary_profiles WHERE user_id = ?",
 		"SELECT COUNT(*) FROM department_order_events WHERE user_id = ?",
