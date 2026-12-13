@@ -223,6 +223,95 @@ func TestAdminFeedback_NeverTouchesRepoContents(t *testing.T) {
 	}
 }
 
+// countIssuePOSTs counts the GitHub issues the server tried to open.
+func countIssuePOSTs(rec *ghRecorder) int {
+	n := 0
+	for _, r := range rec.snapshot() {
+		if strings.HasSuffix(r.Path, "/issues") && r.Method == http.MethodPost {
+			n++
+		}
+	}
+	return n
+}
+
+// replayFeedback sends the same feedback twice at once and once more after, and checks
+// the server kept one row, opened one issue, and answered every call with the same id.
+func replayFeedback(t *testing.T, server *Server, rec *ghRecorder, handler http.HandlerFunc, path, table string, cookie *http.Cookie) {
+	t.Helper()
+	body := map[string]string{"body": "Please add a pantry list.", "type": "feature", "urgency": "high"}
+	ids := make([]float64, 3)
+	codes := make([]int, 3)
+	var wg sync.WaitGroup
+	for i := 0; i < 2; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			rr := doRequest(handler, "POST", path, body, []*http.Cookie{cookie})
+			codes[i] = rr.Code
+			ids[i], _ = parseJSON(rr)["id"].(float64)
+		}(i)
+	}
+	wg.Wait()
+	rr := doRequest(handler, "POST", path, body, []*http.Cookie{cookie})
+	codes[2] = rr.Code
+	ids[2], _ = parseJSON(rr)["id"].(float64)
+
+	for i, c := range codes {
+		if c != http.StatusCreated && c != http.StatusOK {
+			t.Errorf("call %d: status %d, want 201 or 200", i, c)
+		}
+	}
+	if ids[0] == 0 || ids[0] != ids[1] || ids[0] != ids[2] {
+		t.Errorf("replays answered different ids: %v", ids)
+	}
+	waitForGitHub(t, server, rec, table, int64(ids[0]))
+	time.Sleep(200 * time.Millisecond)
+
+	var n int
+	server.db.QueryRow("SELECT COUNT(*) FROM " + table).Scan(&n)
+	if n != 1 {
+		t.Errorf("%s has %d rows after three identical submissions, want 1", table, n)
+	}
+	if got := countIssuePOSTs(rec); got != 1 {
+		t.Errorf("opened %d GitHub issues, want 1", got)
+	}
+}
+
+// Idempotency: identical admin feedback, sent twice at once and again, is one row and one issue.
+func TestAdminFeedback_ReplayIsOneRowOneIssue(t *testing.T) {
+	server := newTestServer(t)
+	rec := installGHRecorder(t, server)
+	cookie := loginAdmin(t, server)
+	replayFeedback(t, server, rec, server.handleFeedbackRoutes, "/api/feedback", "feedback_requests", cookie)
+}
+
+// Idempotency: identical brand feedback, sent twice at once and again, is one row and one issue.
+func TestBrandFeedback_ReplayIsOneRowOneIssue(t *testing.T) {
+	server := newTestServer(t)
+	rec := installGHRecorder(t, server)
+	cookie, _ := brandRegister(t, server, "replay@brand.com", "password1234", "ReplayCo")
+	replayFeedback(t, server, rec, server.handleBrandFeedback, "/brand/feedback", "brand_feedback_requests", cookie)
+}
+
+// Negative: different text from the same account is a new item, not a replay.
+func TestAdminFeedback_DifferentTextIsNewRow(t *testing.T) {
+	server := newTestServer(t)
+	installGHRecorder(t, server)
+	cookie := loginAdmin(t, server)
+	for _, text := range []string{"First idea.", "Second idea."} {
+		rr := doRequest(server.handleFeedbackRoutes, "POST", "/api/feedback",
+			map[string]string{"body": text}, []*http.Cookie{cookie})
+		if rr.Code != http.StatusCreated {
+			t.Fatalf("%q: status %d", text, rr.Code)
+		}
+	}
+	var n int
+	server.db.QueryRow("SELECT COUNT(*) FROM feedback_requests").Scan(&n)
+	if n != 2 {
+		t.Errorf("want 2 rows, got %d", n)
+	}
+}
+
 func TestBrandFeedback_RequiresBrandSession(t *testing.T) {
 	server := newTestServer(t)
 	rec := installGHRecorder(t, server)
