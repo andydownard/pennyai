@@ -752,6 +752,8 @@ func TestRecordSignal(t *testing.T) {
 
 func TestUpdateLearning(t *testing.T) {
 	server := newTestServer(t)
+	// A user fact is written only for an existing user with learning on.
+	server.db.Exec("INSERT INTO users (id) VALUES ('user-1')")
 
 	// First insert
 	server.updateLearning("user", "user-1", "shopping_frequency", "weekly", 0.7)

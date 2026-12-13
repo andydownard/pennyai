@@ -86,6 +86,10 @@ func initDB(db *sql.DB) error {
 	} {
 		addColumnIfNotExists(db, "users", c.col, c.def)
 	}
+	// "Show sponsored deals" is on by default (owner decision 2026-12-13).
+	if err := sponsoredDealsDefaultOn(db); err != nil {
+		return fmt.Errorf("sponsored deals default: %w", err)
+	}
 
 	// One Clerk identity maps to at most one local user. A PARTIAL unique index
 	// (not a column UNIQUE constraint) so unlimited NULLs coexist — a column
@@ -1504,6 +1508,26 @@ func initDB(db *sql.DB) error {
 
 	// Saved list sharing: nullable saved_list_id on shared_links
 	addColumnIfNotExists(db, "shared_links", "saved_list_id", "INTEGER DEFAULT NULL")
+	// A list share stores a frozen copy of the items at share time. NULL on
+	// links made before the copy existed; those no longer show a list.
+	addColumnIfNotExists(db, "shared_links", "snapshot_json", "TEXT DEFAULT NULL")
+	// The item revision (name and brand) an offer was made on; see
+	// offerItemKey. NULL on older offers, which restore and accept refuse.
+	addColumnIfNotExists(db, "swap_events", "item_key", "TEXT DEFAULT NULL")
+	if err := expireShareLinkInvites(db); err != nil {
+		return fmt.Errorf("expiring share link invites: %w", err)
+	}
+
+	// Facts a shopper told Penny to forget. The learning job never writes a
+	// forgotten fact back. fact is a penny_learnings key or "brand:<category>".
+	if _, err := db.Exec(`CREATE TABLE IF NOT EXISTS learning_forgotten (
+		user_id    TEXT NOT NULL,
+		fact       TEXT NOT NULL,
+		created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+		PRIMARY KEY (user_id, fact)
+	)`); err != nil {
+		return fmt.Errorf("creating learning_forgotten table: %w", err)
+	}
 
 	// Backfill emojis for existing items
 	backfillItemEmojis(db)

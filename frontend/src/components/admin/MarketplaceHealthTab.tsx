@@ -21,7 +21,7 @@ export function MarketplaceHealthTab({ loading, data }: MarketplaceHealthTabProp
         ...metricCard, textAlign: 'center' as const, marginBottom: '20px',
         padding: '24px 16px',
       }}>
-        <div style={{ fontFamily: FONT, fontSize: '12px', color: 'var(--text-secondary)', marginBottom: '8px', textTransform: 'uppercase' as const, letterSpacing: '1px' }}>
+        <div style={{ fontFamily: FONT, fontSize: '13px', color: 'var(--text-secondary)', marginBottom: '8px', textTransform: 'uppercase' as const, letterSpacing: '1px' }}>
           Marketplace Health Index
         </div>
         <div style={{
@@ -47,7 +47,7 @@ export function MarketplaceHealthTab({ loading, data }: MarketplaceHealthTabProp
           { label: 'Balance', value: latest.balance_score },
         ].map(s => (
           <div key={s.label} style={{ ...metricCard, textAlign: 'center' as const, padding: '12px 8px' }}>
-            <div style={{ fontFamily: FONT, fontSize: '11px', color: 'var(--text-secondary)', marginBottom: '4px' }}>{s.label}</div>
+            <div style={{ fontFamily: FONT, fontSize: '13px', color: 'var(--text-secondary)', marginBottom: '4px' }}>{s.label}</div>
             <div style={{ fontFamily: FONT, fontSize: '22px', fontWeight: 700, color: healthColor(s.value) }}>
               {s.value.toFixed(0)}
             </div>
@@ -68,7 +68,7 @@ export function MarketplaceHealthTab({ loading, data }: MarketplaceHealthTabProp
           <div style={{
             display: 'grid', gridTemplateColumns: '1fr 55px 55px 55px 55px',
             gap: '4px', padding: '8px 0', borderBottom: '2px solid var(--border)',
-            fontFamily: FONT, fontSize: '10px', fontWeight: 700, color: 'var(--text-secondary)', textTransform: 'uppercase' as const,
+            fontFamily: FONT, fontSize: '13px', fontWeight: 700, color: 'var(--text-secondary)', textTransform: 'uppercase' as const,
           }}>
             <div>Date</div>
             <div style={{ textAlign: 'center' }}>Supply</div>
@@ -80,7 +80,7 @@ export function MarketplaceHealthTab({ loading, data }: MarketplaceHealthTabProp
             <div key={h.date} style={{
               display: 'grid', gridTemplateColumns: '1fr 55px 55px 55px 55px',
               gap: '4px', padding: '6px 0', borderBottom: '1px solid var(--border)',
-              fontFamily: FONT, fontSize: '12px', color: 'var(--text)',
+              fontFamily: FONT, fontSize: '13px', color: 'var(--text)',
             }}>
               <div style={{ color: 'var(--text-secondary)' }}>
                 {(() => { const d = new Date(h.date); return `${d.getMonth() + 1}/${d.getDate()}` })()}

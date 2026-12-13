@@ -11,9 +11,12 @@ import (
 // such an unresolved offer (REB-1), so every test that accepts a swap seeds one.
 func seedSwapOffer(t *testing.T, server *Server, userID string, dealID, itemID int) {
 	t.Helper()
+	// Bind the offer to the item as it stands now, as checkDealsForItems does.
+	var name, brand string
+	server.db.QueryRow("SELECT name, COALESCE(brand, '') FROM list_items WHERE id = ?", itemID).Scan(&name, &brand)
 	if _, err := server.db.Exec(
-		"INSERT INTO swap_events (user_id, deal_id, item_id, action) VALUES (?, ?, ?, 'offered')",
-		userID, dealID, itemID,
+		"INSERT INTO swap_events (user_id, deal_id, item_id, action, item_key) VALUES (?, ?, ?, 'offered', ?)",
+		userID, dealID, itemID, offerItemKey(name, brand),
 	); err != nil {
 		t.Fatalf("seedSwapOffer(%s, deal %d, item %d): %v", userID, dealID, itemID, err)
 	}

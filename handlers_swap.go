@@ -11,12 +11,19 @@ import (
 
 
 // checkDealsForItems finds the first active, un-suppressed, in-budget deal that matches
-// any of the added items. Slider/autotune settings gate whether deals are shown.
+// any of the added items. Nothing is offered unless the shopper turned on
+// "Show sponsored deals" and the deal passes swapEligible, the rule restore
+// and accept share.
 //
-//	slider 0-33 = always show, 34-66 = show if discount > $1, 67-100 = never show
-//	autotune ON: Penny decides based on accept/shown ratio (< 5% = stop showing)
+//	slider 0-33 (convenience) = show only deals worth more than $1, 34-100 (savings) = show all
+//	autotune ("Learn from my choices") ON: Penny decides based on accept/shown ratio (< 5% = stop showing)
 func (s *Server) checkDealsForItems(userID string, addedItems []ListItem) *PendingSwap {
 	if len(addedItems) == 0 {
+		return nil
+	}
+
+	viewer := loadSwapViewer(s.db, userID)
+	if !viewer.ok || !viewer.optedIn {
 		return nil
 	}
 
@@ -31,38 +38,21 @@ func (s *Server) checkDealsForItems(userID string, addedItems []ListItem) *Pendi
 		return nil
 	}
 
-	// Slider gate
-	if autotune == 1 {
-		// Autotune: stop showing if acceptance rate < 5% after 20+ offers
-		if shownCount >= 20 {
-			ratio := float64(acceptCount) / float64(shownCount)
-			if ratio < 0.05 {
-				return nil
-			}
-		}
-	} else {
-		// Manual slider: 67-100 = never show deals
-		if slider >= 67 {
+	// Autotune: stop showing if acceptance rate < 5% after 20+ offers
+	if autotune == 1 && shownCount >= 20 {
+		ratio := float64(acceptCount) / float64(shownCount)
+		if ratio < 0.05 {
 			return nil
 		}
 	}
 
 	// Session-level frequency cap: max 3 pending (offered but not acted on) swaps at a time.
 	// This prevents overwhelming users with too many swap suggestions during a single list-building session.
+	// Only offers the shopper would still see count (livePendingSwaps, the
+	// restore rule), so stale, edited or withheld offers never block new ones.
 	const maxPendingSwaps = 3
-	var pendingCount int
-	s.db.QueryRow(`
-		SELECT COUNT(*) FROM swap_events se
-		WHERE se.user_id = ? AND se.action = 'offered'
-		  AND NOT EXISTS (
-		    SELECT 1 FROM swap_events se2
-		    WHERE se2.user_id = se.user_id AND se2.deal_id = se.deal_id AND se2.item_id = se.item_id
-		      AND se2.action IN ('accepted', 'declined')
-		      AND se2.id > se.id
-		  )
-		  AND se.item_id IN (SELECT id FROM list_items WHERE checked = 0)
-	`, userID).Scan(&pendingCount)
-	if pendingCount >= maxPendingSwaps {
+	pending, err := s.livePendingSwaps(userID, viewer)
+	if err != nil || len(pending) >= maxPendingSwaps {
 		return nil
 	}
 
@@ -162,11 +152,7 @@ func (s *Server) checkDealsForItems(userID string, addedItems []ListItem) *Pendi
 		}
 	}
 
-	// Load household allergens for safety filtering (union of all members' allergens)
-	userAllergens := s.getHouseholdAllergens(userID)
-
 	for _, item := range addedItems {
-		itemKey := strings.ToLower(item.Brand + " " + item.Name)
 
 		// Dynamic auction: collect all eligible deals for this item, then pick the best
 		type auctionCandidate struct {
@@ -177,23 +163,21 @@ func (s *Server) checkDealsForItems(userID string, addedItems []ListItem) *Pendi
 
 		for _, deal := range deals {
 			// Case-insensitive fuzzy match: check if competitor product appears in item
-			competitor := strings.ToLower(deal.CompetitorProduct)
-			if !strings.Contains(itemKey, competitor) && !strings.Contains(strings.ToLower(item.Name), competitor) {
+			if !dealMatchesItem(deal.CompetitorProduct, item.Brand, item.Name) {
 				continue
 			}
 
-			// SAFETY: Allergen hard-filter — never suggest products containing user's allergens
-			if dealBlockedByAllergens(userAllergens, deal.AllergenNotes, deal.OfferProduct, deal.OfferBrand) {
+			// SAFETY: the one eligibility rule (allergens, fully_free gates).
+			if !swapEligible(s.db, userID, viewer, swapDealGate{
+				id: deal.ID, dealType: deal.DealType, allergenNotes: deal.AllergenNotes,
+				offerProduct: deal.OfferProduct, offerBrand: deal.OfferBrand, trialProductName: deal.TrialProductName,
+				requireVerifiedIdentity: deal.RequireVerifiedIdentity,
+			}) {
 				continue
 			}
 
-			// Fully free fraud gates (re-checked at accept by handleSwapAction)
-			if deal.DealType == "fully_free" && fullyFreeBlocked(s.db, userID, deal.ID, deal.RequireVerifiedIdentity) {
-				continue
-			}
-
-			// Manual slider 34-66: only show if discount > $1
-			if autotune == 0 && slider >= 34 && deal.DiscountCents <= 100 && deal.DealType != "fully_free" {
+			// Manual slider at the convenience end (0-33): only deals worth more than $1
+			if autotune == 0 && sliderPrefersConvenience(slider) && deal.DiscountCents <= 100 && deal.DealType != "fully_free" {
 				continue
 			}
 
@@ -255,8 +239,14 @@ func (s *Server) checkDealsForItems(userID string, addedItems []ListItem) *Pendi
 
 		{
 			// Found a match via auction! Log the offer and return it
-			s.db.Exec("INSERT INTO swap_events (user_id, deal_id, item_id, action) VALUES (?, ?, ?, 'offered')",
-				userID, deal.ID, item.ID)
+			// The offer is bound to the item as stored now (offerItemKey).
+			var curName, curBrand string
+			if err := s.db.QueryRow("SELECT name, COALESCE(brand, '') FROM list_items WHERE id = ?", item.ID).Scan(&curName, &curBrand); err != nil {
+				log.Printf("[swaps] item %d vanished before the offer: %v", item.ID, err)
+				return nil
+			}
+			s.db.Exec("INSERT INTO swap_events (user_id, deal_id, item_id, action, item_key) VALUES (?, ?, ?, 'offered', ?)",
+				userID, deal.ID, item.ID, offerItemKey(curName, curBrand))
 			s.db.Exec("UPDATE users SET deal_shown_count = deal_shown_count + 1 WHERE id = ?", userID)
 
 			// Parse why_bullets JSON array
@@ -302,30 +292,23 @@ func (s *Server) checkDealsForItems(userID string, addedItems []ListItem) *Pendi
 
 			// Store-aware pricing: override with actual store prices if available
 			storeName := ""
+			storePriced := false // a store price replaced a shelf price: unit-price strings are stale
 			userStoreID := s.getUserActiveStoreID(userID)
 			if userStoreID > 0 {
 				if storePrice, found := s.getStorePrice(userStoreID, deal.OfferProduct, deal.OfferBrand); found {
 					offerPriceCents = storePrice
+					storePriced = true
 				}
 				if storePrice, found := s.getStorePrice(userStoreID, deal.CompetitorProduct, ""); found {
 					competitorPriceCents = storePrice
+					storePriced = true
 				}
 				// Get store name for display
 				s.db.QueryRow("SELECT name FROM stores WHERE id = ?", userStoreID).Scan(&storeName)
 			}
 
-			// Calculate savings percent — prefer per-oz when sizes differ (honest metric)
-			savingsPercent := 0
-			if offerUnitPrice != "" && competitorUnitPrice != "" && offerSize != competitorSize {
-				// Parse unit prices (e.g., "$0.10/oz") for per-oz comparison
-				offerUP := parseUnitPriceCents(offerUnitPrice)
-				compUP := parseUnitPriceCents(competitorUnitPrice)
-				if compUP > 0 && offerUP > 0 {
-					savingsPercent = int(float64(compUP-offerUP) / float64(compUP) * 100)
-				}
-			} else if competitorPriceCents > 0 && offerPriceCents > 0 {
-				savingsPercent = int(float64(competitorPriceCents-offerPriceCents) / float64(competitorPriceCents) * 100)
-			}
+			// A saving only when the unit price is lower (FIX_LIST 47).
+			savingsPercent := unitSavingsPercent(offerPriceCents, competitorPriceCents, offerSize, competitorSize, offerUnitPrice, competitorUnitPrice, storePriced)
 
 			return &PendingSwap{
 				DealID:            deal.ID,
@@ -341,6 +324,7 @@ func (s *Server) checkDealsForItems(userID string, addedItems []ListItem) *Pendi
 				OfferUnitPrice:     offerUnitPrice,
 				OriginalUnitPrice:  competitorUnitPrice,
 				SavingsPercent:     savingsPercent,
+				ReceiptBy:          swapReceiptBy(time.Now().UTC(), deal.DealType, deal.ReceiptGraceDays, deal.EndsAt).Format(time.RFC3339),
 				WhyBullets:         whyBullets,
 				AllergenWarning:    deal.AllergenNotes,
 				DealType:           deal.DealType,
@@ -360,6 +344,117 @@ func (s *Server) checkDealsForItems(userID string, addedItems []ListItem) *Pendi
 	}
 
 	return nil
+}
+
+// unitSavingsPercent is how much less the offer costs per unit, in whole
+// percent, or 0 when it costs the same or more, or when the units are unknown
+// or not comparable (FIX_LIST 47). Prices over sizes decide first (they follow
+// store prices); unit-price strings are used only when the sizes cannot be
+// read and no store price replaced a shelf price (storePriced).
+func unitSavingsPercent(offerCents, compCents int, offerSize, compSize, offerUnit, compUnit string, storePriced bool) int {
+	var o, c float64
+	oq, odim := parseQuantity(offerSize)
+	cq, cdim := parseQuantity(compSize)
+	switch {
+	case offerCents > 0 && compCents > 0 && odim != "" && odim == cdim:
+		o, c = float64(offerCents)/oq, float64(compCents)/cq
+	case !storePriced:
+		ou, oudim := parseUnitPrice(offerUnit)
+		cu, cudim := parseUnitPrice(compUnit)
+		if oudim == "" || oudim != cudim {
+			return 0
+		}
+		o, c = ou, cu
+	default:
+		return 0
+	}
+	if o <= 0 || c <= 0 || o >= c {
+		return 0
+	}
+	return int((c-o)/c*100 + 1e-9)
+}
+
+// unitFactors maps a unit to its dimension and its size in the dimension's
+// base unit: ounces of weight, millilitres of volume, or a count.
+var unitFactors = map[string]struct {
+	dim    string
+	factor float64
+}{
+	"oz": {"weight", 1}, "ounce": {"weight", 1}, "ounces": {"weight", 1},
+	"lb": {"weight", 16}, "lbs": {"weight", 16}, "pound": {"weight", 16}, "pounds": {"weight", 16},
+	"g": {"weight", 0.0352739619}, "gram": {"weight", 0.0352739619}, "grams": {"weight", 0.0352739619},
+	"kg": {"weight", 35.2739619},
+	"fl oz": {"volume", 29.5735296}, "floz": {"volume", 29.5735296},
+	"ml": {"volume", 1}, "l": {"volume", 1000}, "liter": {"volume", 1000}, "litre": {"volume", 1000},
+	"ct": {"count", 1}, "count": {"count", 1}, "ea": {"count", 1}, "each": {"count", 1},
+}
+
+func lookupUnit(u string) (string, float64) {
+	u = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(u)), ".")
+	u = strings.Join(strings.Fields(u), " ")
+	if f, ok := unitFactors[u]; ok {
+		return f.dim, f.factor
+	}
+	return "", 0
+}
+
+// parseQuantity reads a size like "16 oz", "1 lb", "500g" or "32 fl oz" into
+// an amount of the dimension's base unit. An unknown unit gives dim "".
+func parseQuantity(size string) (float64, string) {
+	s := strings.TrimSpace(size)
+	i := 0
+	for i < len(s) && (s[i] == '.' || (s[i] >= '0' && s[i] <= '9')) {
+		i++
+	}
+	n, err := strconv.ParseFloat(s[:i], 64)
+	if err != nil || n <= 0 {
+		return 0, ""
+	}
+	dim, factor := lookupUnit(s[i:])
+	if dim == "" {
+		return 0, ""
+	}
+	return n * factor, dim
+}
+
+// parseUnitPrice reads "$0.28/oz" into cents per base unit and its dimension.
+func parseUnitPrice(s string) (float64, string) {
+	idx := strings.Index(s, "/")
+	if idx <= 0 {
+		return 0, ""
+	}
+	f, err := strconv.ParseFloat(strings.TrimPrefix(strings.TrimSpace(s[:idx]), "$"), 64)
+	dim, factor := lookupUnit(s[idx+1:])
+	if dim == "" || err != nil || f <= 0 {
+		return 0, ""
+	}
+	return f * 100 / factor, dim
+}
+
+// swapReceiptWindow is how long a shopper has to add the receipt after an
+// accept: the fully_free reservation window, else the deal's receipt grace
+// days (7 when unset). The brand-funds hold (ledgerHoldAtAccept) and the
+// deadline Penny shows both use it, so they never disagree.
+func swapReceiptWindow(dealType string, graceDays int) time.Duration {
+	if dealType == "fully_free" {
+		return fullyFreeReservationTTL
+	}
+	if graceDays <= 0 {
+		graceDays = 7
+	}
+	return time.Duration(graceDays) * 24 * time.Hour
+}
+
+// swapReceiptBy is the deadline shown for adding the receipt: now plus
+// swapReceiptWindow, and never after the deal ends.
+func swapReceiptBy(now time.Time, dealType string, graceDays int, endsAt string) time.Time {
+	by := now.Add(swapReceiptWindow(dealType, graceDays))
+	if endsAt != "" {
+		if end, err := parseDBTime(endsAt); err == nil && end.Before(by) {
+			by = end
+		}
+	}
+	return by
 }
 
 // allergenSynonyms maps a declared allergen (singular, lowercase) to the words
@@ -465,19 +560,6 @@ func fullyFreeBlocked(q dbExecer, userID string, dealID, requireVerifiedIdentity
 	return false
 }
 
-// parseUnitPriceCents extracts cents from a unit price string like "$0.10/oz" → 10.
-func parseUnitPriceCents(s string) int {
-	s = strings.TrimSpace(s)
-	s = strings.TrimPrefix(s, "$")
-	if idx := strings.Index(s, "/"); idx > 0 {
-		s = s[:idx]
-	}
-	f, err := strconv.ParseFloat(s, 64)
-	if err != nil {
-		return 0
-	}
-	return int(f*100 + 0.5) // round to avoid float truncation (e.g., 0.29*100=28.99)
-}
 
 // parseKeyBenefits parses a JSON array of strings, returning nil on empty/invalid.
 func parseKeyBenefits(jsonStr string) []string {

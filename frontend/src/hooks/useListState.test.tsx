@@ -6,6 +6,7 @@ vi.mock('../haptics', () => ({ haptic: { tap: vi.fn(), double: vi.fn(), heavy: v
 
 import { fetchAPI, fetchAction } from '../api'
 import { useListState, checkedIds } from './useListState'
+import { swapGate } from '../swapGate'
 import type { ListItem } from '../components/ItemRow'
 
 const api = vi.mocked(fetchAPI)
@@ -23,7 +24,7 @@ function setup(over: Record<string, unknown> = {}) {
     lastAdded: [] as ListItem[], setLastAdded: vi.fn(),
     lastSkipped: [] as never[], setLastSkipped: vi.fn(),
     setShowReviewSheet: vi.fn(),
-    setShowDoneToast: vi.fn(), setShowFireworks: vi.fn(), setShowDoneOverlay: vi.fn(),
+    setShowDoneToast: vi.fn(),
     setPennyChimeIn: vi.fn(),
     pushModalState: vi.fn(), popModalState: vi.fn(),
     ...over,
@@ -80,12 +81,33 @@ describe('useListState load', () => {
     expect(r.result.current.listLoading).toBe(false)
   })
 
-  it('restores pending deals keyed by item id', async () => {
+  it('replaces pending deals with the server\'s, keyed by item id', async () => {
     const r = setup()
     await load(r, [mk(1, 'Milk')], [{ item_id: 1, deal_id: 9 }, { item_id: 4, deal_id: 10 }])
     expect(r.opts.setSwapsByItemId).toHaveBeenCalledTimes(1)
-    const updater = r.opts.setSwapsByItemId.mock.calls[0][0] as unknown as (p: Record<number, unknown>) => Record<number, unknown>
-    expect(updater({ 8: { item_id: 8 } })).toEqual({ 8: { item_id: 8 }, 1: { item_id: 1, deal_id: 9 }, 4: { item_id: 4, deal_id: 10 } })
+    // The server's answer replaces held offers, so a stale one (item 8) is dropped.
+    expect(r.opts.setSwapsByItemId.mock.calls[0][0]).toEqual({ 1: { item_id: 1, deal_id: 9 }, 4: { item_id: 4, deal_id: 10 } })
+  })
+
+  it('an empty answer clears stale held deals', async () => {
+    const r = setup()
+    await load(r, [mk(1, 'Milk')], [])
+    expect(r.opts.setSwapsByItemId).toHaveBeenCalledWith({})
+  })
+
+  // Review #6: a reload in flight when sponsored deals turn off never brings offers back.
+  it('race: a reload in flight when sponsored deals turn off does not restore offers', async () => {
+    const r = setup()
+    let answerSwaps: (v: unknown) => void = () => {}
+    api.mockImplementation(((url: string) => url === '/api/list'
+      ? Promise.resolve([mk(1, 'Milk')])
+      : new Promise(res => { answerSwaps = res })) as never)
+    let reload: Promise<void> = Promise.resolve()
+    act(() => { reload = r.result.current.reloadList() })
+    swapGate.bump() // the shopper turns sponsored deals off while it is in flight
+    await act(async () => { answerSwaps([{ item_id: 1, deal_id: 9 }]); await reload })
+    expect(r.result.current.items).toHaveLength(1)
+    expect(r.opts.setSwapsByItemId).not.toHaveBeenCalled()
   })
 
   it('a deals failure never blocks the list', async () => {
@@ -223,6 +245,32 @@ describe('useListState edit save', () => {
     expect(r.opts.showToast).not.toHaveBeenCalled()
   })
 
+  it('drops the swap card when a save changes the name or brand', async () => {
+    const r = setup()
+    const milk = mk(1, 'Milk')
+    await load(r, [milk])
+    await open(r, milk)
+    act(() => r.result.current.setEditForm({ ...r.result.current.editForm, name: 'Oat Milk' }))
+    r.opts.setSwapsByItemId.mockClear()
+    api.mockResolvedValue(mk(1, 'Oat Milk') as never)
+    await act(async () => { await r.result.current.handleEditSave() })
+    expect(r.opts.setSwapsByItemId).toHaveBeenCalledTimes(1)
+    const updater = r.opts.setSwapsByItemId.mock.calls[0][0] as unknown as (p: Record<number, unknown>) => Record<number, unknown>
+    expect(updater({ 1: { item_id: 1 }, 2: { item_id: 2 } })).toEqual({ 2: { item_id: 2 } })
+  })
+
+  it('keeps the swap card when a save leaves name and brand alone', async () => {
+    const r = setup()
+    const milk = mk(1, 'Milk')
+    await load(r, [milk])
+    await open(r, milk)
+    act(() => r.result.current.setEditForm({ ...r.result.current.editForm, qty: 4 }))
+    r.opts.setSwapsByItemId.mockClear()
+    api.mockResolvedValue({ ...milk, quantity: 4 } as never)
+    await act(async () => { await r.result.current.handleEditSave() })
+    expect(r.opts.setSwapsByItemId).not.toHaveBeenCalled()
+  })
+
   it('rolls back and toasts when the server answers null', async () => {
     const r = setup()
     const milk = mk(1, 'Milk')
@@ -329,7 +377,6 @@ describe('useListState delete and clear', () => {
     expect(r.result.current.items.map(i => i.id)).toEqual([2])
     expect(r.result.current.expandedDepts.size).toBe(0)
     expect(r.opts.setShowDoneToast).toHaveBeenCalledWith(false)
-    expect(r.opts.setShowFireworks).toHaveBeenCalledWith(false)
     expect(r.opts.setPennyChimeIn).toHaveBeenCalledWith(null)
     expect(r.opts.typePennyHome).toHaveBeenCalledWith(expect.stringContaining('List cleared'))
   })
@@ -401,7 +448,9 @@ describe('useListState toggle', () => {
     expect(r.opts.showToast).toHaveBeenCalledTimes(2)
   })
 
-  it('celebrates once the last item is checked', async () => {
+  // One interruption at a time: the done message is Penny's line only. No
+  // confetti, no overlay (owner decision, prototype v2).
+  it('tells Penny once the last item is checked', async () => {
     vi.useFakeTimers()
     const r = setup()
     await act(async () => {
@@ -411,9 +460,8 @@ describe('useListState toggle', () => {
     await act(async () => { await r.result.current.handleToggle(2) })
     expect(r.opts.setShowDoneToast).not.toHaveBeenCalled()
     act(() => { vi.advanceTimersByTime(300) })
+    expect(r.opts.setShowDoneToast).toHaveBeenCalledTimes(1)
     expect(r.opts.setShowDoneToast).toHaveBeenCalledWith(true)
-    expect(r.opts.setShowFireworks).toHaveBeenCalledWith(true)
-    expect(r.opts.setShowDoneOverlay).toHaveBeenCalledWith(true)
   })
 
   it('checkAllDone does nothing for an empty or partly checked list', () => {

@@ -75,7 +75,10 @@ The L28 lines and the 8,000-character cap are the panel's (2026-12-02); Andy con
 
 ## Swap Lines (2026-12-05)
 
-- **fully_free accept (Y14, PANEL-C):** "Nice swap! Snap your receipt within 24 hours to get your rebate." It replaces "It's FREE! Add {brand} {product} to your cart — scan your receipt after purchase to get ${amount} back." The server sends it as `penny_line`, and Penny types it.
+- **fully_free accept (Y14, PANEL-C):** "Nice swap! Snap your receipt within 24 hours to get your rebate." It replaces "It's FREE! Add {brand} {product} to your cart — scan your receipt after purchase to get ${amount} back." The server sends it as `penny_line`. Penny still types it on a fully_free accept. Other deal types use the accept line below.
+- **Swap accept (lane swap-ux, FIX_LIST 46):** "Swapped to {Brand}. Add your receipt by {date} to get up to ${Y} back." A free trial: "Added a free trial of {Brand}. ...". With no date: "Take a photo of your receipt to get up to ${Y} back." No celebration at accept.
+- **Sponsored swap card (FIX_LIST 13):** chip and card label "Sponsored · {Brand}"; price line "Pay ${X} at the store. Up to ${Y} back after Penny checks your receipt. Add it by {date}."; a saving only as "{N}% less per unit." (FIX_LIST 47). Button "Swap", or "Add free trial" for a trial. Why this? sheet: "{Original} is on your list. {Brand} pays Groflo when you swap. Brands never see your name or your list." Buttons "Got it" and "Turn off sponsored deals". Penny after turning off: "Sponsored deals are off."
+- **Receipt wording (owner decision 2026-12-13):** say "Take a photo of your receipt" and "Add your receipt by {date}". Reminder: "Up to ${X} coming. Take a photo of your receipt."
 - **Earnings, a swap that ended (Y14, PANEL-C):** badge "Ended"; caption "This swap ended before your receipt came in, so there's no rebate this time. Next time, snap your receipt within 24 hours of accepting the swap."
 
 ## Allergies and Diets (G30, PANEL-B item 2, 2026-12-05)

@@ -33,6 +33,7 @@ func reb3Live() reb3Deal {
 // 'offered' swap event joining them. It returns the item and deal ids.
 func reb3Offer(t *testing.T, server *Server, userID, itemName string, d reb3Deal) (itemID, dealID int64) {
 	t.Helper()
+	server.db.Exec("UPDATE users SET penny_deals = 1 WHERE id = ?", userID) // Show sponsored deals on (opt-in)
 	itemID = createListItem(t, server.db, userID, itemName, "Pantry & Dry Goods")
 	res, err := server.db.Exec(`INSERT INTO brand_deals
 		(competitor_product, offer_brand, offer_product, discount_cents,
@@ -44,8 +45,8 @@ func reb3Offer(t *testing.T, server *Server, userID, itemName string, d reb3Deal
 	}
 	dealID, _ = res.LastInsertId()
 	if _, err := server.db.Exec(
-		"INSERT INTO swap_events (user_id, deal_id, item_id, action) VALUES (?, ?, ?, 'offered')",
-		userID, dealID, itemID); err != nil {
+		"INSERT INTO swap_events (user_id, deal_id, item_id, action, item_key) VALUES (?, ?, ?, 'offered', ?)",
+		userID, dealID, itemID, offerItemKey(itemName, "")); err != nil {
 		t.Fatalf("seeding offer for %s: %v", itemName, err)
 	}
 	return itemID, dealID

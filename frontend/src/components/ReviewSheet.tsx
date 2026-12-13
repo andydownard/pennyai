@@ -63,30 +63,25 @@ export function ReviewSheet({
                 <button
                   onClick={() => onUpdateQuantity(item, -1)}
                   aria-label={`Decrease quantity of ${item.name}, currently ${item.quantity}`}
-                  style={{ ...buttons.reset, ...layout.rowCenter, width: '34px', height: '34px', fontSize: '17px', color: 'var(--brand)' }}
+                  style={{ ...buttons.reset, ...layout.rowCenter, width: '44px', height: '44px', fontSize: '17px', color: 'var(--brand)' }}
                 >−</button>
                 <span aria-live="polite" aria-atomic="true" style={{ fontFamily: FONT, fontSize: FONT_BASE, fontWeight: 600, color: 'var(--text)', minWidth: '24px', textAlign: 'center' }}>{item.quantity}</span>
                 <button
                   onClick={() => onUpdateQuantity(item, 1)}
                   aria-label={`Increase quantity of ${item.name}, currently ${item.quantity}`}
-                  style={{ ...buttons.reset, ...layout.rowCenter, width: '34px', height: '34px', fontSize: '17px', color: 'var(--brand)' }}
+                  style={{ ...buttons.reset, ...layout.rowCenter, width: '44px', height: '44px', fontSize: '17px', color: 'var(--brand)' }}
                 >+</button>
               </div>
               <button
                 onClick={() => onDeleteItem(item)}
                 aria-label={`Remove ${item.name} from list`}
-                style={{
-                  ...buttons.reset,
-                  ...layout.rowCenter,
-                  flexShrink: 0,
-                  width: '28px',
-                  height: '28px',
-                  borderRadius: '50%',
-                  border: '1px solid var(--border)',
-                  color: 'var(--text-secondary)',
-                  fontSize: '15px',
-                }}
-              >×</button>
+                style={{ ...buttons.reset, ...layout.rowCenter, flexShrink: 0, width: '44px', height: '44px' }}
+              >
+                <span aria-hidden="true" style={{
+                  ...layout.rowCenter, width: '28px', height: '28px', borderRadius: '50%',
+                  border: '1px solid var(--border)', color: 'var(--text-secondary)', fontSize: '15px',
+                }}>×</span>
+              </button>
             </div>
           ))}
         </>
@@ -120,6 +115,8 @@ export function ReviewSheet({
                   style={{
                     ...buttons.reset,
                     flexShrink: 0,
+                    minWidth: '44px',
+                    minHeight: '44px',
                     padding: '6px 14px',
                     borderRadius: '16px',
                     border: '1.5px solid var(--brand)',

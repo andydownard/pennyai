@@ -51,7 +51,7 @@ Owner questions from the remediation plan, word for word, then questions the lan
 - LST-9 (L28): Default: on parser failure only a single short plain item (60 bytes at most) is added; anything else changes nothing, and Penny says "I couldn't do that just now. Your list is unchanged. Please try again in a minute." Text over 8,000 characters is refused with "That message is too long. Send it in smaller parts." The panel (GO WITH CONDITIONS) set the 8,000-character cap and both strings. Andy confirms the cap and the strings. _(Shipped 2026-12-04 with L28; since W8, 2026-12-05, Penny says the too-long sentence in the chat.)_
 - FE-9 (L30): Proposed default: a store pill is a view switch only (aisle order); it never writes. Andy decides whether a pill should instead be an explicit, labelled 'Add Costco list' action with a confirm. _(Panel HOLD: L30 merged without FE-9, so a pill tap still loads the saved list. Since L27 a repeat load no longer raises quantities, so it no longer doubles the list.)_
 - FE-12 (L30): Default: no first-trip celebration (truthful); the summary always says "Nice work!". Andy decides whether to have the server record trip completion and return an is_first flag (a new server field; it would need its own idempotency key). _(Shipped 2026-12-04 with L30.)_
-- FE-14 (L31): Proposed default: free text is never read as a name; the name is set on Profile via the button. Andy decides whether the server parser should get a 'name' intent so a typed name works again (server-side, with the backend owning the classification). _(Panel HOLD: L31 merged without FE-14 and FE-15; today's behaviour is unchanged.)_
+- FE-14 (L31): **Decided 2026-12-12 by Andy's agent, as a bug fix (FIX_LIST row 49): never save a chat message as the name.** The name question offers "Add my name" (opens Profile) and "Skip"; a typed reply is held until the question is answered. No server 'name' intent. Shipped on lane/copy-a11y (PR 162).
 - PTS-1 (L05), from LST-5: one join award per joiner for life, first inviter only, 10 points. Andy decides whether a household join earns points at all.
 - PLT-6 (L15), from HYG-6: a receipt verdict that is missing, malformed or under 0.5 confidence rejects the receipt. _(Since W2, 2026-12-05, a missing or malformed verdict is `receipt_unverified` with the generic failure reply; only `authentic: false` or low confidence is a forgery.)_
 
@@ -75,7 +75,7 @@ Owner questions from the remediation plan, word for word, then questions the lan
 - **FE-9** (HOLD, 2026-12-02): store pills load a saved list on every tap. Since L27 a repeat load no longer raises quantities, so the list no longer doubles, but a tap still adds items to the shared list with no confirm. Pill as a view switch only, or an explicit "Add Costco list" action with a confirm?
 - **FE-12** (shipped default, question open): no trip is called the first. Should the server record trips and return an `is_first` flag so the first trip can be celebrated truthfully?
 - **FE-15** (HOLD): typing while a brand prompt is open saves the text as a brand. Keep typed brands (and fix the misroute some other way), or remove brand-by-chat and change the "Or type a brand name…" placeholder?
-- **FE-14** (HOLD): the answer to "what should I call you?" is read from free text by a client word list. Give the server parser a 'name' intent, or drop the typed answer?
+- **FE-14** (DECIDED 2026-12-12, Andy's agent, bug fix): never save a chat message as the name; the name is set only in Profile. See FIX_LIST row 49.
 
 ### Questions the lanes raised
 

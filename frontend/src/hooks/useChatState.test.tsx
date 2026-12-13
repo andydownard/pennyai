@@ -2,6 +2,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { renderHook, act } from '@testing-library/react'
 import { useChatState } from './useChatState'
 import { pennyAwaitsAnswer } from '../pennyBar'
+import { swapGate } from '../swapGate'
 import type { ListItem } from '../components/ItemRow'
 
 vi.mock('../api', () => ({ fetchAction: vi.fn(), fetchAPI: vi.fn() }))
@@ -55,7 +56,6 @@ function makeOptions(over: Record<string, unknown> = {}) {
     setPendingImages: vi.fn(),
     setFloatingLabels: vi.fn(),
     setShowDoneToast: vi.fn(),
-    setShowFireworks: vi.fn(),
     receiptInputRef: { current: null } as Any,
     setEarningsTotalCents: vi.fn(),
     ...over,
@@ -107,7 +107,6 @@ describe('initial state', () => {
     expect(result.current.homePennyTyping).toBe(false)
     expect(result.current.homePennyBtns).toEqual([])
     expect(result.current.pennyStatus).toBeNull()
-    expect(result.current.nameInputMode.current).toBe(false)
     expect(result.current.hasGreetedEmpty.current).toBe(false)
     expect(result.current.hasGreetedWithItems.current).toBe(false)
     expect(result.current.onboardingNameAsked.current).toBe(false)
@@ -682,6 +681,17 @@ describe('processParseResult: add', () => {
     expect(track).toHaveBeenCalledWith('swap_offered', { deal_id: 9, offer_brand: 'Magic Spoon', discount_cents: 150 })
   })
 
+  // Review #6: an answer (sync or by stream) to a send made before sponsored
+  // deals were turned off does not bring an offer back.
+  it('race: drops a pending offer from an answer older than the opt-out', () => {
+    const { result, opts } = setup()
+    swapGate.bump()
+    const swap = { item_id: 1, deal_id: 9, offer_brand: 'Magic Spoon', discount_cents: 150 }
+    run(() => result.current.processParseResult({ action: 'add', items: [eggs], added: 1, message: 'a', pending_swap: swap }))
+    expect(opts.setSwapsByItemId).not.toHaveBeenCalled()
+    expect(opts.setLastAdded).toHaveBeenCalledWith([eggs])
+  })
+
   it('warns about household duplicates', () => {
     const { result } = setup()
     run(() => result.current.processParseResult({
@@ -871,23 +881,29 @@ describe('processParseResult: onboarding nudges', () => {
     expect(localStorage.getItem('ob_name')).toBe('1')
     expect(result.current.onboardingNameAsked.current).toBe(true)
     expect(fetchAPI).toHaveBeenCalledTimes(1)
-    expect(result.current.nameInputMode.current).toBe(false)
     act(() => { vi.advanceTimersByTime(2500) })
-    expect(result.current.nameInputMode.current).toBe(true)
     typeOut('By the way, what should I call you?')
     expect(result.current.homePennyText).toBe('By the way, what should I call you?')
+    expect(result.current.homePennyBtns.map(b => b.label)).toEqual(['Add my name', 'Skip'])
 
     // a second add does not ask again
     add(result)
     expect(fetchAPI).toHaveBeenCalledTimes(1)
   })
 
-  it('Skip on the name question leaves name mode', () => {
-    const { result } = setup({ loginCount: 1, settingsFirstName: '' })
+  it('Add my name opens Profile, where the name field is', () => {
+    const { result, opts } = setup({ loginCount: 1, settingsFirstName: '' })
     add(result)
     act(() => { vi.advanceTimersByTime(2500) })
     run(() => result.current.homePennyBtns[0].onClick())
-    expect(result.current.nameInputMode.current).toBe(false)
+    expect(opts.setScreen).toHaveBeenCalledWith('profile')
+  })
+
+  it('Skip on the name question', () => {
+    const { result } = setup({ loginCount: 1, settingsFirstName: '' })
+    add(result)
+    act(() => { vi.advanceTimersByTime(2500) })
+    run(() => result.current.homePennyBtns[1].onClick())
     typeOut('No worries! Just keep adding items.')
     expect(result.current.homePennyText).toBe('No worries! Just keep adding items.')
   })
@@ -1090,53 +1106,44 @@ describe('processParseResult: onboarding nudges', () => {
   })
 })
 
-describe('name input mode', () => {
-  it('saves a typed name, splitting first and last, and sends no parse request', async () => {
-    fetchMock.mockResolvedValue(jsonRes(200, {}))
-    const { result, opts } = setup()
-    result.current.nameInputMode.current = true
-    await send(result, 'Sam Lee')
-    expect(opts.setSettingsFirstName).toHaveBeenCalledWith('Sam')
-    expect(opts.setSettingsLastName).toHaveBeenCalledWith('Lee')
-    expect(fetchMock).toHaveBeenCalledTimes(1)
-    const [url, init] = fetchMock.mock.calls[0]
-    expect(url).toBe('/api/settings')
-    expect(init.method).toBe('PATCH')
-    expect(JSON.parse(init.body)).toEqual({ name: 'Sam Lee' })
-    typeOut('Nice to meet you, Sam! Keep adding — I\'ll sort everything by aisle.')
-    expect(result.current.homePennyText).toBe("Nice to meet you, Sam! Keep adding — I'll sort everything by aisle.")
-    expect(result.current.nameInputMode.current).toBe(false)
-    expect(result.current.chatText).toBe('')
-  })
+describe('name question (FIX_LIST row 49)', () => {
+  // A name is saved only from the explicit name field in Profile, never from the chat box.
+  const ask = (opts = {}) => {
+    const r = setup({ loginCount: 1, settingsFirstName: '', ...opts })
+    act(() => { r.result.current.processParseResult({ action: 'add', items: [mkItem(1)], added: 1, message: 'ok' }) })
+    act(() => { vi.advanceTimersByTime(2500) })
+    return r
+  }
 
-  it('survives a failed name save', async () => {
-    fetchMock.mockRejectedValue(new Error('offline'))
-    const { result } = setup()
-    result.current.nameInputMode.current = true
-    await send(result, 'Maria')
-    typeOut('Nice to meet you, Maria! Keep adding — I\'ll sort everything by aisle.')
-    expect(result.current.homePennyText).toContain('Nice to meet you, Maria!')
-  })
-
-  it.each(['milk', 'organic milk', 'eggs and bacon', '2 apples', 'large eggs'])(
-    'treats "%s" as groceries and parses it instead of saving a name', async (text) => {
-      fetchMock.mockResolvedValue(jsonRes(200, { action: 'add', items: [] }))
-      const { result, opts } = setup()
-      result.current.nameInputMode.current = true
-      await send(result, text)
-      expect(opts.setSettingsFirstName).not.toHaveBeenCalled()
-      expect(fetchMock).toHaveBeenCalledTimes(1)
-      expect(fetchMock.mock.calls[0][0]).toBe('/api/list/parse')
-      expect(JSON.parse(fetchMock.mock.calls[0][1].body).text).toBe(text)
-      expect(result.current.nameInputMode.current).toBe(false)
-    })
-
-  it('does not treat a name as a name when photos are pending', async () => {
+  it.each(['Tofu', 'Sam Lee', 'Maria'])('while the question is up, "%s" is neither saved as a name nor parsed', async (text) => {
     fetchMock.mockResolvedValue(jsonRes(200, { action: 'add', items: [] }))
-    const { result, opts } = setup({ pendingImages: ['img'] })
-    result.current.nameInputMode.current = true
-    await send(result, 'Sam')
+    const { result, opts } = ask()
+    await send(result, text)
+    expect(fetchMock).not.toHaveBeenCalled()
     expect(opts.setSettingsFirstName).not.toHaveBeenCalled()
+    expect(result.current.chatText).toBe(text)
+    typeOut('Tap Add my name to set it in Profile, or Skip.')
+    expect(result.current.homePennyText).toBe('Tap Add my name to set it in Profile, or Skip.')
+    expect(result.current.homePennyBtns.map(b => b.label)).toEqual(['Add my name', 'Skip'])
+  })
+
+  it('after Skip, the same text is parsed as groceries', async () => {
+    fetchMock.mockResolvedValue(jsonRes(200, { action: 'add', items: [] }))
+    const { result, opts } = ask()
+    act(() => { result.current.homePennyBtns[1].onClick() })
+    await send(result, 'Tofu')
+    expect(opts.setSettingsFirstName).not.toHaveBeenCalled()
+    expect(fetchMock.mock.calls[0][0]).toBe('/api/list/parse')
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body).text).toBe('Tofu')
+  })
+
+  it('Add my name dismisses the question and opens Profile', async () => {
+    fetchMock.mockResolvedValue(jsonRes(200, { action: 'add', items: [] }))
+    const { result, opts } = ask()
+    act(() => { result.current.homePennyBtns[0].onClick() })
+    expect(opts.setScreen).toHaveBeenCalledWith('profile')
+    expect(result.current.homePennyBtns).toEqual([])
+    await send(result, 'Tofu')
     expect(fetchMock.mock.calls[0][0]).toBe('/api/list/parse')
   })
 })
@@ -1227,12 +1234,11 @@ describe('Penny\'s questions are marked, so a check-off chime waits', () => {
     expect(awaits(result)).toBe(true)
   })
 
-  it('the name question (its Skip button)', () => {
+  it('the name question (Add my name / Skip)', () => {
     const { result } = setup({ loginCount: 1, settingsFirstName: '' })
     add(result)
     act(() => { vi.advanceTimersByTime(2500) })
-    expect(result.current.homePennyBtns.map(b => b.label)).toEqual(['Skip'])
-    expect(result.current.nameInputMode.current).toBe(true)
+    expect(result.current.homePennyBtns.map(b => b.label)).toEqual(['Add my name', 'Skip'])
     expect(awaits(result)).toBe(true)
   })
 
@@ -1274,7 +1280,7 @@ describe('Penny\'s questions are marked, so a check-off chime waits', () => {
     const { result } = setup({ loginCount: 1, settingsFirstName: '' })
     add(result)
     act(() => { vi.advanceTimersByTime(2500) })
-    run(() => result.current.homePennyBtns[0].onClick())
+    run(() => result.current.homePennyBtns[1].onClick())
     expect(awaits(result)).toBe(false)
   })
 

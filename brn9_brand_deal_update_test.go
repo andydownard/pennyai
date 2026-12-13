@@ -69,7 +69,7 @@ func brn9Brand(t *testing.T, server *Server, name string) *http.Cookie {
 // given allergens, and returns the user id.
 func brn9Shopper(t *testing.T, server *Server, id string, allergens string) string {
 	t.Helper()
-	if _, err := server.db.Exec("INSERT INTO users (id, penny_slider) VALUES (?, 0)", id); err != nil {
+	if _, err := server.db.Exec("INSERT INTO users (id, penny_slider, penny_deals) VALUES (?, 0, 1)", id); err != nil {
 		t.Fatalf("insert user %s: %v", id, err)
 	}
 	if allergens != "" {
@@ -549,6 +549,7 @@ func TestUpdateDeal_AcceptAfterReReviewRefused(t *testing.T) {
 	cookie := brn9Brand(t, server, "LindaCo")
 	dealID := createTestDeal(t, server, cookie)
 	server.db.Exec("INSERT INTO users (id) VALUES ('linda')")
+	server.db.Exec("UPDATE users SET penny_deals = 1") // Show sponsored deals on (raw test insert skips new-user init)
 	token, _ := server.sessions.CreateSession("linda", "", "clerk")
 	shopper := []*http.Cookie{{Name: "session", Value: token}}
 	server.db.Exec("INSERT INTO list_items (id, user_id, name, department) VALUES (1, 'linda', 'Competitor Cola 12pk', 'Beverages')")
@@ -587,6 +588,7 @@ func TestFullyFree_AcceptedRebateSurvivesReReview(t *testing.T) {
 	server.db.Exec("UPDATE brand_deals SET status = 'active', review_status = 'approved' WHERE id = ?", dealID)
 
 	server.db.Exec("INSERT INTO users (id, clerk_user_id, created_at) VALUES ('user-1', 'clerk-user-1', datetime('now', '-4 days'))")
+	server.db.Exec("UPDATE users SET penny_deals = 1") // Show sponsored deals on (raw test insert skips new-user init)
 	token, _ := server.sessions.CreateSession("user-1", "", "clerk")
 	shopper := []*http.Cookie{{Name: "session", Value: token}}
 	server.db.Exec("INSERT INTO list_items (id, user_id, name, department) VALUES (1, 'user-1', 'Milk', 'Dairy')")

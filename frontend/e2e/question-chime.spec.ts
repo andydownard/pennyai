@@ -2,8 +2,8 @@ import { test, expect, type Page } from '@playwright/test'
 import { login, addItemViaAPI, getSessionCookie, homeInput } from './helpers'
 
 /**
- * A check-off chime must not wipe Penny's name question. If it did, its Skip button would be gone
- * while name mode stayed on, and the shopper's next message would be saved as their name.
+ * A check-off chime must not wipe Penny's name question. If it did, its buttons would be gone
+ * unanswered. (The chat box never saves a name: FIX_LIST row 49.)
  */
 
 // page.route() does not see a request the app's service worker has intercepted.
@@ -56,7 +56,7 @@ test('a check-off chime does not wipe Penny\'s name question', async ({ page }) 
   await expect(skip).toBeVisible()
   await expect(penny(page).getByText('Chime test quote')).toHaveCount(0)
 
-  // The question still works: Skip ends name mode, and the next message is groceries.
+  // The question still works: Skip answers it, and the next message is groceries.
   await skip.click()
   await expect(penny(page).getByText('No worries! Just keep adding items.').first()).toBeVisible({ timeout: 10_000 })
   await homeInput(page).fill('Bread')
