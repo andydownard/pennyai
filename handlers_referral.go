@@ -348,7 +348,8 @@ func (s *Server) handleRebates(w http.ResponseWriter, r *http.Request) {
 		switch r.Status {
 		case "pending":
 			pendingCents += r.AmountCents
-		case "issued", "paid":
+		case "paid":
+			// Only a confirmed transfer is paid; 'issued' is still sending (row 46).
 			paidCents += r.AmountCents
 		}
 	}

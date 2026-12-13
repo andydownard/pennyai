@@ -3,6 +3,7 @@ package main
 import (
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -646,10 +647,12 @@ const errPayoutChanged = "Payout list changed. Reload and try again."
 // handleAdminPayouts handles GET/POST /api/admin/payouts
 // GET: returns users with payable swap rebates, their contact info, the
 // amounts due and the ids of the rebates that make up each amount.
-// POST: marks a user's payable rebates as issued. With rebate_ids it issues
-// exactly those (all must be the user's and payable, and their sum must equal
-// expected_total_cents when given), else 409; without them it issues every
-// payable rebate of the user. Each issued row records issued_at and issued_by.
+// POST: puts a user's payable rebates in a new 'sending' payout (assignPayout,
+// the same path as the shopper's Cash out) and marks them issued. With
+// rebate_ids it takes exactly those (all must be the user's and payable, and
+// their sum must equal expected_total_cents when given), else 409; without
+// them it takes every payable rebate of the user. Each issued row records
+// issued_at and issued_by. Issued is not paid: see handleAdminPayoutAction.
 func (s *Server) handleAdminPayouts(w http.ResponseWriter, r *http.Request) {
 	admin, ok := s.requireAdmin(w, r)
 	if !ok {
@@ -660,14 +663,14 @@ func (s *Server) handleAdminPayouts(w http.ResponseWriter, r *http.Request) {
 	case http.MethodGet:
 		// One statement, so the totals and the ids come from one snapshot.
 		rows, err := s.db.Query(`
-			SELECT u.id, COALESCE(u.name,''), COALESCE(u.email,''),
+			SELECT u.id, COALESCE(u.name,''), COALESCE(u.email,''), COALESCE(u.venmo_username,''),
 			       SUM(sr.amount_cents) as total_cents, COUNT(sr.id) as swap_count,
 			       MIN(sr.created_at) as oldest,
 			       STRING_AGG(CAST(sr.id AS TEXT), ',' ORDER BY sr.id) as rebate_ids
 			FROM swap_rebates sr
 			JOIN users u ON u.id = sr.user_id
 			WHERE `+payableRebateSQL+`
-			GROUP BY u.id
+			GROUP BY u.id, u.name, u.email, u.venmo_username
 			ORDER BY total_cents DESC
 		`, rebateHoldCutoff())
 		if err != nil {
@@ -680,6 +683,7 @@ func (s *Server) handleAdminPayouts(w http.ResponseWriter, r *http.Request) {
 			UserID     string  `json:"user_id"`
 			Name       string  `json:"name"`
 			Email      string  `json:"email"`
+			Venmo      string  `json:"venmo_username"`
 			TotalCents int     `json:"total_cents"`
 			SwapCount  int     `json:"swap_count"`
 			OldestSwap string  `json:"oldest_swap"`
@@ -689,7 +693,7 @@ func (s *Server) handleAdminPayouts(w http.ResponseWriter, r *http.Request) {
 		for rows.Next() {
 			var p payoutEntry
 			var ids string
-			if err := rows.Scan(&p.UserID, &p.Name, &p.Email, &p.TotalCents, &p.SwapCount, &p.OldestSwap, &ids); err != nil {
+			if err := rows.Scan(&p.UserID, &p.Name, &p.Email, &p.Venmo, &p.TotalCents, &p.SwapCount, &p.OldestSwap, &ids); err != nil {
 				log.Printf("[admin-payouts] scan error: %v", err)
 				continue
 			}
@@ -732,8 +736,6 @@ func (s *Server) handleAdminPayouts(w http.ResponseWriter, r *http.Request) {
 			}
 			seen[id] = true
 		}
-		exact := len(req.RebateIDs) > 0
-
 		tx, err := s.db.Begin()
 		if err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to update payouts"})
@@ -741,73 +743,31 @@ func (s *Server) handleAdminPayouts(w http.ResponseWriter, r *http.Request) {
 		}
 		defer tx.Rollback()
 
-		// Lock the user's payable rows (only the listed ones, when listed) so a
-		// concurrent POST waits and then finds them no longer payable.
-		sel := "SELECT sr.id, sr.amount_cents FROM swap_rebates sr WHERE sr.user_id = ? AND " + payableRebateSQL
-		args := []interface{}{req.UserID, rebateHoldCutoff()}
-		if exact {
-			sel += " AND sr.id IN (" + strings.TrimSuffix(strings.Repeat("?,", len(req.RebateIDs)), ",") + ")"
-			for _, id := range req.RebateIDs {
-				args = append(args, id)
-			}
-		}
-		sel += " ORDER BY sr.id FOR UPDATE"
-		rows, err := tx.Query(sel, args...)
-		if err != nil {
-			log.Printf("[admin-payouts] select error: %v", err)
-			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to update payouts"})
+		// The one payout path, shared with the shopper's Cash out: it locks
+		// the user's due rows (only the listed ones, when listed), puts them in
+		// a new 'sending' payout and marks them issued. They become 'paid' only
+		// when POST /api/admin/payouts/{id}/sent records the transfer.
+		a, err := assignPayout(tx, req.UserID, req.RebateIDs, req.ExpectedTotalCents, admin.UserID)
+		if errors.Is(err, errNothingToPay) && len(req.RebateIDs) == 0 && (req.ExpectedTotalCents == nil || *req.ExpectedTotalCents == 0) {
+			writeJSON(w, http.StatusOK, map[string]interface{}{"success": true, "updated": 0, "total_cents": 0})
 			return
 		}
-		var ids []interface{}
-		var total int64
-		for rows.Next() {
-			var id, amount int64
-			if err := rows.Scan(&id, &amount); err != nil {
-				rows.Close()
-				log.Printf("[admin-payouts] scan error: %v", err)
-				writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to update payouts"})
-				return
-			}
-			ids = append(ids, id)
-			total += amount
-		}
-		rowsErr := rows.Err()
-		rows.Close()
-		if rowsErr != nil {
-			log.Printf("[admin-payouts] rows error: %v", rowsErr)
-			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to update payouts"})
-			return
-		}
-
-		if (exact && len(ids) != len(req.RebateIDs)) || (req.ExpectedTotalCents != nil && *req.ExpectedTotalCents != total) {
+		if errors.Is(err, errNothingToPay) || errors.Is(err, errPayoutMismatch) {
 			writeJSON(w, http.StatusConflict, map[string]string{"error": errPayoutChanged})
 			return
 		}
-
-		var affected int64
-		if len(ids) > 0 {
-			// Conditional UPDATE: only rows still payable flip, so a repeat finds nothing.
-			upd := "UPDATE swap_rebates sr SET status = 'issued', issued_at = NOW(), issued_by = ? WHERE sr.user_id = ? AND " +
-				payableRebateSQL + " AND sr.id IN (" + strings.TrimSuffix(strings.Repeat("?,", len(ids)), ",") + ")"
-			updArgs := append([]interface{}{admin.UserID, req.UserID, rebateHoldCutoff()}, ids...)
-			result, err := tx.Exec(upd, updArgs...)
-			if err != nil {
-				log.Printf("[admin-payouts] update error: %v", err)
-				writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to update payouts"})
-				return
-			}
-			affected, _ = result.RowsAffected()
-			if affected != int64(len(ids)) {
-				writeJSON(w, http.StatusConflict, map[string]string{"error": errPayoutChanged})
-				return
-			}
+		if err != nil {
+			log.Printf("[admin-payouts] assign error: %v", err)
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to update payouts"})
+			return
 		}
 		if err := tx.Commit(); err != nil {
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to update payouts"})
 			return
 		}
-		log.Printf("[admin-payouts] admin %s marked %d rebates (%d cents) as issued for user %s", admin.UserID, affected, total, req.UserID)
-		writeJSON(w, http.StatusOK, map[string]interface{}{"success": true, "updated": affected, "total_cents": total})
+		log.Printf("[admin-payouts] admin %s started payout %d: %d rebates (%d cents) for user %s", admin.UserID, a.PayoutID, a.RebateCount, a.TotalCents, req.UserID)
+		writeJSON(w, http.StatusOK, map[string]interface{}{"success": true, "updated": a.RebateCount, "total_cents": a.TotalCents,
+			"payout_id": a.PayoutID, "venmo_username": a.VenmoUsername})
 
 	default:
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "Method not allowed"})

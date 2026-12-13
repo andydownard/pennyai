@@ -1476,6 +1476,44 @@ func initDB(db *sql.DB) error {
 	createIndexIfNotExists(db, `CREATE INDEX IF NOT EXISTS idx_swap_rebates_reserved
 		ON swap_rebates(reserved_until) WHERE reserved_cents > 0`)
 
+	// Payouts (build requirement 3, 2026-12-12). A payout groups a shopper's
+	// verified, due rebates. 'sending' until an admin records the Venmo
+	// transfer reference ('paid') or a failure ('failed', money returns).
+	if _, err := db.Exec(`
+		CREATE TABLE IF NOT EXISTS payouts (
+			id             SERIAL PRIMARY KEY,
+			user_id        TEXT NOT NULL REFERENCES users(id),
+			amount_cents   INTEGER NOT NULL,
+			venmo_username TEXT NOT NULL DEFAULT '',
+			status         TEXT NOT NULL DEFAULT 'sending',
+			requested_by   TEXT NOT NULL DEFAULT '',
+			transfer_ref   TEXT NOT NULL DEFAULT '',
+			failure_reason TEXT NOT NULL DEFAULT '',
+			created_at     TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+			settled_at     TIMESTAMPTZ,
+			settled_by     TEXT NOT NULL DEFAULT '',
+			celebrated_at  TIMESTAMPTZ
+		)
+	`); err != nil {
+		return fmt.Errorf("creating payouts table: %w", err)
+	}
+	db.Exec("CREATE INDEX IF NOT EXISTS idx_payouts_user ON payouts(user_id)")
+	createIndexIfNotExists(db, `CREATE UNIQUE INDEX IF NOT EXISTS idx_payouts_transfer_ref
+		ON payouts(transfer_ref) WHERE transfer_ref <> ''`)
+	// The shopper's Venmo username, asked once at the first cash out. It is
+	// a username, never a phone number.
+	addColumnIfNotExists(db, "users", "venmo_username", "TEXT NOT NULL DEFAULT ''")
+	for _, c := range []struct{ col, def string }{
+		{"payout_id", "INTEGER DEFAULT NULL"},
+		// The payable status a rebate had before its payout, restored if the
+		// transfer fails.
+		{"pre_payout_status", "TEXT NOT NULL DEFAULT ''"},
+		{"paid_at", "TIMESTAMPTZ"},
+	} {
+		addColumnIfNotExists(db, "swap_rebates", c.col, c.def)
+	}
+	db.Exec("CREATE INDEX IF NOT EXISTS idx_swap_rebates_payout ON swap_rebates(payout_id) WHERE payout_id IS NOT NULL")
+
 	// Saved list sharing: nullable saved_list_id on shared_links
 	addColumnIfNotExists(db, "shared_links", "saved_list_id", "INTEGER DEFAULT NULL")
 

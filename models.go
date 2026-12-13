@@ -322,15 +322,33 @@ type EarningTransaction struct {
 	VerifiedAmountCents int    `json:"verified_amount_cents,omitempty"`
 	VerifiedAt          string `json:"verified_at,omitempty"`
 	DealType            string `json:"deal_type,omitempty"`
+	// State is rebateState's word: needs_receipt, checked, available,
+	// sending, paid or ended.
+	State       string `json:"state"`
+	AvailableOn string `json:"available_on"` // checked: when it becomes available
+	ReceiptDue  string `json:"receipt_due"`  // needs_receipt: the receipt deadline, when one is enforced
+	PaidAt      string `json:"paid_at"`      // paid: when the transfer was confirmed
+	SentTo      string `json:"sent_to"`      // sending/paid: the Venmo username
+	PayoutID    int64  `json:"payout_id"`
 }
 
-// EarningsResponse is the JSON response for GET /api/earnings.
+// EarningsResponse is the JSON response for GET /api/earnings. Coming
+// (needs a receipt, or checked and waiting for its date), Available, Sending
+// and Paid never overlap; Paid counts only confirmed transfers.
+// PendingCents equals ComingCents (kept for older clients).
 type EarningsResponse struct {
-	Transactions  []EarningTransaction `json:"transactions"`
-	TotalCents    int                  `json:"total_cents"`
-	PendingCents  int                  `json:"pending_cents"`
-	PaidCents     int                  `json:"paid_cents"`
-	DisplayAmount string               `json:"display_amount"`
+	Transactions      []EarningTransaction `json:"transactions"`
+	TotalCents        int                  `json:"total_cents"`
+	PendingCents      int                  `json:"pending_cents"`
+	PaidCents         int                  `json:"paid_cents"`
+	DisplayAmount     string               `json:"display_amount"`
+	AvailableCents    int                  `json:"available_cents"`
+	ComingCents       int                  `json:"coming_cents"`
+	NeedsReceiptCents int                  `json:"needs_receipt_cents"`
+	SendingCents      int                  `json:"sending_cents"`
+	VenmoUsername     string               `json:"venmo_username"`
+	LastPayout        *payoutSummary       `json:"last_payout"`
+	Celebrate         *payoutSummary       `json:"celebrate"`
 }
 
 // itemData is an internal helper for collecting items to save to a saved list.

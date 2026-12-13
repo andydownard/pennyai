@@ -13,8 +13,17 @@ import (
 	"time"
 )
 
-// handleEarnings routes GET /api/earnings and POST /api/earnings/{id}/upload.
+// handleEarnings routes GET /api/earnings, POST /api/earnings/cashout,
+// POST /api/earnings/payouts/{id}/seen and POST /api/earnings/{id}/upload.
 func (s *Server) handleEarnings(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path == "/api/earnings/cashout" {
+		s.handleCashOut(w, r)
+		return
+	}
+	if strings.HasPrefix(r.URL.Path, "/api/earnings/payouts/") && strings.HasSuffix(r.URL.Path, "/seen") {
+		s.handlePayoutSeen(w, r)
+		return
+	}
 	// Route: /api/earnings/{id}/upload
 	if strings.HasPrefix(r.URL.Path, "/api/earnings/") && strings.HasSuffix(r.URL.Path, "/upload") {
 		s.handleEarningsUpload(w, r)
@@ -47,15 +56,21 @@ func (s *Server) handleEarnings(w http.ResponseWriter, r *http.Request) {
 		SELECT sr.id, bd.offer_brand, bd.offer_product, bd.competitor_product,
 		       COALESCE(li.name, ''), sr.amount_cents, sr.status, sr.created_at,
 		       sr.attachment_path, sr.verified_amount_cents, COALESCE(sr.verified_at, ''),
-		       bd.deal_type
+		       bd.deal_type,
+		       (sr.payout_id IS NULL AND ` + payableRebateSQL + `),
+		       ` + rebateAvailableOnSQL + `,
+		       sr.reserved_until, sr.payout_id, COALESCE(p.venmo_username, ''), p.settled_at
 		FROM swap_rebates sr
 		JOIN brand_deals bd ON bd.id = sr.deal_id
 		LEFT JOIN swap_events se ON se.id = sr.swap_event_id
 		LEFT JOIN list_items li ON li.id = se.item_id AND li.` + householdClause + `
+		LEFT JOIN payouts p ON p.id = sr.payout_id
 		WHERE sr.user_id = ? AND sr.status <> 'duplicate'
 	`
-	// The join placeholders come first in the SQL, so their args come first.
-	args := append(householdArgs, session.UserID)
+	// Placeholders in SQL order: the payable cutoff (in the SELECT list),
+	// then the join's, then the user.
+	args := append([]interface{}{rebateHoldCutoff()}, householdArgs...)
+	args = append(args, session.UserID)
 
 	if daysFilter > 0 {
 		query += " AND sr.created_at >= datetime('now', ?)"
@@ -72,44 +87,88 @@ func (s *Server) handleEarnings(w http.ResponseWriter, r *http.Request) {
 	defer rows.Close()
 
 	transactions := []EarningTransaction{}
-	var totalCents, pendingCents, paidCents int
+	var resp EarningsResponse
 
 	for rows.Next() {
 		var t EarningTransaction
+		var payable bool
+		var availableOn, receiptDue, settledAt sql.NullString
+		var payoutID sql.NullInt64
 		if err := rows.Scan(&t.ID, &t.OfferBrand, &t.OfferProduct, &t.CompetitorProduct,
 			&t.OriginalItemName, &t.AmountCents, &t.Status, &t.CreatedAt, &t.AttachmentPath,
-			&t.VerifiedAmountCents, &t.VerifiedAt, &t.DealType); err != nil {
+			&t.VerifiedAmountCents, &t.VerifiedAt, &t.DealType,
+			&payable, &availableOn, &receiptDue, &payoutID, &t.SentTo, &settledAt); err != nil {
 			log.Printf("[earnings] scan error: %v", err)
 			continue
 		}
+		t.PayoutID = payoutID.Int64
+		t.State = rebateState(t.Status, payable, availableOn.Valid)
+		switch t.State {
+		case "checked":
+			t.AvailableOn = availableOn.String
+		case "needs_receipt":
+			if t.Status == "pending_purchase" {
+				t.ReceiptDue = receiptDue.String
+			}
+		case "paid":
+			t.PaidAt = settledAt.String
+		}
 		transactions = append(transactions, t)
-		if t.Status == "ended" {
+		if t.State == "ended" {
 			// Listed, but worth nothing: the swap ended before the receipt
-			// came in (PANEL-C). Not in total or pending.
+			// came in (PANEL-C). Not in any total.
 			continue
 		}
-		totalCents += t.AmountCents
-		switch t.Status {
-		case "pending", "pending_purchase":
-			pendingCents += t.AmountCents
-		case "verified":
-			// Verified but in 30-day hold — count toward pending
-			pendingCents += t.AmountCents
-		case "issued", "paid":
-			paidCents += t.AmountCents
+		resp.TotalCents += t.AmountCents
+		switch t.State {
+		case "needs_receipt":
+			resp.NeedsReceiptCents += t.AmountCents
+			resp.ComingCents += t.AmountCents
+		case "checked":
+			resp.ComingCents += t.AmountCents
+		case "available":
+			resp.AvailableCents += t.AmountCents
+		case "sending":
+			resp.SendingCents += t.AmountCents
+		case "paid":
+			// Only a confirmed transfer is Paid (row 46: issued is not paid).
+			resp.PaidCents += t.AmountCents
 		}
 	}
 	if err := rows.Err(); err != nil {
 		log.Printf("[earnings] row iteration error: %v", err)
 	}
 
-	writeJSON(w, http.StatusOK, EarningsResponse{
-		Transactions:  transactions,
-		TotalCents:    totalCents,
-		PendingCents:  pendingCents,
-		PaidCents:     paidCents,
-		DisplayAmount: fmt.Sprintf("$%d.%02d", totalCents/100, totalCents%100),
-	})
+	if err := s.db.QueryRow("SELECT COALESCE(venmo_username,'') FROM users WHERE id = ?", session.UserID).Scan(&resp.VenmoUsername); err != nil && err != sql.ErrNoRows {
+		log.Printf("[earnings] venmo username: %v", err)
+	}
+	resp.LastPayout, resp.Celebrate = loadPayoutSummaries(s.db, session.UserID)
+	resp.Transactions = transactions
+	resp.PendingCents = resp.ComingCents
+	resp.DisplayAmount = fmt.Sprintf("$%d.%02d", resp.TotalCents/100, resp.TotalCents%100)
+	writeJSON(w, http.StatusOK, resp)
+}
+
+// rebateState is the one word the Balance page shows for a rebate:
+// needs_receipt (coming, the shopper must add a receipt), checked (coming,
+// the receipt proved it; no action needed until available_on), available
+// (due and in no payout), sending (in a payout not yet confirmed), paid
+// (the transfer was confirmed) or ended (no rebate).
+func rebateState(status string, payable, proven bool) string {
+	switch {
+	case status == "ended":
+		return "ended"
+	case status == "paid":
+		return "paid"
+	case status == "issued":
+		return "sending"
+	case payable:
+		return "available"
+	case status == "verified" || (status == "pending" && proven):
+		return "checked"
+	default:
+		return "needs_receipt"
+	}
 }
 
 // handleEarningsUpload handles POST /api/earnings/{id}/upload — multipart file upload.

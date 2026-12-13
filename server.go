@@ -422,6 +422,7 @@ func main() {
 		server.handleAdminDeals(w, r)
 	})
 	http.HandleFunc("/api/admin/payouts", server.handleAdminPayouts)
+	http.HandleFunc("/api/admin/payouts/", server.handleAdminPayoutAction)
 	http.HandleFunc("/api/admin/business-metrics", server.handleBusinessMetrics)
 	http.HandleFunc("/api/admin/churn-risk", server.handleChurnRisk)
 	http.HandleFunc("/api/admin/cohort-analysis", server.handleCohortAnalysis)
