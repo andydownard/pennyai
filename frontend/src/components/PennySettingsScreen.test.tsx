@@ -72,3 +72,26 @@ describe('PennySettings: Allergies and diets row', () => {
     await waitFor(() => expect(screen.queryByTestId('dietary-sheet')).toBeNull())
   })
 })
+
+// The switch itself is tested in HouseholdNudges.test.tsx; here, only that
+// settings shows it, off, where the browser has web push.
+describe('PennySettings: Household nudges row', () => {
+  it('shows the switch, off, in a browser with web push', async () => {
+    vi.mocked(fetchAPI).mockResolvedValue({ public_key: 'BEl6', on: false })
+    Object.defineProperty(navigator, 'serviceWorker', {
+      configurable: true,
+      value: { ready: Promise.resolve({ pushManager: { getSubscription: () => Promise.resolve(null) } }) },
+    })
+    Object.assign(window, { PushManager: function PushManager() {}, Notification: { permission: 'default' } })
+    try {
+      renderSettings()
+      const nudges = await screen.findByRole('switch', { name: 'Household nudges' })
+      expect(nudges.getAttribute('aria-checked')).toBe('false')
+      expect(fetchAPI).toHaveBeenCalledWith('/api/household/nudges')
+    } finally {
+      Reflect.deleteProperty(navigator, 'serviceWorker')
+      Reflect.deleteProperty(window, 'PushManager')
+      Reflect.deleteProperty(window, 'Notification')
+    }
+  })
+})

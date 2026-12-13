@@ -14,6 +14,7 @@ import {
   FeedbackTab,
   OverviewTab,
 } from './admin'
+import { OpenPayouts } from './admin/OpenPayouts'
 import type {
   AdminData, AnalyticsData, Deal, Payout,
   BusinessMetricsData, ChurnRiskData, CohortData,
@@ -60,6 +61,16 @@ export function AdminScreen({
   const [analyticsData, setAnalyticsData] = useState<AnalyticsData | null>(null)
   const [adminDeals, setAdminDeals] = useState<Deal[]>([])
   const [adminPayouts, setAdminPayouts] = useState<Payout[]>([])
+  // Bumped when a payout starts, so the Sending list reloads.
+  const [openPayoutsKey, setOpenPayoutsKey] = useState(0)
+  // Through fetchAPI, so the Rally (Clerk) Bearer token goes along.
+  const loadAdminPayouts = () => {
+    fetchAPI<Payout[]>('/api/admin/payouts')
+      .then(data => { if (Array.isArray(data)) setAdminPayouts(data) })
+      .catch(e => console.warn('[load] admin payouts failed:', e))
+  }
+  // Both payout lists change together (a start, a failed payout, a 409).
+  const refreshPayouts = () => { loadAdminPayouts(); setOpenPayoutsKey(k => k + 1) }
   const [deepDiveDealId, setDeepDiveDealId] = useState<number | null>(null)
 
   // Tab navigation
@@ -101,7 +112,7 @@ export function AdminScreen({
       .then(data => { if (data) setAnalyticsData(data as unknown as AnalyticsData) })
       .catch(e => console.warn('[load] admin analytics failed:', e))
     fetch('/api/admin/deals').then(r => r.ok ? r.json() : []).then(setAdminDeals).catch(() => {})
-    fetch('/api/admin/payouts').then(r => r.ok ? r.json() : []).then(setAdminPayouts).catch(() => {})
+    loadAdminPayouts()
   }, [adminDays])
 
   // Eagerly load unresolved feedback count for badge
@@ -292,11 +303,13 @@ export function AdminScreen({
             deals={adminDeals}
             payouts={adminPayouts}
             onDealsChange={setAdminDeals}
-            onPayoutsChange={setAdminPayouts}
+            onPayoutsChange={u => { setAdminPayouts(u); setOpenPayoutsKey(k => k + 1) }}
+            onRefreshPayouts={refreshPayouts}
             onDeepDive={setDeepDiveDealId}
             showToast={showToast}
           />
         )}
+        {activeTab === 'overview' && adminData && <OpenPayouts refreshKey={openPayoutsKey} showToast={showToast} onChanged={refreshPayouts} />}
       </div>
       {renderToast()}
       {deepDiveDealId !== null && (
