@@ -23,6 +23,20 @@ test.describe('Penny settings screen', () => {
     await expect(page.getByText('Learn from my choices')).toBeVisible({ timeout: 10_000 })
   })
 
+  // Regression: QA pass 2026-12-13. PR 162 made a switch's spoken name required and PR 163
+  // added this switch without one, so main stopped building and the switch had no name.
+  test('Show sponsored deals: the switch has a spoken name and the choice is saved', async ({ page }) => {
+    await page.goto('/settings')
+    const dealsSwitch = page.getByRole('switch', { name: 'Show sponsored deals' })
+    await expect(dealsSwitch).toBeVisible({ timeout: 10_000 })
+    const before = await dealsSwitch.getAttribute('aria-checked')
+    const after = before === 'true' ? 'false' : 'true'
+    await dealsSwitch.click()
+    await expect(dealsSwitch).toHaveAttribute('aria-checked', after)
+    await page.reload()
+    await expect(page.getByRole('switch', { name: 'Show sponsored deals' })).toHaveAttribute('aria-checked', after, { timeout: 10_000 })
+  })
+
   test('toggling autotune updates toggle state', async ({ page }) => {
     await page.goto('/penny')
     await expect(page.getByText('Learn from my choices')).toBeVisible({ timeout: 10_000 })
