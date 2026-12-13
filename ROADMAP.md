@@ -326,7 +326,7 @@ _none_ (moved 2026-12-13: Cloudflare CDN and the Savings Share Card to Completed
 | M7. Receipt Reading for Purchase Verification | The scanner, review, abbreviation learning and swap verification ship. Superseded: Anthropic reads receipts (no Textract), images are not kept (no 7-year retention), proof ties a receipt to a trip (no perceptual hash), and no fraud rate is published. | C X G |
 | M9. Brand Dashboard v2 | The funnel, trends, CSV export with a five-shopper floor, weekly digest and date filters ship. | X G |
 | R1. Conversational Onboarding via Penny | Progressive onboarding through Penny ships. Its SMS steps are gone. | X G |
-| R3. Full "Done Shopping" Flow | The summary, saving to My Groceries, clearing checked items and the receipt prompt ship. The confetti goes (one interruption at a time). | X G |
+| R3. Full "Done Shopping" Flow | The summary, saving to My Groceries, clearing checked items and the receipt prompt ship. The confetti is gone (one interruption at a time, PR 159). | X G |
 | R4. Server-Sent Events | Built as `GET /api/list/stream` with reconnect and catch-up (its own "As built" note). | C X G |
 | R5. End-to-End Tests (Playwright) | Playwright runs in CI. | X G |
 | Quick Wins: Error monitoring (Sentry) | Sentry runs in the Go server and the frontend. | C X G |

@@ -117,7 +117,6 @@ Raised by the lanes that merged (W1 to W14, then Y1 to Y15). Not yet triaged int
   - `htmlToText`: a nested hidden element of the same name can leak its text.
   - A future `go` statement could skip `safeGo`; add a lint test.
   - `receipt_grace_days` is not enforced and contradicts the 24-hour window.
-  - `SwapCard` has no fully_free branch.
   - The brand portal's "remaining" ignores reserved money.
   - Old pending fully_free rebates that no verified receipt line proves: reconcile or end them (Andy). Proven ones are retried since PR 161 (`retryProvenSettlements`).
   - Should a receipt postdate the swap accept? (Andy) Since PR 161 the photo must arrive at or after the accept. PR 160 (open) also lets the printed purchase date be the day before the accept, for time zones. Andy decides whether a purchase made before the accept earns the rebate.
@@ -140,7 +139,7 @@ Gaps found while checking items against `main`. Not yet triaged into P0-P3.
 | # | What | When |
 |---|------|------|
 | G2, G14, G33, BRN-13, FE-4 (server half) | Confirmed by the backlog-prune panel: tests run on PostgreSQL only and CI runs the Go suite on `postgres:16` (G2); list rows show the quantity (×N, G14); a failed deal detail in the brand portal shows Try again (G33, PR 158); portal sign-in errors, session expiry and refused edits (BRN-13, PR 158); `POST /api/join` answers 409 `needs_confirm` before moving someone out of a shared household (FE-4, PR 163) | confirmed 2026-12-13 |
-| — | Follow-ups closed: built `static/` is untracked; `og:url` uses the live host (PR 162) and `NavMenu` reads `VITE_BRAND_PORTAL_URL`; `currentUserId` and admin user ids are strings (PR 162); household allergen reads fail closed (PR 163); the founding badge and balance row are decided in one transaction (PR 161); the portal shows refused deal edits (PR 158); the marketing feedback widget is gone (PR 166); a claim needs a photo that arrived after the accept (PR 161); `handleListSwaps` uses the offer filter (PR 163); two dietary sheets check a revision (409 on a stale save) | confirmed 2026-12-13 |
+| — | Follow-ups closed: built `static/` is untracked; `og:url` uses the live host (PR 162) and `NavMenu` reads `VITE_BRAND_PORTAL_URL`; `currentUserId` and admin user ids are strings (PR 162); household allergen reads fail closed (PR 163); the founding badge and balance row are decided in one transaction (PR 161); the portal shows refused deal edits (PR 158); the marketing feedback widget is gone (PR 166); a claim needs a photo that arrived after the accept (PR 161); `handleListSwaps` uses the offer filter (PR 163); two dietary sheets check a revision (409 on a stale save); `SwapCard` prices fully_free deals by their rebate cap (PR 159) | confirmed 2026-12-13 |
 | SIM-10 | `GROFLO_REBRAND_SPRINT.md` moved whole to `docs/archive/` (every phase was done or voided); `SPRINT_2_PLAN.md` and the March sprint notes went with it | 2026-12-13 |
 | G28 (window) | Swipe delete Undo window is 5 seconds (Y1; owner decision 2026-12-05) | 2026-12-05 |
 | — | The item sheet closes when its item leaves the list; "Clear checked items", save-then-clear and `DoneSummaryModal` send the ids shown; ambient chimes are skipped while Penny asks a question (Y1, Y15) | 2026-12-05 |

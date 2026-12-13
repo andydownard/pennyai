@@ -8,12 +8,13 @@
 
 | PR | Lane | What |
 |---|---|---|
-| #159 | swap-ux | "Sponsored · Brand" swap card, honest savings, one interruption at a time, Trip Planner removed |
 | #160 | receipt-verify | Receipt proof on durable trips |
 | #164 | store-mode | Durable offline check-off queue and Store Mode |
 | #165 | payouts | Shopper payouts to Venmo and the Balance page |
 | #167 | qa-pass | QA pass at `main` |
 | #169 | fix-remaining | Fix-list rows still open everywhere (25, 50, 54, and the marketing CI part of 56) |
+
+Merged on 2026-12-13: #154 to #158, #161 to #163, #166, #168, and #159 ("Sponsored · Brand" swap card, honest savings, one interruption at a time, Trip Planner removed).
 
 ## In progress (no PR when this was written)
 
