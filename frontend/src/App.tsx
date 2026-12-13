@@ -16,6 +16,8 @@ migrateLegacyStorage()
 
 import { QRCodeCanvas } from 'qrcode.react'
 import { fetchAPI, fetchAction, setSessionExpiredHandler } from './api'
+import { resizeImageFile } from './imageResize'
+import { currentTrip, forgetTrip } from './tripStore'
 import { haptic } from './haptics'
 import { useToast } from './hooks/useToast'
 import { useConfirmModal } from './hooks/useConfirmModal'
@@ -1617,36 +1619,12 @@ function AppInner() {
   }, [screen, settingsMembers.length])
 
   const resizeAndSetPhoto = (file: Blob) => {
-    const reader = new FileReader()
-    reader.onload = () => {
-      const dataUrl = reader.result as string
-      const img = new Image()
-      img.onload = () => {
-        try {
-          const MAX = 1024
-          let w = img.width
-          let h = img.height
-          if (w > MAX || h > MAX) {
-            if (w > h) { h = Math.round(h * MAX / w); w = MAX }
-            else { w = Math.round(w * MAX / h); h = MAX }
-          }
-          const canvas = document.createElement('canvas')
-          canvas.width = w
-          canvas.height = h
-          const ctx = canvas.getContext('2d')
-          if (!ctx) { showToast('Could not process photo', 'error'); return }
-          ctx.drawImage(img, 0, 0, w, h)
-          setPendingImages(prev => [...prev, canvas.toDataURL('image/jpeg', 0.8)])
-        } catch (err) {
-          console.error('[photo] resize error:', err)
-          showToast('Could not process photo — try again', 'error')
-        }
-      }
-      img.onerror = () => showToast('Could not load photo — try a different image', 'error')
-      img.src = dataUrl
-    }
-    reader.onerror = () => showToast('Could not read photo file', 'error')
-    reader.readAsDataURL(file)
+    resizeImageFile(file)
+      .then(resized => setPendingImages(prev => [...prev, resized]))
+      .catch(err => {
+        console.error('[photo] resize error:', err)
+        showToast('Could not process photo. Try a different image.', 'error')
+      })
   }
 
   // Continuous camera: resize, send to parse API, show confirmation, re-open camera
@@ -1799,15 +1777,17 @@ function AppInner() {
       const res = await fetch('/api/list/parse', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ text: '', images: imageData, is_receipt: true }),
+        // The trip saved when the list was cleared; without one the server uses the current trip.
+        body: JSON.stringify({ text: '', images: imageData, is_receipt: true, trip_id: currentTrip() }),
       })
       if (res.status === 401) { handleSessionExpired(); return }
       if (res.ok) {
         const data = await res.json()
+        forgetTrip()
         if (data.checked?.length > 0) {
           const checkedIds = new Set(data.checked.map((i: ListItem) => i.id))
           setItems(prev => sortItems(prev.map(i => checkedIds.has(i.id) ? { ...i, checked: true } : i)))
-          answer(`Found ${data.checked.length} item${data.checked.length !== 1 ? 's' : ''} on your receipt — checked them off!`)
+          answer(`Found ${data.checked.length} item${data.checked.length !== 1 ? 's' : ''} on your receipt and checked them off!`)
         } else {
           answer(data.message || 'Receipt processed!')
         }
@@ -1830,9 +1810,11 @@ function AppInner() {
     const file = e.target.files?.[0]
     e.target.value = ''
     if (!file) return
-    const reader = new FileReader()
-    reader.onload = () => { handleReceiptSubmit([reader.result as string]) }
-    reader.readAsDataURL(file)
+    // The same 1024 px resize as list photos (FIX_LIST row 37): a full-size phone photo is
+    // 5 to 10 MB and failed to upload.
+    resizeImageFile(file)
+      .then(resized => handleReceiptSubmit([resized]))
+      .catch(() => showToast('Could not read that photo. Try again?', 'error'))
   }
 
   // The hidden rear-camera input for receipts. The home screen and the Receipts screen each

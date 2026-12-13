@@ -64,6 +64,8 @@ export interface ActionResult {
   ok: boolean
   status: number
   error?: string
+  /** The JSON body of a successful response, when it has one. */
+  data?: unknown
 }
 
 /**
@@ -89,5 +91,7 @@ export async function fetchAction(
     const errData = await res.json().catch(() => null)
     return { ok: false, status: res.status, error: errData?.error || `Error ${res.status}` }
   }
-  return { ok: true, status: res.status }
+  let data: unknown
+  try { data = await res.json() } catch { data = undefined }
+  return data === undefined ? { ok: true, status: res.status } : { ok: true, status: res.status, data }
 }

@@ -8,6 +8,7 @@ import type { SwapOffer } from '../components/SwapCard'
 import type { DisambigItem, SkippedItem } from './useSwapState'
 import { DEPARTMENTS } from '../styles'
 import { asQuestion } from '../pennyBar'
+import { rememberTrip } from '../tripStore'
 
 // Commodity items that should skip brand disambiguation when auto-assigned
 const COMMODITY_KEYWORDS = new Set([
@@ -246,6 +247,7 @@ export function useChatState(options: UseChatStateOptions) {
       }
       return
     } else if (action === 'done_shopping') {
+      rememberTrip(data) // the trip the receipt will prove
       typePennyHome(pennyMsg || 'Nice trip! Snap your receipt and I\'ll check off what you got.', asQuestion([
         {
           label: 'Snap receipt',
