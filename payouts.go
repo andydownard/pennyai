@@ -284,6 +284,9 @@ func (s *Server) handleCashOut(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "Cash out opens soon.", "code": "cashout_closed"})
 		return
 	}
+	if !s.moneyGuardsOK(w) { // the ledger's storage guards (brand_ledger.go)
+		return
+	}
 	if checkRateLimitBucket(&cashOutLimiter, cashOutKey{s, session.UserID}, cashOutWindow, cashOutMax) {
 		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "Too many tries. Try again later."})
 		return

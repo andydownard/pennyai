@@ -99,6 +99,9 @@ func (s *Server) handleAdminPayoutAction(w http.ResponseWriter, r *http.Request)
 		}
 		action = parts[1]
 	}
+	if !s.moneyGuardsOK(w) { // the ledger's storage guards (brand_ledger.go)
+		return
+	}
 	if checkRateLimitBucket(&adminPayoutLimiter, adminPayoutKey{s, admin.UserID}, adminPayoutWindow, adminPayoutMax) {
 		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "Too many payout requests. Try again later."})
 		return

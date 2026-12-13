@@ -464,6 +464,11 @@ func (s *Server) handleAdminDeals(w http.ResponseWriter, r *http.Request) {
 			writeBadRequest(w, "id is required")
 			return
 		}
+		// A negative discount or budget would credit the brand at accept.
+		if deal.DiscountCents < 0 || deal.TotalBudgetCents < 0 || deal.OfferPriceCents < 0 || deal.CompetitorPriceCents < 0 {
+			writeBadRequest(w, "Price and budget values must not be negative")
+			return
+		}
 		// The budget is never cut below what the deal has spent plus what it
 		// holds for swaps awaiting a receipt (decision 9), decided in the
 		// UPDATE's WHERE. 0 (unlimited) and an unchanged budget are always
@@ -478,7 +483,7 @@ func (s *Server) handleAdminDeals(w http.ResponseWriter, r *http.Request) {
 			       offer_unit_price = ?, competitor_unit_price = ?,
 			       unit_label = ?, why_bullets = ?, allergen_notes = ?,
 			       deal_type = ?, quantity_offered = ?, trial_product_name = ?, trial_size = ?, campaign_tag = ?
-			WHERE id = ? AND `+budgetFloorSQL,
+			WHERE id = ? AND `+budgetFloorSQL+` AND (deal_type = ? OR NOT `+dealHoldsMoneySQL+`)`,
 				deal.CompetitorProduct, deal.OfferBrand, deal.OfferProduct,
 				deal.DiscountCents, deal.TotalBudgetCents, deal.Status, nullIfEmpty(deal.EndsAt),
 				deal.OfferPriceCents, deal.CompetitorPriceCents,
@@ -486,7 +491,7 @@ func (s *Server) handleAdminDeals(w http.ResponseWriter, r *http.Request) {
 				deal.OfferUnitPrice, deal.CompetitorUnitPrice,
 				deal.UnitLabel, jsonArrayText(deal.WhyBullets), deal.AllergenNotes,
 				deal.DealType, deal.QuantityOffered, deal.TrialProductName, deal.TrialSize, deal.CampaignTag,
-				deal.ID, deal.TotalBudgetCents, deal.TotalBudgetCents, deal.TotalBudgetCents,
+				deal.ID, deal.TotalBudgetCents, deal.TotalBudgetCents, deal.TotalBudgetCents, deal.DealType,
 			)
 			if err != nil {
 				writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to update deal"})
@@ -496,9 +501,17 @@ func (s *Server) handleAdminDeals(w http.ResponseWriter, r *http.Request) {
 				break
 			}
 			var current, spent, reserved int
-			if err := s.db.QueryRow("SELECT total_budget_cents, budget_spent_cents, budget_reserved_cents FROM brand_deals WHERE id = ?", deal.ID).
-				Scan(&current, &spent, &reserved); err != nil {
+			var currentType string
+			var holds bool
+			if err := s.db.QueryRow("SELECT total_budget_cents, budget_spent_cents, budget_reserved_cents, deal_type, "+dealHoldsMoneySQL+" FROM brand_deals WHERE id = ?", deal.ID).
+				Scan(&current, &spent, &reserved, &currentType, &holds); err != nil {
 				break // no such deal: answered as before
+			}
+			// Release review #2: a type change while swaps hold money would
+			// let one kind of accept spend what the other kind holds.
+			if deal.DealType != currentType && holds {
+				writeConflict(w, "Deal type cannot change while swaps are waiting for a receipt.")
+				return
 			}
 			if budgetBelowCommitted(deal.TotalBudgetCents, current, spent, reserved) || attempt >= 2 {
 				writeBadRequest(w, msgBudgetBelowCommitted(spent, reserved))
@@ -623,9 +636,11 @@ const grandfatheredRebateSQL = `(NOT sr.ledger_required AND NOT EXISTS (SELECT 1
 // no payout: 'pending' with a verified receipt claim for the same swap event
 // and user whose payout hold has passed, or 'verified' (fully_free) with the
 // hold elapsed. A brand-money rebate must also be funded: the brand ledger's
-// 'rebate_paid' for its acceptance covers the full rebate. House deals and
-// grandfathered rows keep the old rules. Its one placeholder takes
-// rebateHoldCutoff().
+// 'rebate_paid' for its acceptance covers the full rebate and has been
+// collected from the brand's deposits (funded_at). Groflo never fronts brand
+// money: while the brand owes, the rebate stays coming, and it becomes
+// payable when a deposit covers it. House deals and grandfathered rows keep
+// the old rules. Its one placeholder takes rebateHoldCutoff().
 const payableRebateSQL = `(sr.payout_id IS NULL AND ((sr.status = 'pending' AND EXISTS (SELECT 1 FROM swap_claims sc
 	WHERE sc.swap_event_id = sr.swap_event_id AND sc.user_id = sr.user_id AND sc.status = 'verified'
 	AND sc.payout_held_until IS NOT NULL AND sc.payout_held_until <= NOW()))
@@ -633,7 +648,7 @@ const payableRebateSQL = `(sr.payout_id IS NULL AND ((sr.status = 'pending' AND 
 	AND (NOT ` + brandMoneyDealSQL + `
 	  OR ` + grandfatheredRebateSQL + `
 	  OR EXISTS (SELECT 1 FROM brand_transactions bt WHERE bt.swap_event_id = sr.swap_event_id AND bt.type = 'rebate_paid'
-	    AND bt.amount_cents >= sr.amount_cents)))`
+	    AND bt.funded_at IS NOT NULL AND bt.amount_cents >= sr.amount_cents)))`
 
 // rebateHoldCutoff returns the latest verified_at that is past the hold, in
 // the format handleFullyFreeVerify writes.
@@ -722,6 +737,10 @@ func (s *Server) handleAdminPayouts(w http.ResponseWriter, r *http.Request) {
 	case http.MethodPost:
 		// The old one-step Mark Paid is retired, so a stale admin tab cannot
 		// start a payout. Payouts start at POST /api/admin/payouts/start.
+		// The ledger's money guard answers first, as on every payout route.
+		if !s.moneyGuardsOK(w) {
+			return
+		}
 		writeJSON(w, http.StatusGone, map[string]string{"error": "Mark Paid was replaced by Start payout. Reload the admin page."})
 
 	default:

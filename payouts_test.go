@@ -639,10 +639,22 @@ func payLedger(t *testing.T, server *Server, rebateID int64, hold, paid bool, pa
 		if !row.on {
 			continue
 		}
-		if _, err := server.db.Exec(`INSERT INTO brand_transactions (brand_user_id, type, amount_cents, swap_event_id)
-			VALUES (?, ?, ?, ?)`, brandID, row.typ, row.cents, eventID); err != nil {
+		// A rebate_paid row is collected (funded_at set), as the ledger marks it
+		// once a deposit covers it; payOwed undoes that.
+		if _, err := server.db.Exec(`INSERT INTO brand_transactions (brand_user_id, type, amount_cents, swap_event_id, funded_at)
+			VALUES (?, ?, ?, ?, CASE WHEN ? = 'rebate_paid' THEN NOW() END)`, brandID, row.typ, row.cents, eventID, row.typ); err != nil {
 			t.Fatalf("insert %s: %v", row.typ, err)
 		}
+	}
+}
+
+// payOwed marks the rebate's rebate_paid as owed by the brand, not yet
+// collected from its deposits (funded_at NULL).
+func payOwed(t *testing.T, server *Server, rebateID int64) {
+	t.Helper()
+	if _, err := server.db.Exec(`UPDATE brand_transactions SET funded_at = NULL WHERE type = 'rebate_paid'
+		AND swap_event_id = (SELECT swap_event_id FROM swap_rebates WHERE id = ?)`, rebateID); err != nil {
+		t.Fatalf("owed: %v", err)
 	}
 }
 
@@ -669,6 +681,9 @@ func TestPayout_BrandRebateNeedsFullLedgerPayment(t *testing.T) {
 	payLedger(t, server, newUnderpaid, true, true, 1)
 	newPaid := seedProvenPendingRebate(t, server, userID, 200)
 	payLedger(t, server, newPaid, true, true, 0)
+	newOwed := seedProvenPendingRebate(t, server, userID, 140)
+	payLedger(t, server, newOwed, true, true, 0)
+	payOwed(t, server, newOwed)
 	oldNoHold := seedProvenPendingRebate(t, server, userID, 300)
 	payLedger(t, server, oldNoHold, false, false, 0)
 	grandfather(t, server, oldNoHold)
@@ -684,7 +699,7 @@ func TestPayout_BrandRebateNeedsFullLedgerPayment(t *testing.T) {
 	if code != http.StatusOK || payNum(body, "total_cents") != 900 {
 		t.Fatalf("cash out: got %d %v, want 900 cents", code, body)
 	}
-	for _, id := range []int64{newUnfunded, newHeldUnpaid, newUnderpaid, oldHeldUnpaid} {
+	for _, id := range []int64{newUnfunded, newHeldUnpaid, newUnderpaid, newOwed, oldHeldUnpaid} {
 		if payRebatePayoutID(t, server, id).Valid {
 			t.Errorf("rebate %d the brand has not fully paid was assigned to a payout", id)
 		}
@@ -862,5 +877,24 @@ func TestPayout_FailedPayoutShownToShopper(t *testing.T) {
 	last, _ := e["last_payout"].(map[string]interface{})
 	if last == nil || last["status"] != "failed" || last["venmo_username"] != "alexm" || last["amount_cents"].(float64) != 400 {
 		t.Errorf("last_payout: got %v", e["last_payout"])
+	}
+}
+
+// The ledger's money guard covers the payout routes too: with a money index
+// missing, Start payout and Cash out answer 503 and move nothing.
+func TestPayout_MoneyGuardCoversPayoutRoutes(t *testing.T) {
+	server := newTestServer(t)
+	admin := loginAdmin(t, server)
+	cookie, userID := loginUser(t, server, "5557300057")
+	a := seedProvenPendingRebate(t, server, userID, 100)
+	server.moneyIndexesMissing = []string{"idx_brand_transactions_event_type"}
+	if rr := adminStartReq(server, map[string]interface{}{"user_id": userID}, []*http.Cookie{admin}); rr.Code != http.StatusServiceUnavailable {
+		t.Errorf("start: got %d, want 503", rr.Code)
+	}
+	if code, _ := payCashOut(t, server, cookie, nil); code != http.StatusServiceUnavailable {
+		t.Errorf("cash out: got %d, want 503", code)
+	}
+	if payRebatePayoutID(t, server, a).Valid {
+		t.Error("a payout moved money with a missing index")
 	}
 }

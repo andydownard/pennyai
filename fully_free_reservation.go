@@ -58,7 +58,14 @@ const fullyFreeReservationSweepEvery = 5 * time.Minute
 // released concurrently fails the re-check and is skipped. Returns the number
 // released. Safe to run any number of times, concurrently.
 func (s *Server) releaseExpiredFullyFreeReservations(dealID int) int {
-	const due = `reserved_cents > 0 AND (status <> 'pending_purchase' OR reserved_until IS NULL OR reserved_until <= NOW())`
+	if !s.moneyGuardsOK(nil) {
+		return 0
+	}
+	// A lapsed hold whose shopper sent a receipt before it lapsed, and that
+	// receipt is still being read, is kept until the read resolves (release
+	// review #4).
+	due := `reserved_cents > 0 AND (status <> 'pending_purchase' OR reserved_until IS NULL OR (reserved_until <= NOW() AND NOT ` +
+		holdProtectedSQL("swap_rebates.swap_event_id", "swap_rebates.reserved_until") + `))`
 	q := "SELECT id FROM swap_rebates WHERE " + due
 	args := []interface{}{}
 	if dealID > 0 {

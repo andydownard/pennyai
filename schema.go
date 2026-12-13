@@ -835,6 +835,8 @@ func initDB(db *sql.DB) error {
 	// every row it inserts.
 	createIndexIfNotExists(db, `CREATE UNIQUE INDEX IF NOT EXISTS idx_brand_transactions_stripe_id
 		ON brand_transactions(stripe_id) WHERE stripe_id IS NOT NULL AND stripe_id <> ''`)
+	// One ledger for brand money (brand_ledger.go).
+	initBrandLedgerSchema(db)
 
 	// Bug reports table
 	_, err = db.Exec(`
@@ -1585,10 +1587,8 @@ func initDB(db *sql.DB) error {
 	if err := addLedgerRequired(db); err != nil {
 		return fmt.Errorf("adding swap_rebates.ledger_required: %w", err)
 	}
-	// payableRebateSQL reads the brand ledger's rebate_paid row per acceptance.
-	// Same definition as initBrandLedgerSchema (lane/money-ledger), so either
-	// order of merge works.
-	addColumnIfNotExists(db, "brand_transactions", "swap_event_id", "INTEGER DEFAULT NULL")
+	// payableRebateSQL reads brand_transactions.swap_event_id and funded_at,
+	// which initBrandLedgerSchema adds (above).
 
 	// Saved list sharing: nullable saved_list_id on shared_links
 	addColumnIfNotExists(db, "shared_links", "saved_list_id", "INTEGER DEFAULT NULL")

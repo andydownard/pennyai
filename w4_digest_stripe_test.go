@@ -123,7 +123,7 @@ func TestBrandDeposit_StalledStripeTimesOut(t *testing.T) {
 	})
 
 	start := time.Now()
-	rr := doRequest(server.handleBrandDeposit, "POST", "/brand/deposit", map[string]int{"amount_cents": 10000}, []*http.Cookie{cookie})
+	rr := doRequest(server.handleBrandDeposit, "POST", "/brand/deposit", depositBody(10000), []*http.Cookie{cookie})
 	elapsed := time.Since(start)
 
 	if elapsed > 2*time.Second {

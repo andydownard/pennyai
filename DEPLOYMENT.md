@@ -172,6 +172,13 @@ EMAIL_WEBHOOK_SECRET=
 STRIPE_SECRET_KEY=
 STRIPE_WEBHOOK_SECRET=
 
+# Brand funds gate. Off (unset) by default: every swap accept still charges the
+# $1.50 fee and holds the rebate in the brand ledger, and the brand's balance
+# may go negative (shown as owed_cents on GET /brand/funding). Set to 1 only
+# after brands can reach the portal at /brand and deposit: then an accept the
+# brand's funds cannot cover is refused and the deal is not offered.
+BRAND_FUNDS_REQUIRED=
+
 # AI
 ANTHROPIC_API_KEY=
 
