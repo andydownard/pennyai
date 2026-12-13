@@ -186,7 +186,7 @@ export function EarningsScreen({ onViewReceipts, onGoToList, onEarningsLoaded }:
           ))}
         </div>
         <div style={{ ...text.caption, padding: '8px 4px 0' }}>
-          Paid monthly by Venmo. Coming money can change if a trip is cancelled.
+          Paid is money we have sent you. Coming money can change if a trip is cancelled.
         </div>
       </div>
 
