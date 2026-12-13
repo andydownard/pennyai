@@ -78,8 +78,16 @@ func brandLoginBackoffReserve(store *sync.Map, email string) time.Duration {
 	return 0
 }
 
+// brandLoginBackoffClear forgets the account's failures. It empties the
+// bucket under its lock rather than deleting it: only pruneBucketLimiter
+// removes a bucket, so a parallel attempt never records into a removed one.
 func brandLoginBackoffClear(store *sync.Map, email string) {
-	store.Delete(brandLoginBackoffPrefix + email)
+	if val, ok := store.Load(brandLoginBackoffPrefix + email); ok {
+		b := val.(*rateBucket)
+		b.mu.Lock()
+		b.times = nil
+		b.mu.Unlock()
+	}
 }
 
 // brandLogoMimes is the set of logo types the portal accepts and serves:
