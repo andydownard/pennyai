@@ -612,11 +612,16 @@ const rebateHoldDays = 30
 // payableRebateSQL selects swap_rebates (alias sr) that are owed now:
 // 'pending' with a verified receipt claim for the same swap event and user
 // whose payout hold has passed, or 'verified' (fully_free) with the hold
-// elapsed. Its one placeholder takes rebateHoldCutoff().
-const payableRebateSQL = `((sr.status = 'pending' AND EXISTS (SELECT 1 FROM swap_claims sc
+// elapsed. A brand-owned deal's rebate is payable only once the brand ledger
+// recorded 'rebate_paid' for its acceptance (the brand funded it); house
+// deals (no brand owner) move no brand money. Its one placeholder takes
+// rebateHoldCutoff().
+const payableRebateSQL = `(((sr.status = 'pending' AND EXISTS (SELECT 1 FROM swap_claims sc
 	WHERE sc.swap_event_id = sr.swap_event_id AND sc.user_id = sr.user_id AND sc.status = 'verified'
 	AND sc.payout_held_until IS NOT NULL AND sc.payout_held_until <= NOW()))
-	OR (sr.status = 'verified' AND sr.verified_at IS NOT NULL AND sr.verified_at <= ?))`
+	OR (sr.status = 'verified' AND sr.verified_at IS NOT NULL AND sr.verified_at <= ?))
+	AND (NOT EXISTS (SELECT 1 FROM brand_deals fd WHERE fd.id = sr.deal_id AND fd.brand_user_id IS NOT NULL)
+	  OR EXISTS (SELECT 1 FROM brand_transactions bt WHERE bt.swap_event_id = sr.swap_event_id AND bt.type = 'rebate_paid')))`
 
 // rebateHoldCutoff returns the latest verified_at that is past the hold, in
 // the format handleFullyFreeVerify writes.

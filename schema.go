@@ -1513,6 +1513,10 @@ func initDB(db *sql.DB) error {
 		addColumnIfNotExists(db, "swap_rebates", c.col, c.def)
 	}
 	db.Exec("CREATE INDEX IF NOT EXISTS idx_swap_rebates_payout ON swap_rebates(payout_id) WHERE payout_id IS NOT NULL")
+	// payableRebateSQL reads the brand ledger's rebate_paid row per acceptance.
+	// Same definition as initBrandLedgerSchema (lane/money-ledger), so either
+	// order of merge works.
+	addColumnIfNotExists(db, "brand_transactions", "swap_event_id", "INTEGER DEFAULT NULL")
 
 	// Saved list sharing: nullable saved_list_id on shared_links
 	addColumnIfNotExists(db, "shared_links", "saved_list_id", "INTEGER DEFAULT NULL")

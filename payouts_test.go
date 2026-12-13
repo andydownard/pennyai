@@ -528,6 +528,53 @@ func TestPayout_IssuedIsNotPaid(t *testing.T) {
 	}
 }
 
+// payBrandFunded makes the rebate's deal brand-owned and, when funded, writes
+// the brand ledger's rebate_paid row for its acceptance (lane/money-ledger).
+func payBrandFunded(t *testing.T, server *Server, rebateID int64, funded bool) {
+	t.Helper()
+	var brandID int64
+	if err := server.db.QueryRow(`INSERT INTO brand_users (email, password_hash, company_name)
+		VALUES (?, 'x', 'Acme') RETURNING id`, fmt.Sprintf("brand%d@example.com", rebateID)).Scan(&brandID); err != nil {
+		t.Fatalf("insert brand: %v", err)
+	}
+	var dealID, eventID int64
+	server.db.QueryRow("SELECT deal_id, swap_event_id FROM swap_rebates WHERE id = ?", rebateID).Scan(&dealID, &eventID)
+	if _, err := server.db.Exec("UPDATE brand_deals SET brand_user_id = ? WHERE id = ?", brandID, dealID); err != nil {
+		t.Fatalf("own deal: %v", err)
+	}
+	if funded {
+		if _, err := server.db.Exec(`INSERT INTO brand_transactions (brand_user_id, type, amount_cents, swap_event_id)
+			VALUES (?, 'rebate_paid', 100, ?)`, brandID, eventID); err != nil {
+			t.Fatalf("insert rebate_paid: %v", err)
+		}
+	}
+}
+
+// A brand-owned rebate is payable only after the brand ledger paid it.
+func TestPayout_BrandRebateNeedsLedgerPayment(t *testing.T) {
+	server := newTestServer(t)
+	cookie, userID := loginUser(t, server, "5557300022")
+	server.db.Exec("UPDATE users SET venmo_username = 'alexm' WHERE id = ?", userID)
+	unfunded := seedProvenPendingRebate(t, server, userID, 100)
+	payBrandFunded(t, server, unfunded, false)
+	funded := seedProvenPendingRebate(t, server, userID, 200)
+	payBrandFunded(t, server, funded, true)
+
+	if e := payEarnings(t, server, cookie); payNum(e, "available_cents") != 200 {
+		t.Errorf("available: got %v, want 200 (the unfunded rebate is not available)", e["available_cents"])
+	}
+	code, body := payCashOut(t, server, cookie, nil)
+	if code != http.StatusOK || payNum(body, "total_cents") != 200 {
+		t.Fatalf("cash out: got %d %v, want 200 cents", code, body)
+	}
+	if payRebatePayoutID(t, server, unfunded).Valid {
+		t.Error("unfunded brand rebate was assigned to a payout")
+	}
+	if !payRebatePayoutID(t, server, funded).Valid {
+		t.Error("funded brand rebate was not assigned")
+	}
+}
+
 func TestPayout_PennyCelebratesOnceAfterConfirm(t *testing.T) {
 	server := newTestServer(t)
 	admin := loginAdmin(t, server)
