@@ -4,6 +4,7 @@ import { YourDataSection, EXPORT_POLL_MS, EXPORT_MAX_POLLS } from './YourDataSec
 
 vi.mock('../api', () => ({ fetchAction: vi.fn(), fetchAPI: vi.fn() }))
 import { fetchAction, fetchAPI } from '../api'
+import type { ActionResult } from '../api'
 
 // Build requirement 6: Download my data and Delete my account in Penny
 // settings. The server owns every rule; the section shows what it says.
@@ -104,39 +105,40 @@ describe('YourDataSection: Download my data', () => {
 })
 
 describe('YourDataSection: Delete my account', () => {
-  // GET /api/account/export answers the file; GET /api/account/delete the
-  // alert's copy and its confirm token (or null when unanswered).
-  const terms = (deleteTerms: unknown) =>
-    vi.mocked(fetchAPI).mockImplementation(async (url: string) =>
-      url === '/api/account/delete' ? deleteTerms : { status: 'none' })
+  // GET /api/account/delete answers the alert's copy and its confirm token;
+  // POST /api/account/delete {confirm} deletes.
+  const ASKED: ActionResult = { ok: true, status: 200, data: { notice: NOTICE, confirm: 'tok' } }
+  function server({ ask = ASKED, confirm = { ok: true, status: 200 } }: { ask?: ActionResult; confirm?: ActionResult } = {}) {
+    vi.mocked(fetchAction).mockImplementation(async (_url, options) => (options?.method === 'POST' ? confirm : ask))
+  }
+  const deletes = () => vi.mocked(fetchAction).mock.calls.filter(([url, o]) => url === '/api/account/delete' && o?.method === 'POST')
 
   it('asks first with the money notice from the server; Cancel deletes nothing', async () => {
-    terms({ notice: NOTICE, confirm: 'tok' })
+    server()
     const props = renderSection()
     fireEvent.click(await screen.findByRole('button', { name: 'Delete my account' }))
     const alert = await screen.findByRole('alertdialog', { name: 'Delete your account?' })
     expect(alert).toHaveTextContent(NOTICE)
-    expect(fetchAPI).toHaveBeenCalledWith('/api/account/delete')
+    expect(fetchAction).toHaveBeenCalledWith('/api/account/delete', undefined, { readBody: true })
     fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
     expect(screen.queryByRole('alertdialog')).toBeNull()
-    expect(fetchAction).not.toHaveBeenCalled()
+    expect(deletes()).toHaveLength(0)
     expect(props.onAccountDeleted).not.toHaveBeenCalled()
   })
 
   it('Delete confirms that alert on the server, then signs out', async () => {
-    terms({ notice: NOTICE, confirm: 'tok' })
+    server()
     const props = renderSection()
     fireEvent.click(await screen.findByRole('button', { name: 'Delete my account' }))
     fireEvent.click(await screen.findByRole('button', { name: 'Delete' }))
     await waitFor(() => expect(props.onAccountDeleted).toHaveBeenCalledTimes(1))
-    expect(fetchAction).toHaveBeenCalledTimes(1)
+    expect(deletes()).toHaveLength(1)
     expect(fetchAction).toHaveBeenCalledWith('/api/account/delete', expect.objectContaining({ method: 'POST', body: JSON.stringify({ confirm: 'tok' }) }))
     expect(screen.queryByRole('alertdialog')).toBeNull()
   })
 
   it('an alert that no longer holds shows what the server says and deletes nothing', async () => {
-    terms({ notice: NOTICE, confirm: 'tok' })
-    vi.mocked(fetchAction).mockResolvedValue({ ok: false, status: 409, error: 'Something changed. Open Delete my account again.' })
+    server({ confirm: { ok: false, status: 409, error: 'Something changed. Open Delete my account again.' } })
     const props = renderSection()
     fireEvent.click(await screen.findByRole('button', { name: 'Delete my account' }))
     fireEvent.click(await screen.findByRole('button', { name: 'Delete' }))
@@ -145,8 +147,7 @@ describe('YourDataSection: Delete my account', () => {
   })
 
   it('a failed delete shows the error toast and stays signed in', async () => {
-    terms({ notice: NOTICE, confirm: 'tok' })
-    vi.mocked(fetchAction).mockResolvedValue({ ok: false, status: 500, error: 'Failed to delete your account' })
+    server({ confirm: { ok: false, status: 500, error: 'Failed to delete your account' } })
     const props = renderSection()
     fireEvent.click(await screen.findByRole('button', { name: 'Delete my account' }))
     fireEvent.click(await screen.findByRole('button', { name: 'Delete' }))
@@ -155,21 +156,31 @@ describe('YourDataSection: Delete my account', () => {
   })
 
   it('an unanswered ask opens no alert and shows the error toast', async () => {
-    terms(null)
+    server({ ask: { ok: false, status: 0, error: 'Network error' } })
     const props = renderSection()
     fireEvent.click(await screen.findByRole('button', { name: 'Delete my account' }))
     await waitFor(() => expect(props.showToast).toHaveBeenCalledWith('Something went wrong. Try again.', 'error'))
     expect(screen.queryByRole('alertdialog')).toBeNull()
-    expect(fetchAction).not.toHaveBeenCalled()
+    expect(deletes()).toHaveLength(0)
+  })
+
+  it('leaves a 401 on the ask to the session-expired handler', async () => {
+    server({ ask: { ok: false, status: 401 } })
+    const props = renderSection()
+    fireEvent.click(await screen.findByRole('button', { name: 'Delete my account' }))
+    await waitFor(() => expect(fetchAction).toHaveBeenCalledTimes(1))
+    await act(async () => {})
+    expect(props.showToast).not.toHaveBeenCalled()
+    expect(screen.queryByRole('alertdialog')).toBeNull()
   })
 
   it('leaves a 401 on Delete to the session-expired handler', async () => {
-    terms({ notice: NOTICE, confirm: 'tok' })
-    vi.mocked(fetchAction).mockResolvedValue({ ok: false, status: 401 })
+    server({ confirm: { ok: false, status: 401 } })
     const props = renderSection()
     fireEvent.click(await screen.findByRole('button', { name: 'Delete my account' }))
     fireEvent.click(await screen.findByRole('button', { name: 'Delete' }))
-    await waitFor(() => expect(fetchAction).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(deletes()).toHaveLength(1))
+    await act(async () => {})
     expect(props.showToast).not.toHaveBeenCalled()
     expect(props.onAccountDeleted).not.toHaveBeenCalled()
   })

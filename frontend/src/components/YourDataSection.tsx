@@ -115,9 +115,10 @@ export function YourDataSection({ showToast, onAccountDeleted }: {
     busyRef.current = true
     setBusy(true)
     try {
-      const data = await fetchAPI<DeleteTerms>('/api/account/delete')
-      if (data?.notice && data.confirm) setTerms(data)
-      else showToast(FAILED, 'error')
+      const r = await fetchAction('/api/account/delete', undefined, { readBody: true })
+      const data = r.data as DeleteTerms | undefined
+      if (r.ok && data?.notice && data.confirm) setTerms(data)
+      else if (r.status !== 401) showToast(FAILED, 'error')
     } finally {
       busyRef.current = false
       setBusy(false)
