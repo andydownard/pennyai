@@ -117,7 +117,14 @@ Distinct message per context. Inviting, not empty. Encourage action.
 
 ## Notifications
 
-SMS and in-app. Include who did what and when, so recipient knows immediately.
+**Household nudges (web push) say exactly one of two things, and nothing else:**
+
+- "Someone in your household is at the store"
+- "Someone in your household added {count} items" ("1 item" for one)
+
+A nudge names no one, since it shows on a lock screen, and never says "partner": Groflo does not know how members are related. No marketing pushes. The switch in Penny's settings is "Household nudges", with the caption "Get a note when someone in your household starts shopping or adds items. Nothing else." When the phone blocks notifications, the caption reads "Turn on notifications for Groflo in your phone settings."
+
+In-app. Include who did what and when, so recipient knows immediately.
 
 - "{partner_name} claimed {item}"
 - "Penny thinks you're running low on {item}"
