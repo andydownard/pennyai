@@ -21,8 +21,8 @@ test.describe('Help & FAQ screen', () => {
     // Click a FAQ question
     await page.getByText('How do I share my list with someone?').click()
 
-    // Answer should be visible
-    await expect(page.getByText('Invite to Household')).toBeVisible()
+    // Answer should be visible, and name the menu item and button that exist
+    await expect(page.getByText('Open Share in the menu and tap "Invite someone to this list"')).toBeVisible()
 
     // Click again to collapse
     await page.getByText('How do I share my list with someone?').click()

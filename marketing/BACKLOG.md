@@ -53,7 +53,7 @@
   - `eslint.config.js` adds `no-unused-vars` `_`-prefix exception (standard convention).
   - `.env.example` + `DEPLOYMENT.md` purged of `VITE_STRIPE_PUBLISHABLE_KEY`; added `VITE_BRAND_PORTAL_URL`, `BRAND_PORTAL_URL`, `IP_HASH_SALT`.
   - Final state: lint clean, build clean, **1002/1002 tests pass** across 18 files.
-- **2026-04-07 — Phase 0 Groflo rebrand.** Privacy + Terms with full A2P 10DLC compliance, marketing copy refresh, `groflo.io` DNS live. Component CTAs route through `VITE_APP_URL` (commit `4505da4`). Remaining phases (Twilio re-vetting, DNS cutover, Rally login federation, Stripe Connect consolidation, internal identifier sweep) tracked in `pennyai/GROFLO_REBRAND_SPRINT.md`. _(Historical. Superseded 2026-12-02: the marketing Privacy and Terms now mirror the app's text in `handlers_admin.go`, with no texting language; `LegalNoTexting.test.tsx` enforces it.)_
+- **2026-04-07 — Phase 0 Groflo rebrand.** Privacy + Terms with full A2P 10DLC compliance, marketing copy refresh, `groflo.io` DNS live. Component CTAs route through `VITE_APP_URL` (commit `4505da4`). Remaining phases (Twilio re-vetting, DNS cutover, Rally login federation, Stripe Connect consolidation, internal identifier sweep) tracked in `pennyai/GROFLO_REBRAND_SPRINT.md` (archived 2026-12-13 at `docs/archive/GROFLO_REBRAND_SPRINT.md`). _(Historical. Superseded 2026-12-02: the marketing Privacy and Terms now mirror the app's text in `handlers_admin.go`, with no texting language; `LegalNoTexting.test.tsx` enforces it.)_
 
 ### 2026-03
 

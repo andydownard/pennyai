@@ -45,8 +45,15 @@ describe('NavMenu', () => {
     const labels = within(screen.getByRole('navigation')).getAllByRole('button').map(b => b.textContent || '')
     expect(labels[0]).toContain('Tamika Jones')
     expect(labels[0]).toContain('tamika@example.com')
-    expect(labels.slice(1, -1)).toEqual(['Shopping List', 'My Lists', 'Settings', 'Dashboard'])
+    expect(labels.slice(1, -1)).toEqual(['Shopping List', 'My Lists', 'Share', 'Settings', 'Dashboard'])
     expect(labels[labels.length - 1]).toBe('Sign out')
+  })
+
+  // Household invite, members and Leave live on Share & Earn (decision 2026-12-13).
+  it('opens Share & Earn from Share', () => {
+    const p = renderMenu()
+    fireEvent.click(within(screen.getByRole('navigation')).getByRole('button', { name: 'Share' }))
+    expect(p.onNavigate).toHaveBeenCalledWith('settings-share')
   })
 
   it('opens Settings, where Penny\'s settings live', () => {

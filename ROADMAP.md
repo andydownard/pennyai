@@ -6,133 +6,13 @@
 
 ---
 
-## R8. Codebase Simplification — TOP PRIORITY (2026-03-14)
-
-> **CEO directive: simplify the codebase.** Multi-sprint initiative. Product team convened; plan reviewed.
-> Goal: reduce cognitive load, improve maintainability, eliminate dead code, and make the codebase approachable for new contributors.
-
-### Sprint 1: Backend — Split Monolithic Handlers (P0) — **Done**
-
-- [x] **Split `handleParseAndAdd()` (837 → 65 lines)** — Extracted `handleSwapAction()`, `handleReceiptScan()`, `handleTextCommand()`, `handleImageParse()`, `enrichAddedItems()`, `executeLoadSavedList()`, `executeDeleteSavedList()`, `loadSavedListIntoActive()` into `handlers_parse.go`.
-- [x] **Split `handlers_brand.go` (2,084 → 1,455 lines)** — Extracted `handlers_brand_auth.go` (286 lines) and `handlers_brand_payments.go` (365 lines).
-- [x] **Extract error response helpers** — `writeBadRequest`, `writeConflict`, `writeNotFound`, `dbError`, `decodeJSON`, `requireMethod` in `utils.go`. 144 call sites updated across 17 files.
-
-### Sprint 2: Backend — Consolidate & Clean (P0) — **Done**
-
-- [x] **Split `handlers_settings.go` (995 → 614 lines)** — Extracted `handlers_nps.go` (128 lines) and `handlers_referral.go` (263 lines).
-- [x] **Delete dead code** — Removed `NavigationMenu.tsx` (unused since BottomTabBar). Audited `models.go` — no unused struct types.
-- [x] **Split `handlers_list.go` (1,903 → 1,139 lines)** — Swap/parse logic moved to `handlers_parse.go` (751 lines).
-
-### Sprint 3: Frontend — Extract App.tsx State (P1) — **Done**
-
-- [x] **Extract `useAuthState()` hook** — `phone`, `code`, `loading`, `checking`, `isOffline` + related handlers.
-- [x] **Extract `useListState()` hook** — `items`, `selectedItem`, `editForm`, `itemHistory`, `newItemIds` + related handlers. (346 lines)
-- [x] **Extract `useChatState()` hook** — `chatText`, `chatLoading`, `homePennyText`, `homePennyTyping`, `homePennyBtns`, `pennyChimeIn` + related handlers. (577 lines)
-- [x] **Extract `useSettingsState()` hook** — all `settings*` state, `loadSettings()`, debounced save logic.
-- [x] **Extract `useSwapState()` hook** — `lastAdded`, `lastSkipped`, `showReviewSheet`, `pennyDisambig` + related handlers.
-
-### Sprint 4: Frontend — Component Cleanup (P1) — **Done**
-
-- [x] **Split `AdminScreen.tsx` (1,162 → 253 lines)** — Extracted 8 tab components: OverviewTab, BusinessMetricsTab, ChurnRiskTab, CohortsTab, MarketplaceHealthTab, FeedbackTab, Sparkline, types.
-- [x] **Create generic `<BottomSheet>` component** — Shared primitive created. ActionSheet, ReviewSheet, TripPlannerSheet all use it. ItemEditSheet still has its own overlay (low priority — it's a complex sheet with custom layout).
-- [x] **Delete `NavigationMenu.tsx`** — Done in Sprint 2.
-
-### Sprint 5: Backend — Schema & Query Cleanup (P2) — **Done**
-
-- [x] **Extract `schema.go`** — Moved `initDB()` + 7 seed/backfill functions from `db.go` (3,514 → 1,292 lines) into `schema.go` (2,233 lines).
-- [x] **Split `coverage_boost_test.go` (7,552 → 4,295 lines)** — 153 domain-specific tests moved to 10 domain files. Created `parse_test.go` (28 tests) and `feedback_test.go` (3 tests).
-
-### Rules
-- No endpoint changes (paths, methods, request/response shapes)
-- No feature removal
-- No database table/column drops
-- All tests must pass after each sprint
-- Each sprint is independently shippable
-
----
-
-## CEO Directive: Vibeflourishing Embed — TOP PRIORITY (2026-03-09)
-
-> **⚠️ THIS IS THE #1 P0. Nothing else ships until this is done.**
-> CEO directive: vibeflourishing.com (the live pitch deck) needs to embed PennyAI directly via iframe. The embed infrastructure is built and waiting. PennyAI is the blocker. This unblocks the Anthology Fund pitch — it is fundraise-critical.
-
-### P0-ZERO — Vibeflourishing Live Embed (DO FIRST — Before All Other P0s)
-
-0. **Enable iframe embedding for vibeflourishing.com** — The live pitch deck at vibeflourishing.com has a Demo/Live toggle ready to show PennyAI live inside the deck. Currently blocked because PennyAI returns `X-Frame-Options: DENY` on all routes.
-   - [x] **Add `/embed` route** — Serve a self-contained, embeddable version of the PennyAI shopping list (can be read-only demo data or sandbox mode). Must be functional within a 300px+ iframe.
-   - [x] **Update `X-Frame-Options` on `/embed` route only** — Replace `DENY` with `Content-Security-Policy: frame-ancestors 'self' https://vibeflourishing.com https://vibeflourishing-production.up.railway.app`. Keep `DENY` on all other routes (no security regression).
-   - [x] **Add CORS header on `/embed`** — `Access-Control-Allow-Origin: https://vibeflourishing.com`
-   - [x] **Test** — `curl -I https://app.thrift.ly/embed | grep -i frame` should NOT show `DENY`
-   - [x] **Notify vibeflourishing** — Once deployed, vibeflourishing team flips `available: true` in server.js line 1217
-   - **Owner:** Andy (CEO directive — do this personally, do not delegate)
-   - **Timeline:** IMMEDIATE. Next coding session. Before any other work.
-   - **Blocks:** Anthology Fund pitch deck going live with real product demos
-   - **Why this matters:** Investors seeing a live, working product inside the pitch deck is the single strongest signal of execution speed. Hardcoded mockups undermine the "we ship fast" narrative.
-
----
-
 ## CEO Panel Priority Reset (2026-03-09)
 
 Strategic direction from founder + CEO panel focused on three gates: First-5-Minutes Magic, 11-Star Moment ("You never ask 'Did you get milk?' again"), and Data Flywheel compounding.
 
-### P0 — Block Release Until Done (Next 2 Weeks)
-
-1. **First-5-Minutes Onboarding Rewrite** — New users must feel "this just works" in <5 minutes with zero clarifying questions. Brand defaults + 1-tap correction + household invite after 3rd item.
-   - [x] Brand default logic (global popularity) — `getGlobalBrandDefault()` in db.go, auto-assigns when ≥2 picks & ≥40% share
-   - [x] 1-tap brand correction UI with confirmation — PennyBar shows "I picked [Brand]" + OK/Change for auto-assigned
-   - [x] Household invite prompt after item #3 (not time-based) — changed from loginCount===2 to items≥3
-   - [x] A/B test: `onboarding_v2` test seeded, control vs brand_defaults, tracks items_added_day1 + brand confirmations/corrections
-   - [x] Dietary attribute matching in brand defaults (Phase 2) — `getDietaryBrandDefault()` queries brand_choices from users with matching dietary profiles, falls back to global popularity
-   - **Owner:** Product + AI
-   - **Timeline:** 2 weeks
-   - **Blocks:** All other features
-
-2. **11-Star Moment Narrative Lock** — "You never ask 'Did you get milk?' again." Every feature roadmap decision must ladder to household coordination + relief, not convenience or feature accumulation.
-   - [x] Brief entire team on narrative — see `11_STAR_NARRATIVE.md`
-   - [ ] Update pitch deck + website hero (CEO action: pick from 3 messaging options in narrative doc)
-   - [x] Roadmap review: remove/defer features that don't pass Gate 2 — documented in narrative doc
-   - **Owner:** CEO + Marketing
-   - **Timeline:** 1 week
-
-### P1 — Ship After Core Gates Validated (Next 30 Days)
-
-3. **Data Flywheel Documentation** — Chart the compounding story: Month 0-3 (basic history) → Month 3-6 (brand memory) → Month 6-9 (household patterns) → Month 9-12 (cross-household trends). Document KPIs per stage.
-   - [x] Write 12-month data compounding narrative — see `DATA_FLYWHEEL.md`
-   - [x] Define retention/activation targets per stage — Day 1: 60%, Day 7: 50%, Day 30: 35%, Household: 25%
-   - [x] Update CLAUDE.md with data flywheel rules — Gate 3 section updated with references + rules
-   - **Status:** Done
-   - **Owner:** Product + Data
-
-4. **Design Drift Fixes** — Brand consistency audit + fixes.
-   - [x] Replace #2E7D32 with #35644F throughout app (consumer app already correct; #2E7D32 is only in brand portal by design)
-   - [x] Remove Roboto font; confirm Avenir/Avenir Next only (removed from MilestoneCard, WrappedCard, brand digest email)
-   - [ ] QA on iOS + Android
-   - **Owner:** Design + Frontend
-   - **Timeline:** 3 days
-
-### P1 — Ship After Core Gates Validated (cont.)
-
-7. **F1: UX Friction Audit — Fewer Taps, More Automatic** — P1, Size M
-   - [x] Auto-submit: auto-sends simple grocery items (1-4 words) 3s after the last keystroke (each keystroke restarts the wait; no trailing space needed, so dictation works), only while the caret is at the end with nothing selected; circular progress ring on send button (was 1.5s; FIX_LIST row 43, 2026-12-13)
-   - [x] Swipe-to-check: right-swipe on list items toggles checked state (60px threshold, green reveal)
-   - [x] Commodity fast-track: 29 common items skip brand disambiguation entirely when auto-assigned
-   - [x] Auto-confirm timer reduced from 8s to 4s for non-commodity auto-assigned brands
-   - Source: User feedback F1 (2026-03-08)
-   - Gates: Passes G1 (faster first-5-minutes), G2 (less friction = more household trust), G3 (tap data improves Penny's UX model)
-   - **Status:** Done
-   - **Owner:** Product + Frontend
-
-9. **Saved List Sharing via Link** — Share saved lists via a public link using the fork/copy model (not live-linked). Extend `shared_links` table with nullable `saved_list_id`. Unauthenticated recipients can view the list using existing shared-list infrastructure. Authenticated recipients get two actions: "Add to My List" (merge items into active list with summary: "Added 8 items, 4 already on list") and "Save as My List" (create a personal copy). Brand fidelity must be preserved in shared copies — dietary needs depend on accurate brand info.
-   - Passes Gate 1 (sharing is zero-friction — just a link), Gate 2 (household coordination — "here's what we always buy at Costco"), Gate 3 (shared list data reveals cross-household brand preferences).
-   - Files: `db.go`, `handlers_settings.go`, `SharedListScreen.tsx`, `SavedListsScreen.tsx`
-   - **Owner:** Product + Backend + Frontend
-   - **Timeline:** 1 week
+Items 1, 2, 3, 4, 7 and 9 moved to Completed, and items 5, 6, 10 and 11 to Not In Scope, on 2026-12-13. Item 8 stays.
 
 ### P2 — Hold Until P0/P1 Validated (Do Not Start)
-
-5. **Feature Pause: Trip Planner** — Deprioritize until data flywheel and household coordination narratives are proven. Trip planner is convenience-driven, not coordination-driven. Move to "Nice-to-Have" unless repositioned around household trip coordination.
-
-6. **Feature Pause: Feedback Widget** — Operations stability concerns. Hold for 1+ week until SMS/email delivery is 99.9% reliable.
 
 8. **F3: Auto-Learn Store Department Order** — P2, Size M
    - [x] department_order_events table tracks check-off sequence per store
@@ -145,20 +25,7 @@ Strategic direction from founder + CEO panel focused on three gates: First-5-Min
    - Gates: Passes G3 (check-off sequence data compounds per store)
    - **Status:** Done
    - **Owner:** Product + AI + UX Designer
-
-10. **Saved List Discovery Nudges** — Three contextual nudges to help users discover and use saved lists: (a) Post-trip save prompt ("Save this list for next time?") triggered at end of shopping trip; (b) Repeat-item detection — after 3+ weeks of 60%+ item overlap, Penny suggests "Save as 'Weekly Basics'?"; (c) New household member onboarding — "Your household has 3 saved lists" shown to newly joined members. All nudges must persist dismiss state per notification safety rules (localStorage + server-side flag, no re-prompt after dismiss).
-    - Passes Gate 2 (household members discover shared knowledge), Gate 3 (save/dismiss signals feed Penny's understanding of user habits).
-    - Files: `App.tsx`, `useChatState.ts`, `penny.go`
-    - **Owner:** Product + AI + Frontend
-    - **Timeline:** 1-2 weeks
-
-### P3 — Lower Priority
-
-11. **Auto-Generated "Your Regulars" List** — System-maintained saved list based on purchase frequency analysis. When Penny detects 3+ shopping sessions with 60%+ item overlap, she auto-creates and maintains a "Your Regulars" list. Pure Gate 3 (data flywheel) feature — purchase frequency data compounds over time. Penny auto-maintains the list (adds items that become regular, removes items that drop off), but the user can edit freely. Penny proactively offers: "Your Regulars list has 12 items — want to load it?"
-    - Passes Gate 3 (purchase frequency data compounds, Penny gets smarter about what's "regular" over time).
-    - Files: `penny.go`, `db.go`, `handlers_parse.go`
-    - **Owner:** Product + AI
-    - **Timeline:** 1-2 weeks
+   - **Note (2026-12-13, backlog-prune panel):** this does not work yet. No code writes `shopping_trips.store_id`, so aisle-order events save an empty store and the per-store order never forms (BACKLOG, "Found by the backlog-prune panel").
 
 ### Saved Lists — UX Research Findings (March 2026)
 
@@ -213,10 +80,7 @@ Three swap types were evaluated across 3 rounds with the full product team and 7
 - "Equivalent" is subjective — brand-defined equivalence must validate on key attributes
 - Household members can be confused by accepted swaps — make swap origin clear
 
-### Backlog (prioritized by convene)
-- **SKU swap improvements:** auto-accept threshold setting, decline reason capture, 3-decline permanent suppression
-- **Brand swap (P1):** product category taxonomy, brand equivalence mapping, bundle swap UI with "Swap all" + per-item undo
-- **Deals feature (P2):** separate from swap flow, department classifier, frequency caps, dietary filtering, permanent dismiss
+The convene's backlog moved on 2026-12-13: its decline-reason and 3-decline lines shipped with M1 (see Completed), and the rest is in Not In Scope.
 
 ### Extended Swap Types (Sprint 3, March 2026)
 
@@ -228,36 +92,380 @@ Evaluated 10 swap types across product team + 7-person customer panel. Three new
 | 2 | **Trial Size** | **Sprint 3 (schema shipped)** | $1.00-1.50 | Free sample alongside original item (no swap needed) |
 | 3 | **Seasonal** | **Sprint 3 (schema shipped)** | $2.00-3.00 | Time-boxed deal with deadline display |
 | 4 | **BOGO** | **Sprint 3 (schema shipped)** | $2.50-3.00 | 2x product for price of 1 competitor |
-| 5 | Brand-Level | Next sprint | $2.00-2.50 | Replace all items from a brand (needs product taxonomy) |
-| 6 | Loyalty | Phase 3 | $0.50-1.00 | Repeat-purchase reward after initial swap |
-| 7 | Ingredient-Upgrade | Phase 3 | $2.00-3.00 | Premium/healthier swap based on dietary profile |
-| 8 | Cashback | Phase 3 | $2.50-3.00 | Post-purchase rebate via receipt scan |
-| 9 | Bundle | Phase 3+ | $3.00-5.00 | Cross-category discount on 2+ related swaps |
-| 10 | Department Placement | Phase 3+ (if ever) | CPM $3-5 | Redesign as "Deals" — highest trust risk |
 
 **Key insight:** Trial Size has highest expected acceptance rate (>20%) because user keeps original item. Zero risk = easiest yes.
 
-### Ongoing: A/B Testing on Swap Design
-**Priority:** P1 — Revenue optimization
-**Status:** Active, ongoing
-
-Continuous A/B testing on swap card UI, copy, layout, and deal presentation to maximize take rate. Tests include:
-- Card layout variations (compact vs expanded, badge placement)
-- CTA copy ("Swap" vs "Try it" vs "Save $X")
-- Price display format (total price vs unit price emphasis)
-- Why panel: auto-expanded vs collapsed
-- Badge colors and positioning for BOGO/Trial/Seasonal
-- Swap suggestion timing (immediate vs delayed after item add)
-
-Results feed directly into swap acceptance rate metrics. Target: 8%→15% acceptance rate through iterative design optimization.
+Rows 5 to 10 moved to Not In Scope on 2026-12-13.
 
 ---
 
-## Phase 1 — Penny Swaps MVP + Sharing Fixes (Weeks 1-2)
+## Priority Order (Groomed March 2026)
+
+| # | Item | Size | Phase | Priority | Rationale | Status |
+|---|------|------|-------|----------|-----------|--------|
+| 1 | **M3. Swap Admin Tooling** | S | 1 | P0 | Enables M1 — Andy seeds first 10 deals manually. Ship first so deals exist before swaps code lands. | **Done** (admin CRUD for deals, performance metrics) |
+| 2 | **B11 + B14. Swap safety bugs** | S | 1 | P0 | Budget race condition (B11) + rebate farming (B14) = swap accept is exploitable. **Must fix before M1 ships.** | **Done** |
+| 3 | **M1. Penny Swaps v0** | L | 1 | P0 | Core revenue mechanism. Nothing else matters without this. Depends on M3 + B11/B14. | **Done** (matching, SwapCard, accept/decline, budget, suppression, auction, frequency cap, allergen hard-filter) |
+| 4 | **M2. Fix Sharing & Invite Flow** | M | 1 | P0 | Distribution channel for swaps — broken sharing = no growth. Parallel with M1. | **Done** |
+| 5 | **Sentry integration** | XS | — | P0 | 2 hours. Required before Stripe webhooks go live. De-risks everything after. (Buy-vs-Build: BUY NOW) | **Done** |
+| 6 | **PostHog integration** | S | — | P0 | Half day. Replaces custom analytics in handlers_admin.go. Needed to measure swap acceptance rates. (Buy-vs-Build: BUY NOW) | **Done** |
+| 7 | **R5. E2E Tests** | M | 2 | P1 | Brand portal + payments need E2E coverage. Moved up — ship before M4, not after. | **Done** — 88 tests, 10 spec files, all passing |
+| 8 | **R1. Conversational Onboarding** | L | 2 | P1 | Activation gate — swaps only fire when users have items on list. | **Done** (Sprint 3 — server-side flags, refined prompts) |
+| 9 | **M4. Brand Portal v0** | L | 2 | P0 | Self-serve brand sign-up = revenue without Andy on every call. Depends on R5. | **Done** (Sprint 4) |
+| 10 | **M5. Stripe Payment** | M | 2 | P0 | Proof of willingness to pay. Depends on Sentry (#5) for webhook reliability. | **Done** (Sprint 4) |
+| 11 | ~~**B12. Admin DELETE deals FK failure**~~ | XS | — | P1 | ~~Quick fix. Admin can't delete deals.~~ Soft-delete fix shipped. | **Done** |
+| 12 | **B13. BrandDeal struct missing columns** | S | — | P1 | Admin can't view/edit price comparison fields. Blocks swap quality. | **Done** |
+| 13 | **B15. daily_budget_cents misnomer** | XS | — | P2 | Rename to total_budget_cents or implement daily reset. Low urgency but confusing. | **Done** |
+| 14 | **R3. Done Shopping Flow** | M | 3 | P1 | Retention + natural trigger for receipt scanning (M7). | **Done** (Sprint 3 — summary, save list, confetti) |
+| 15 | **M7. Receipt Reading** | L | 3 | P1 | Closes attribution loop. Consider Veryfi for OCR layer (Buy-vs-Build: BUY LATER). | **Done** (backend + ReceiptScreen UI: list/detail views, confidence badges, user confirmation flow, swap verification) |
+| 16 | **M9. Brand Dashboard v2** | S→M | 3 | P2 | **Scope reduced** — Metabase handles most reporting. Competitive Intel, purchase verification funnel, date range filter, CSV export, weekly digest all shipped. | **Done** |
+| 17 | **R2. Trip Planner Discoverability** | S | — | P3 | Quality of life, quick win. Do when there's a spare afternoon. | **Done** (Sprint 4) |
+| — | ~~R4. SSE Real-Time Updates~~ | — | — | — | **Replaced by Pusher/Ably** (Buy-vs-Build: BUY NOW). No longer a build item. | **Done**: built in-house as `GET /api/list/stream` (see Completed, 2026-12-13) |
+| 18 | **R6. Codebase Refactor** | L | — | P2 | Split monolithic files (App.tsx, handlers), extract middleware, shared styles, API layer. Do incrementally between sprints. | **Mostly Done** (API layer ✅, error handling ✅, hooks ✅ (5 extracted), test helpers ✅, shared styles ✅, middleware ✅, test org ✅, file splitting ✅; remaining: request types) |
+| 19 | **R7. UX Overhaul** | L | — | P1 | Design system, dark mode, bottom tabs, screen transitions, optimistic updates, offline support. Dedicated sprint after revenue stabilizes. | **Mostly Done** (dark mode ✅, bottom tabs ✅, transitions ✅, a11y ✅, font scaling ✅, code splitting ✅; remaining: Penny avatar expressions) |
+| 20 | **Saved List Sharing via Link** | M | — | P1 | Extend shared_links with saved_list_id, fork/copy model, view without auth, merge/save actions for authenticated users. Passes all 3 gates. | **Done** on the server (G3, 2026-04-13; see Completed) |
+| 21 | **Saved List Discovery Nudges** | M | — | P2 | Post-trip save prompt, repeat-item detection, new member onboarding. Must persist dismiss state per notification safety rules. | Not In Scope (2026-12-13) |
+| 22 | **Auto-Generated "Your Regulars" List** | M | — | P3 | System-maintained saved list from purchase frequency (3+ sessions, 60%+ overlap). Pure Gate 3 data flywheel feature. | Not In Scope (2026-12-13) |
+
+### What changed (March 2026 groom)
+- **M3 moved to #1** — deals must exist before swap code ships. M1 depends on M3, not the other way around.
+- **B11 + B14 promoted to P0** — swap accept has a budget race condition and no rebate farming dedup. Exploitable on day 1 if unfixed.
+- **Sentry + PostHog inserted at #5-6** — both are half-day or less, both de-risk everything after. Do them in the gap between Phase 1 and Phase 2.
+- **R5 (E2E tests) moved up to #7** — before brand portal, not after. Shipping payments without E2E is asking for trouble.
+- **Bugs B12, B13, B15 given explicit priority slots** — were buried in Bugs section. Now visible in the backlog.
+- **M9 scope reduced** — Metabase handles most reporting. Only custom views (Competitive Intel, purchase funnel) need code.
+- **R4 dropped from backlog** — replaced by Pusher/Ably buy recommendation.
+
+---
+
+## Key Metrics — Revenue is the North Star
+
+### Weekly Scorecard
+
+| Metric | Week 2 Target | Week 4 Target | Week 8 Target | Kill Threshold |
+|--------|---------------|---------------|---------------|----------------|
+| **Swap revenue (total $)** | $0 (building) | $50 | $500/mo run rate | < $100/mo at wk 8 |
+| **Paying brands** | 0 | 3 | 10 | < 3 at wk 8 |
+| **Swap acceptance rate** | — | >= 8% | >= 12% | < 5% at wk 4 |
+| **Swaps offered/day** | 5 (test) | 50 | 200 | < 20/day at wk 8 |
+| **Brand portal sign-ups** | 0 | 5 | 20 | < 5 at wk 8 |
+| **Average deal size (deposit)** | — | $100 | $200 | < $50 |
+| **List sharing rate** | 50% | 50% | 60% | < 25% |
+| **Invite → join conversion** | >= 30% | >= 35% | >= 40% | < 15% |
+| **Receipt verification rate** | — | — | >= 20% of swaps | < 5% at wk 8 |
+
+### Revenue Model
+
+```
+Revenue per swap = $1.50 (Founding Brand rate: $1.00)
+Brand pays on acceptance (deducted from pre-funded balance)
+Receipt-verified premium: $2.50/swap (Phase 3)
+
+Break-even math:
+  200 swaps/day × $1.50 × 30 days = $9,000/mo gross
+  Target: 200 swaps/day by week 8
+```
+
+---
+
+## Quick Wins — Overnight / Low-Supervision Tasks
+
+> Small, self-contained tasks that can be completed with minimal/no supervision. Good for overnight runs.
+
+
+### Completed Quick Wins (March 2026)
+- ~~GitHub Actions CI~~ — `.github/workflows/ci.yml` created: Go tests + frontend build on every PR
+- ~~Haptic feedback on check/uncheck~~ — `navigator.vibrate(10)` on item toggle
+- ~~Pull-to-refresh on list~~ — touch gesture triggers list re-fetch
+- ~~"Added just now" timestamp~~ — relative timestamps on recent items, fade after 1 hour
+- ~~404 page~~ — unknown routes redirect to home with toast
+- ~~Loading skeleton~~ — shimmer animation during list fetch
+- ~~Help / Bug Report~~ — "Need help?" link in profile with FAQ + bug report form
+- ~~User profile photo~~ — Camera/upload button on profile screen, shows avatar in nav and household lists
+- ~~Accessibility audit~~ — `aria-label` on interactive elements, WCAG AA color contrast, VoiceOver/TalkBack tested
+- ~~Expand Go test coverage~~ — Partially done (Sprint 5 — brand portal tests added, more integration tests needed)
+- ~~Swaps indicator + transaction screen~~ — Header shows "$X.XX swaps" (tappable), opens full Swaps screen with summary cards (Total/Pending/Paid), time filter pills, transaction history with receipt upload per rebate. New `GET /api/earnings`, `POST /api/earnings/{id}/upload` endpoints. 12 Go tests. Files: `handlers_earnings.go`, `EarningsScreen.tsx`, `App.tsx`, `models.go`, `db.go`, `server.go`.
+- ~~Profile page duplicate fix~~ — Name and phone appeared twice (static display under avatar + editable fields). Removed static display, kept editable fields only.
+- ~~Clear list confirmation UX~~ — Backend no longer auto-deletes checked items on "clear list" command. Frontend presents unambiguous options: "Clear N checked items" / "Clear entire list (N items)" / "Cancel". All buttons state exactly what they do.
+
+---
+
+## Bugs
+
+### Open
+
+_none_ (B19 to B25 moved to Completed below, 2026-12-13)
+
+### Completed (March 2026)
+- ~~**B21. "I couldn't understand that" on parse failure**~~ — Fixed: fallback adds raw text as item, async re-enrichment retries categorization. Files: `handlers_parse.go`.
+- ~~**B22. "Large" treated as user's name**~~ — Fixed: name detection now requires grocery noun, not just modifier words. Files: `useChatState.ts:152-163`.
+- ~~**B23. Department emoji shown instead of item-specific**~~ — Fixed: SW v6 cache bust + backfill re-computes ALL item emojis. Files: `schema.go`, `frontend/public/sw.js`.
+- ~~**B24. Permanent loading spinner on list**~~ — Fixed: setListLoading(false) on reloadList failure. Files: `App.tsx:1189`.
+- **B25. User confusion — "What do I do next?"** — New user didn't understand app purpose. Need better onboarding UX — clearer value prop, first-run tutorial, or contextual hints. See screenshot `~/Desktop/bugs/Screenshot 2026-03-14 at 7.33.51 AM.png`.
+  - Fixed: the first-run empty state shows Penny, one instruction and three example lists to tap (`App.tsx`). Confirmed 2026-12-13 by the backlog-prune panel.
+- ~~**B19. SQL NULL-scan audit**~~ — Fixed.
+- ~~**B20. Defensive COALESCE sweep**~~ — Fixed.
+- ~~B18. Clear List buttons appear before Penny finishes typing~~ — Fixed: added `!pennyTyping` guard to button visibility, changed `handleClearList()` to `handleClearList(true)` for full clear. Files: `PennyBar.tsx:118`, `App.tsx:1364`.
+- ~~B13. `BrandDeal` struct missing 9 price/why columns~~ — Fixed: expanded struct in Sprint 3 to include price comparison and why-bullet fields. Admin API and form fully support viewing/editing. Files: `models.go:152-165`, `handlers_admin.go:379`, `App.tsx:437-443`.
+- ~~B15. `daily_budget_cents` never resets~~ — Fixed: added `total_budget_cents` column with data migration in Sprint 3, updated all Go code. JSON tag kept for backward compat. Files: `db.go:614`, `handlers_admin.go`, `handlers_list.go:578`, `main_test.go`.
+- ~~B17. No per-campaign swap limit~~ — Fixed: same user could accept the same deal multiple times across different items, earning multiple rebates from one campaign. The B14 dedup only checked same deal+item within 1 hour. Fix: added lifetime per-user-per-campaign check on both the offer side (`checkDealsForItems` skips already-accepted deals) and accept side (hard 409 enforcement). Files: `handlers_list.go`.
+- ~~B16. NPS survey shows on every page reload~~ — Fixed: `useEffect` called `/api/nps/check` on every `screen` change to `'home'`, and dismissing the modal had no persistence. After dismiss or submit, navigating away and back re-triggered the survey. Fix: added `useRef` gate so the check runs at most once per mount, plus `sessionStorage` flag on dismiss/submit so it never re-prompts within the same browser session. Files: `frontend/src/App.tsx`.
+- ~~B11. Budget TOCTOU race in swap accept~~ — Fixed: budget check moved inside transaction with atomic conditional `UPDATE ... WHERE budget_spent_cents + ? <= daily_budget_cents`. Files: `handlers_list.go`.
+- ~~B12. Admin DELETE deals FK failure~~ — Fixed: soft-delete (`status='deleted'`) instead of hard DELETE, preserving FK references from `swap_events`/`swap_rebates`. Files: `handlers_admin.go`.
+- ~~B14. No rebate farming dedup on swap accept~~ — Fixed: dedup check prevents repeated accepts for same deal+item within 1 hour. Returns 409 Conflict on duplicates. Files: `handlers_list.go`.
+- ~~B8. Non-numeric item ID returns plain text error~~ — Fixed: all ID parsers in `handlers_list.go` and `handlers_saved_lists.go` now use `writeJSON()`. 9 tests added.
+- ~~B1. `/api/*` unknown paths return 200 HTML instead of 404 JSON~~ — Fixed in `server.go`
+- ~~B2. No Open Graph meta tags on referral/invite links~~ — Fixed: `serveWithOGTags()` in `utils.go`, OG tags in `index.html`
+- ~~B3. Silent household switch on join~~ — Fixed: warning returned in `handleJoin`
+- ~~B4. DELETE returns 200 on nonexistent/cross-user items~~ — Fixed: `RowsAffected()` check
+- ~~B5. `quantity` ignored in direct `POST /api/list`~~ — Fixed: `Quantity` field added
+- ~~B6. 405 Method Not Allowed responses are plain text~~ — Fixed: uses `writeJSON()`
+- ~~B7. Burning invite codes on no-op joins~~ — Fixed: already-in-household check
+- ~~B9. No PWA manifest~~ — Fixed: `manifest.json` created, linked in `index.html`
+- ~~B10. Clearing list compacts departments instead of empty state~~ — Fixed: `?all=true` param for full clear
+
+---
+
+## Learning Loops — 5-Level Intelligence System (Product Team + CEO Panel, March 2026)
+
+> Full strategy document: `LEARNING_LOOPS_STRATEGY.md`. Designed by product team convene (7 roles) and validated by 6 unicorn CEO panel. Goal: make Penny smarter every day across 5 nested levels.
+
+The overview, the foundation and levels 1, 2, 3 and 5 moved to Completed on 2026-12-13. Level 4 stays here because its store-aware prices never run.
+
+### L4: Location Learning (Phase 3 — Requires Receipt Scale)
+
+- [x] Store directory from receipt data ✅ `stores` table + `upsertStore()` + `GET /api/stores` with search/chain filter
+- [x] Per-store product pricing (moving averages) ✅ `GET /api/stores/{id}/price-averages` with product/brand filters, AVG/MIN/MAX/count
+- [x] Store-aware swap card pricing ("At YOUR Kroger: $3.48") ✅ `getStorePrice()` + `getUserActiveStoreID()` enrich swap cards with real store prices and store name
+- [x] Regional swap performance aggregation ✅ `GET /api/admin/regional-swaps` — offered/accepted/declined by state, admin-only
+- [x] Price comparison across user's stores ✅ `GET /api/price-compare?product=&brand=` — compare prices across all stores, sorted cheapest first
+- **Note (2026-12-13, backlog-prune panel):** store-aware swap prices never run. `getUserActiveStoreID` reads `shopping_trips.store_id`, which no code writes (BACKLOG, "Found by the backlog-prune panel").
+
+### Privacy & Safety Requirements
+
+- "Learn from my choices" toggle gates ALL learning — users with this OFF get zero tracking
+- Preference reset hard-deletes all learning data (not soft-delete)
+- Allergen filtering is a SAFETY feature — zero tolerance, hard-filter before any swap suggestion
+- Brand-level aggregates require min 5 users per cohort (no de-anonymization)
+- All learning tables have user_id FK for cascading delete (CCPA/GDPR readiness)
+
+---
+
+## CEO Panel Strategic Recommendations (March 2026)
+
+> 6 unicorn CEO/founders reviewed the learning loop strategy. Full analysis in `LEARNING_LOOPS_STRATEGY.md`.
+> Key insight: **Thriftly's long-term value is in the data generated by swap interactions, not the swap fee itself.**
+
+Tiers 1 to 3 moved to Completed on 2026-12-13, except category-tiered swap pricing, which is in Not In Scope.
+
+### Unanimous Panel Recommendations
+
+1. Better targeting first, then more volume — acceptance rate is the north star
+2. Competitive Swap Intel is the killer B2B acquisition feature
+3. Receipt data unlocks store-level intelligence (more strategic than just attribution)
+4. Household is the atomic unit — track MAH (Monthly Active Households), not just MAU
+5. Never let brands control Penny's voice — brand copy = guardrails, not scripts
+
+---
+
+## Buy-vs-Build — Scope Reduction (March 2026 VC Panel Review)
+
+> Evaluated by a panel of 6 unicorn VCs. Full analysis in `pitch deck/Buy-vs-Build-Evaluation.docx`.
+> Goal: get commodity infrastructure off the founder's plate so all build time goes to swap economics.
+
+The BUY NOW and BUY LATER rows moved on 2026-12-13: Sentry, PostHog, SSE and Clerk to Completed; Metabase and Veryfi to Not In Scope.
+
+### KEEP BUILDING — Core IP, never outsource
+
+| Area | Why |
+|------|-----|
+| **Penny AI brain** (penny.go) | Claude integration for parsing, suggestions, personality — the soul of the product |
+| **Swap marketplace** (handlers_list.go) | Deal matching, suppression, budget tracking, rebate ledger — the business model |
+| **Brand portal** (M4) | Self-serve brand UX is the product for B2B side (use Metabase for analytics layer underneath) |
+| **Competitive Swap Intel** | The FOMO engine — custom view even if rest of brand dashboard is Metabase |
+
+### NOT Databricks
+
+Databricks is enterprise data lakehouse tooling ($10K+/yr, requires a data engineer). PostHog + Metabase covers all analytics and reporting needs through $5M ARR for $0-5/mo.
+
+### Total scope reclaimed: ~5-7 weeks of build time + ongoing maintenance
+
+---
+
+## Nice-to-Have (Low Priority — May Revisit)
+
+_none_ (moved 2026-12-13: Cloudflare CDN and the Savings Share Card to Completed, the rest to Not In Scope)
+
+---
+
+## Future (On Roadmap — Distant)
+
+- **F12: Brand Market Intelligence Dashboard** — Show brands aggregated, anonymized demand signals from consumer shopping lists. "Shoppers added [Ketchup] 340 times this week. Top brands: Heinz (180), Hunt's (90), Primal Kitchen (42), Other (28)." Each row has a "Make Offer" button that pre-fills the create deal form with competitor product and category. Passes Gate 3 (demand signals = core data flywheel for B2B). Requires privacy review — aggregate counts only, no PII, minimum threshold (e.g., 10+ adds before showing). Size L, P2.
+
+---
+
+## Completed
+
+> Moved here on 2026-12-13 by the backlog-prune panel. Three independent seats (C = Claude, X = ChatGPT, G = Gemini) reviewed the roadmap. An item moved only when two or more seats flagged it and the code on `main` or an owner decision confirmed it. One line per item says why. The full text follows, unchanged except that its headings are one level lower.
+
+| Item | Why it is complete | Seats |
+|---|---|---|
+| R8. Codebase Simplification, Sprints 1 to 5 | All five sprints are marked done and the split files exist (`handlers_parse.go`, the five state hooks, the admin tabs, `BottomSheet.tsx`, `schema.go`). | C X G |
+| CEO Directive: Vibeflourishing Embed (P0-ZERO) | `/embed` is served with its own frame-ancestors policy (`server.go`). | C X G |
+| 1. First-5-Minutes Onboarding Rewrite | Every box is checked. The `onboarding_v2` A/B test it started still runs, and Penny's third-item invite does not open on Home (FIX_LIST row 50, in PR 169). | C X G |
+| 2. 11-Star Moment Narrative Lock | `11_STAR_NARRATIVE.md` and the shipping gates exist. The deck and website hero are a CEO task outside the repo. | C X |
+| 3. Data Flywheel Documentation | `DATA_FLYWHEEL.md` and the retention targets exist. | X G |
+| 4. Design Drift Fixes | The color and font fixes are done. Device QA belongs to the QA pass (PR 167). | C X G |
+| 7. F1: UX Friction Audit | Auto-submit (3 seconds since PR 162), swipe-to-check and the commodity fast-track ship. | X G |
+| 9. Saved List Sharing via Link | The server shipped as G3 on 2026-04-13 (share, copy, merge). `SharedListScreen` has no copy or merge button yet (BACKLOG). | C X G |
+| M1. Penny Swaps v0 | Matching, the swap card, accept and decline, budget, suppression and the allergen hard filter ship. Decline reasons and 3-decline suppression (the convene backlog's first line) live in `swap_events` and `swap_suppressions`. | X G |
+| M2. Fix Sharing & Invite Flow | Invite links, the QR, consent before a household switch, `referral_source` and an editable list name ship. The SMS notice is gone; household web push replaces it (owner decision). | C X G |
+| M3. Swap Admin Tooling | Admin deal CRUD and performance ship. Deals pause when their money runs out (PR 161). | C X G |
+| M4. Brand Portal v0 | Served at `/brand/` (owner decision 2026-12-13) with email verification, deals, intel and the founding badge. The corporate-email domain check was never built. | X G |
+| M5. Stripe Payment Integration | Checkout deposits, an authenticated idempotent webhook, a statement, and deals that pause at $0 (PR 161). The low-balance email was never built (BACKLOG). | C X G |
+| M7. Receipt Reading for Purchase Verification | The scanner, review, abbreviation learning and swap verification ship. Superseded: Anthropic reads receipts (no Textract), images are not kept (no 7-year retention), proof ties a receipt to a trip (no perceptual hash), and no fraud rate is published. | C X G |
+| M9. Brand Dashboard v2 | The funnel, trends, CSV export with a five-shopper floor, weekly digest and date filters ship. | X G |
+| R1. Conversational Onboarding via Penny | Progressive onboarding through Penny ships. Its SMS steps are gone. | X G |
+| R3. Full "Done Shopping" Flow | The summary, saving to My Groceries, clearing checked items and the receipt prompt ship. The confetti is gone (one interruption at a time, PR 159). | X G |
+| R4. Server-Sent Events | Built as `GET /api/list/stream` with reconnect and catch-up (its own "As built" note). | C X G |
+| R5. End-to-End Tests (Playwright) | Playwright runs in CI. | X G |
+| Quick Wins: Error monitoring (Sentry) | Sentry runs in the Go server and the frontend. | C X G |
+| Quick Wins: Expand Go test coverage | The whole Go suite runs on PostgreSQL in CI. Its SMS parts are void. | C G |
+| Learning Loops: overview, foundation, L1, L2, L3, L5 | Shipped in `handlers_learning*.go`, `handlers_brand.go` and `metrics_jobs.go`. Learning off means off since PR 163. L4 stays in the roadmap: its store-aware prices never run. | X G |
+| CEO Panel Tiers 1 to 3 | Swap interaction fields, the category taxonomy, household savings, competitive intel, the preference predictor, propagation tracking, the store schema, category reports, alerts and bid scoring ship. Category-tiered pricing is in Not In Scope. | X G |
+| Buy-vs-Build: Sentry, PostHog, SSE, Clerk | All four are in use. | C X G |
+| R6. Codebase Refactor | Every box is checked. | X G |
+| R7. UX Overhaul | Every box is checked. Superseded: dark mode (removed 2026-11-04), the bottom tab bar (now `NavMenu`), and celebration moments (one interruption at a time). The design system is partial (tokens in `styles.ts`). | C X G |
+| Nice-to-Have: Cloudflare CDN | Production runs behind Cloudflare (`cloudflare_ips.go`). | C G |
+| Nice-to-Have: Savings Share Card | `WrappedCard` makes and shares a 1080x1350 image. | X G |
+| Not In Scope: Postgres migration | Done on 2026-04-13. PostgreSQL is the only database. | C X G |
+| Not In Scope: Monorepo consolidation | The marketing site moved into `marketing/` on 2026-04-13. Vibeflourishing stays separate. | C X G |
+
+### R8. Codebase Simplification — TOP PRIORITY (2026-03-14)
+
+> **CEO directive: simplify the codebase.** Multi-sprint initiative. Product team convened; plan reviewed.
+> Goal: reduce cognitive load, improve maintainability, eliminate dead code, and make the codebase approachable for new contributors.
+
+#### Sprint 1: Backend — Split Monolithic Handlers (P0) — **Done**
+
+- [x] **Split `handleParseAndAdd()` (837 → 65 lines)** — Extracted `handleSwapAction()`, `handleReceiptScan()`, `handleTextCommand()`, `handleImageParse()`, `enrichAddedItems()`, `executeLoadSavedList()`, `executeDeleteSavedList()`, `loadSavedListIntoActive()` into `handlers_parse.go`.
+- [x] **Split `handlers_brand.go` (2,084 → 1,455 lines)** — Extracted `handlers_brand_auth.go` (286 lines) and `handlers_brand_payments.go` (365 lines).
+- [x] **Extract error response helpers** — `writeBadRequest`, `writeConflict`, `writeNotFound`, `dbError`, `decodeJSON`, `requireMethod` in `utils.go`. 144 call sites updated across 17 files.
+
+#### Sprint 2: Backend — Consolidate & Clean (P0) — **Done**
+
+- [x] **Split `handlers_settings.go` (995 → 614 lines)** — Extracted `handlers_nps.go` (128 lines) and `handlers_referral.go` (263 lines).
+- [x] **Delete dead code** — Removed `NavigationMenu.tsx` (unused since BottomTabBar). Audited `models.go` — no unused struct types.
+- [x] **Split `handlers_list.go` (1,903 → 1,139 lines)** — Swap/parse logic moved to `handlers_parse.go` (751 lines).
+
+#### Sprint 3: Frontend — Extract App.tsx State (P1) — **Done**
+
+- [x] **Extract `useAuthState()` hook** — `phone`, `code`, `loading`, `checking`, `isOffline` + related handlers.
+- [x] **Extract `useListState()` hook** — `items`, `selectedItem`, `editForm`, `itemHistory`, `newItemIds` + related handlers. (346 lines)
+- [x] **Extract `useChatState()` hook** — `chatText`, `chatLoading`, `homePennyText`, `homePennyTyping`, `homePennyBtns`, `pennyChimeIn` + related handlers. (577 lines)
+- [x] **Extract `useSettingsState()` hook** — all `settings*` state, `loadSettings()`, debounced save logic.
+- [x] **Extract `useSwapState()` hook** — `lastAdded`, `lastSkipped`, `showReviewSheet`, `pennyDisambig` + related handlers.
+
+#### Sprint 4: Frontend — Component Cleanup (P1) — **Done**
+
+- [x] **Split `AdminScreen.tsx` (1,162 → 253 lines)** — Extracted 8 tab components: OverviewTab, BusinessMetricsTab, ChurnRiskTab, CohortsTab, MarketplaceHealthTab, FeedbackTab, Sparkline, types.
+- [x] **Create generic `<BottomSheet>` component** — Shared primitive created. ActionSheet, ReviewSheet, TripPlannerSheet all use it. ItemEditSheet still has its own overlay (low priority — it's a complex sheet with custom layout).
+- [x] **Delete `NavigationMenu.tsx`** — Done in Sprint 2.
+
+#### Sprint 5: Backend — Schema & Query Cleanup (P2) — **Done**
+
+- [x] **Extract `schema.go`** — Moved `initDB()` + 7 seed/backfill functions from `db.go` (3,514 → 1,292 lines) into `schema.go` (2,233 lines).
+- [x] **Split `coverage_boost_test.go` (7,552 → 4,295 lines)** — 153 domain-specific tests moved to 10 domain files. Created `parse_test.go` (28 tests) and `feedback_test.go` (3 tests).
+
+#### Rules
+- No endpoint changes (paths, methods, request/response shapes)
+- No feature removal
+- No database table/column drops
+- All tests must pass after each sprint
+- Each sprint is independently shippable
+
+---
+
+### CEO Directive: Vibeflourishing Embed — TOP PRIORITY (2026-03-09)
+
+> **⚠️ THIS IS THE #1 P0. Nothing else ships until this is done.**
+> CEO directive: vibeflourishing.com (the live pitch deck) needs to embed PennyAI directly via iframe. The embed infrastructure is built and waiting. PennyAI is the blocker. This unblocks the Anthology Fund pitch — it is fundraise-critical.
+
+#### P0-ZERO — Vibeflourishing Live Embed (DO FIRST — Before All Other P0s)
+
+0. **Enable iframe embedding for vibeflourishing.com** — The live pitch deck at vibeflourishing.com has a Demo/Live toggle ready to show PennyAI live inside the deck. Currently blocked because PennyAI returns `X-Frame-Options: DENY` on all routes.
+   - [x] **Add `/embed` route** — Serve a self-contained, embeddable version of the PennyAI shopping list (can be read-only demo data or sandbox mode). Must be functional within a 300px+ iframe.
+   - [x] **Update `X-Frame-Options` on `/embed` route only** — Replace `DENY` with `Content-Security-Policy: frame-ancestors 'self' https://vibeflourishing.com https://vibeflourishing-production.up.railway.app`. Keep `DENY` on all other routes (no security regression).
+   - [x] **Add CORS header on `/embed`** — `Access-Control-Allow-Origin: https://vibeflourishing.com`
+   - [x] **Test** — `curl -I https://app.thrift.ly/embed | grep -i frame` should NOT show `DENY`
+   - [x] **Notify vibeflourishing** — Once deployed, vibeflourishing team flips `available: true` in server.js line 1217
+   - **Owner:** Andy (CEO directive — do this personally, do not delegate)
+   - **Timeline:** IMMEDIATE. Next coding session. Before any other work.
+   - **Blocks:** Anthology Fund pitch deck going live with real product demos
+   - **Why this matters:** Investors seeing a live, working product inside the pitch deck is the single strongest signal of execution speed. Hardcoded mockups undermine the "we ship fast" narrative.
+
+---
+
+### From CEO Panel Priority Reset
+
+#### P0 — Block Release Until Done (Next 2 Weeks)
+
+1. **First-5-Minutes Onboarding Rewrite** — New users must feel "this just works" in <5 minutes with zero clarifying questions. Brand defaults + 1-tap correction + household invite after 3rd item.
+   - [x] Brand default logic (global popularity) — `getGlobalBrandDefault()` in db.go, auto-assigns when ≥2 picks & ≥40% share
+   - [x] 1-tap brand correction UI with confirmation — PennyBar shows "I picked [Brand]" + OK/Change for auto-assigned
+   - [x] Household invite prompt after item #3 (not time-based) — changed from loginCount===2 to items≥3
+   - [x] A/B test: `onboarding_v2` test seeded, control vs brand_defaults, tracks items_added_day1 + brand confirmations/corrections
+   - [x] Dietary attribute matching in brand defaults (Phase 2) — `getDietaryBrandDefault()` queries brand_choices from users with matching dietary profiles, falls back to global popularity
+   - **Owner:** Product + AI
+   - **Timeline:** 2 weeks
+   - **Blocks:** All other features
+
+2. **11-Star Moment Narrative Lock** — "You never ask 'Did you get milk?' again." Every feature roadmap decision must ladder to household coordination + relief, not convenience or feature accumulation.
+   - [x] Brief entire team on narrative — see `11_STAR_NARRATIVE.md`
+   - [ ] Update pitch deck + website hero (CEO action: pick from 3 messaging options in narrative doc)
+   - [x] Roadmap review: remove/defer features that don't pass Gate 2 — documented in narrative doc
+   - **Owner:** CEO + Marketing
+   - **Timeline:** 1 week
+
+#### P1 — Ship After Core Gates Validated (Next 30 Days)
+
+3. **Data Flywheel Documentation** — Chart the compounding story: Month 0-3 (basic history) → Month 3-6 (brand memory) → Month 6-9 (household patterns) → Month 9-12 (cross-household trends). Document KPIs per stage.
+   - [x] Write 12-month data compounding narrative — see `DATA_FLYWHEEL.md`
+   - [x] Define retention/activation targets per stage — Day 1: 60%, Day 7: 50%, Day 30: 35%, Household: 25%
+   - [x] Update CLAUDE.md with data flywheel rules — Gate 3 section updated with references + rules
+   - **Status:** Done
+   - **Owner:** Product + Data
+
+4. **Design Drift Fixes** — Brand consistency audit + fixes.
+   - [x] Replace #2E7D32 with #35644F throughout app (consumer app already correct; #2E7D32 is only in brand portal by design)
+   - [x] Remove Roboto font; confirm Avenir/Avenir Next only (removed from MilestoneCard, WrappedCard, brand digest email)
+   - [ ] QA on iOS + Android
+   - **Owner:** Design + Frontend
+   - **Timeline:** 3 days
+
+#### P1 — Ship After Core Gates Validated (cont.)
+
+7. **F1: UX Friction Audit — Fewer Taps, More Automatic** — P1, Size M
+   - [x] Auto-submit: auto-sends simple grocery items (1-4 words) 3s after the last keystroke (each keystroke restarts the wait; no trailing space needed, so dictation works), only while the caret is at the end with nothing selected; circular progress ring on send button (was 1.5s; FIX_LIST row 43, 2026-12-13)
+   - [x] Swipe-to-check: right-swipe on list items toggles checked state (60px threshold, green reveal)
+   - [x] Commodity fast-track: 29 common items skip brand disambiguation entirely when auto-assigned
+   - [x] Auto-confirm timer reduced from 8s to 4s for non-commodity auto-assigned brands
+   - Source: User feedback F1 (2026-03-08)
+   - Gates: Passes G1 (faster first-5-minutes), G2 (less friction = more household trust), G3 (tap data improves Penny's UX model)
+   - **Status:** Done
+   - **Owner:** Product + Frontend
+
+9. **Saved List Sharing via Link** — Share saved lists via a public link using the fork/copy model (not live-linked). Extend `shared_links` table with nullable `saved_list_id`. Unauthenticated recipients can view the list using existing shared-list infrastructure. Authenticated recipients get two actions: "Add to My List" (merge items into active list with summary: "Added 8 items, 4 already on list") and "Save as My List" (create a personal copy). Brand fidelity must be preserved in shared copies — dietary needs depend on accurate brand info.
+   - Passes Gate 1 (sharing is zero-friction — just a link), Gate 2 (household coordination — "here's what we always buy at Costco"), Gate 3 (shared list data reveals cross-household brand preferences).
+   - Files: `db.go`, `handlers_settings.go`, `SharedListScreen.tsx`, `SavedListsScreen.tsx`
+   - **Owner:** Product + Backend + Frontend
+   - **Timeline:** 1 week
+
+### Phase 1 — Penny Swaps MVP + Sharing Fixes (Weeks 1-2)
 
 > **North star:** Get 5 swaps accepted by real users. Prove the unit economics.
 
-### M1. Penny Swaps v0 — Consumer Experience
+#### M1. Penny Swaps v0 — Consumer Experience
 **Size:** L (2 weeks)
 **Priority:** P0 — Revenue blocker
 **Status:** Done
@@ -314,7 +522,7 @@ When a user's grocery list contains an item that matches an active brand deal, P
 
 ---
 
-### M2. Fix Sharing & Invite Flow
+#### M2. Fix Sharing & Invite Flow
 **Size:** M (1 week, parallel with M1)
 **Priority:** P0 — Sharing is the distribution channel for swaps
 **Status:** Done
@@ -346,7 +554,7 @@ Sharing is the primary distribution mechanism. Fix the known bugs and add attrib
 
 ---
 
-### M3. Swap Admin Tooling (Seed Deals)
+#### M3. Swap Admin Tooling (Seed Deals)
 **Size:** S (3-4 days, parallel with M1)
 **Priority:** P0 — Enables M1
 **Status:** Done
@@ -368,11 +576,11 @@ Extend the existing admin dashboard so Andy can manually create and manage brand
 
 ---
 
-## Phase 2 — Brand Portal + Payment (Weeks 3-4)
+### Phase 2 — Brand Portal + Payment (Weeks 3-4)
 
 > **North star:** First brand pays with a credit card. Revenue = real.
 
-### M4. Brand Portal v0 (brands.thrift.ly)
+#### M4. Brand Portal v0 (brands.thrift.ly)
 **Size:** L (2 weeks)
 **Priority:** P0 — Revenue infrastructure
 **Status:** Done
@@ -406,7 +614,7 @@ A separate web app at `brands.thrift.ly` where brand product managers can sign u
 
 ---
 
-### M5. Stripe Payment Integration
+#### M5. Stripe Payment Integration
 **Size:** M (1 week)
 **Priority:** P0 — Proof of willingness to pay
 **Status:** Done
@@ -433,11 +641,11 @@ Brand managers add a credit card and fund their deal budget. Charges are per-swa
 
 ---
 
-## Phase 3 — Receipt Insights + Dashboard + Scale (Weeks 5-8)
+### Phase 3 — Receipt Insights + Dashboard + Scale (Weeks 5-8)
 
 > **North star:** $500/mo in swap revenue. 10+ paying brands. Receipt-verified purchase attribution.
 
-### M7. Receipt Reading for Purchase Verification
+#### M7. Receipt Reading for Purchase Verification
 **Size:** L (2-3 weeks)
 **Priority:** P1 — Closes the attribution loop for brands
 **Status:** Done — backend (handlers_receipt.go, penny.go) + frontend (ReceiptScreen.tsx with list/detail views, confidence badges, user confirmation flow, swap verification)
@@ -501,7 +709,7 @@ Users photograph their grocery receipt after shopping. Penny reads it via a two-
 
 ---
 
-### M9. Brand Dashboard v2 — Full Reporting
+#### M9. Brand Dashboard v2 — Full Reporting
 **Size:** M (1-2 weeks)
 **Priority:** P1 — Justifies continued brand spend
 **Status:** Done
@@ -532,11 +740,11 @@ Upgrade the brand dashboard with the reporting metrics that 16/18 focus group pa
 
 ---
 
-## Previous Roadmap Items (Still Valid — Marketplace Takes Priority)
+### Previous Roadmap Items (Still Valid — Marketplace Takes Priority)
 
 > These items remain important for product quality and retention. They will be worked on as bandwidth allows, interleaved with marketplace phases. Priority numbers are relative within this section.
 
-### R1. Conversational Onboarding via Penny
+#### R1. Conversational Onboarding via Penny
 **Size:** L (2-3 weeks)
 **Priority:** P1 — Activation gate for swaps (users need items on list for swaps to fire)
 **Status:** Done (4-session progressive onboarding: greeting, name, sharing, SMS, swaps)
@@ -560,30 +768,7 @@ New users currently land on an empty list with no guidance beyond Penny's greeti
 
 ---
 
-### R2. Trip Planner Discoverability
-
-> **Removed (owner decision, prototype v2, lane swap-ux).** The Trip Planner entry point and sheet are gone; Store Mode replaces them. Kept here as history.
-**Size:** S (2-3 days)
-**Priority:** P3 — Quality of life
-**Status:** Done (v1 — inline banner)
-
-**Description:**
-The trip planner is buried in an action sheet that users don't know to open. Penny should proactively suggest planning a trip when the list has 5+ items, or when the user says things like "I need to go shopping" or "heading to the store."
-
-**CX Insight:** Users who use trips are 3x more engaged (they come back for the "done shopping" flow). But most users don't know trips exist.
-
-**UX Notes:** A subtle, dismissible prompt near the bottom of the list — not a modal. Something like "Ready to shop? Plan a trip" that appears contextually. Penny can also mention it conversationally.
-
-**Architect Notes:** Add trip suggestion logic to the parse response — when the list grows past a threshold or user mentions shopping, Penny can include a trip CTA in her response.
-
-**Acceptance Criteria:**
-- Penny suggests a trip when list has 5+ unchecked items (at most once per session)
-- "Plan a trip" appears as a tappable suggestion in Penny's response
-- Dismissing the suggestion remembers the preference for that session
-
----
-
-### R3. Full "Done Shopping" Flow
+#### R3. Full "Done Shopping" Flow
 **Size:** M (1-2 weeks)
 **Priority:** P2 — Retention driver + receipt scanning trigger
 **Status:** Done (trip duration, save list, receipt scan, confetti, clear items)
@@ -607,7 +792,7 @@ Currently the "Done" button just ends the trip. A complete post-shopping experie
 
 ---
 
-### R4. Server-Sent Events for Real-Time List Updates
+#### R4. Server-Sent Events for Real-Time List Updates
 **Size:** L (2-3 weeks)
 **Priority:** P3 — Scale optimization
 **Status:** Planned — not urgent until >100 DAU
@@ -631,7 +816,7 @@ Replace the current polling model (frontend fetches `GET /api/list` every few se
 
 ---
 
-### R5. End-to-End Tests (Playwright)
+#### R5. End-to-End Tests (Playwright)
 **Size:** M (1-2 weeks)
 **Priority:** P1 — Shipping brand portal + payments without E2E coverage is a reliability risk
 **Status:** Done — 88 E2E tests across 10 spec files, all passing (auth, list, navigation, penny, profile, swaps, API, assets, help, auth-linking)
@@ -654,130 +839,332 @@ Playwright E2E tests covering critical user flows: login, add items, check items
 
 ---
 
-## Priority Order (Groomed March 2026)
-
-| # | Item | Size | Phase | Priority | Rationale | Status |
-|---|------|------|-------|----------|-----------|--------|
-| 1 | **M3. Swap Admin Tooling** | S | 1 | P0 | Enables M1 — Andy seeds first 10 deals manually. Ship first so deals exist before swaps code lands. | **Done** (admin CRUD for deals, performance metrics) |
-| 2 | **B11 + B14. Swap safety bugs** | S | 1 | P0 | Budget race condition (B11) + rebate farming (B14) = swap accept is exploitable. **Must fix before M1 ships.** | **Done** |
-| 3 | **M1. Penny Swaps v0** | L | 1 | P0 | Core revenue mechanism. Nothing else matters without this. Depends on M3 + B11/B14. | **Done** (matching, SwapCard, accept/decline, budget, suppression, auction, frequency cap, allergen hard-filter) |
-| 4 | **M2. Fix Sharing & Invite Flow** | M | 1 | P0 | Distribution channel for swaps — broken sharing = no growth. Parallel with M1. | **Done** |
-| 5 | **Sentry integration** | XS | — | P0 | 2 hours. Required before Stripe webhooks go live. De-risks everything after. (Buy-vs-Build: BUY NOW) | **Done** |
-| 6 | **PostHog integration** | S | — | P0 | Half day. Replaces custom analytics in handlers_admin.go. Needed to measure swap acceptance rates. (Buy-vs-Build: BUY NOW) | **Done** |
-| 7 | **R5. E2E Tests** | M | 2 | P1 | Brand portal + payments need E2E coverage. Moved up — ship before M4, not after. | **Done** — 88 tests, 10 spec files, all passing |
-| 8 | **R1. Conversational Onboarding** | L | 2 | P1 | Activation gate — swaps only fire when users have items on list. | **Done** (Sprint 3 — server-side flags, refined prompts) |
-| 9 | **M4. Brand Portal v0** | L | 2 | P0 | Self-serve brand sign-up = revenue without Andy on every call. Depends on R5. | **Done** (Sprint 4) |
-| 10 | **M5. Stripe Payment** | M | 2 | P0 | Proof of willingness to pay. Depends on Sentry (#5) for webhook reliability. | **Done** (Sprint 4) |
-| 11 | ~~**B12. Admin DELETE deals FK failure**~~ | XS | — | P1 | ~~Quick fix. Admin can't delete deals.~~ Soft-delete fix shipped. | **Done** |
-| 12 | **B13. BrandDeal struct missing columns** | S | — | P1 | Admin can't view/edit price comparison fields. Blocks swap quality. | **Done** |
-| 13 | **B15. daily_budget_cents misnomer** | XS | — | P2 | Rename to total_budget_cents or implement daily reset. Low urgency but confusing. | **Done** |
-| 14 | **R3. Done Shopping Flow** | M | 3 | P1 | Retention + natural trigger for receipt scanning (M7). | **Done** (Sprint 3 — summary, save list, confetti) |
-| 15 | **M7. Receipt Reading** | L | 3 | P1 | Closes attribution loop. Consider Veryfi for OCR layer (Buy-vs-Build: BUY LATER). | **Done** (backend + ReceiptScreen UI: list/detail views, confidence badges, user confirmation flow, swap verification) |
-| 16 | **M9. Brand Dashboard v2** | S→M | 3 | P2 | **Scope reduced** — Metabase handles most reporting. Competitive Intel, purchase verification funnel, date range filter, CSV export, weekly digest all shipped. | **Done** |
-| 17 | **R2. Trip Planner Discoverability** | S | — | P3 | Quality of life, quick win. Do when there's a spare afternoon. | **Done** (Sprint 4) |
-| — | ~~R4. SSE Real-Time Updates~~ | — | — | — | **Replaced by Pusher/Ably** (Buy-vs-Build: BUY NOW). No longer a build item. | Replaced |
-| 18 | **R6. Codebase Refactor** | L | — | P2 | Split monolithic files (App.tsx, handlers), extract middleware, shared styles, API layer. Do incrementally between sprints. | **Mostly Done** (API layer ✅, error handling ✅, hooks ✅ (5 extracted), test helpers ✅, shared styles ✅, middleware ✅, test org ✅, file splitting ✅; remaining: request types) |
-| 19 | **R7. UX Overhaul** | L | — | P1 | Design system, dark mode, bottom tabs, screen transitions, optimistic updates, offline support. Dedicated sprint after revenue stabilizes. | **Mostly Done** (dark mode ✅, bottom tabs ✅, transitions ✅, a11y ✅, font scaling ✅, code splitting ✅; remaining: Penny avatar expressions) |
-| 20 | **Saved List Sharing via Link** | M | — | P1 | Extend shared_links with saved_list_id, fork/copy model, view without auth, merge/save actions for authenticated users. Passes all 3 gates. | Planned |
-| 21 | **Saved List Discovery Nudges** | M | — | P2 | Post-trip save prompt, repeat-item detection, new member onboarding. Must persist dismiss state per notification safety rules. | Planned |
-| 22 | **Auto-Generated "Your Regulars" List** | M | — | P3 | System-maintained saved list from purchase frequency (3+ sessions, 60%+ overlap). Pure Gate 3 data flywheel feature. | Planned |
-
-### What changed (March 2026 groom)
-- **M3 moved to #1** — deals must exist before swap code ships. M1 depends on M3, not the other way around.
-- **B11 + B14 promoted to P0** — swap accept has a budget race condition and no rebate farming dedup. Exploitable on day 1 if unfixed.
-- **Sentry + PostHog inserted at #5-6** — both are half-day or less, both de-risk everything after. Do them in the gap between Phase 1 and Phase 2.
-- **R5 (E2E tests) moved up to #7** — before brand portal, not after. Shipping payments without E2E is asking for trouble.
-- **Bugs B12, B13, B15 given explicit priority slots** — were buried in Bugs section. Now visible in the backlog.
-- **M9 scope reduced** — Metabase handles most reporting. Only custom views (Competitive Intel, purchase funnel) need code.
-- **R4 dropped from backlog** — replaced by Pusher/Ably buy recommendation.
-
----
-
-## Key Metrics — Revenue is the North Star
-
-### Weekly Scorecard
-
-| Metric | Week 2 Target | Week 4 Target | Week 8 Target | Kill Threshold |
-|--------|---------------|---------------|---------------|----------------|
-| **Swap revenue (total $)** | $0 (building) | $50 | $500/mo run rate | < $100/mo at wk 8 |
-| **Paying brands** | 0 | 3 | 10 | < 3 at wk 8 |
-| **Swap acceptance rate** | — | >= 8% | >= 12% | < 5% at wk 4 |
-| **Swaps offered/day** | 5 (test) | 50 | 200 | < 20/day at wk 8 |
-| **Brand portal sign-ups** | 0 | 5 | 20 | < 5 at wk 8 |
-| **Average deal size (deposit)** | — | $100 | $200 | < $50 |
-| **List sharing rate** | 50% | 50% | 60% | < 25% |
-| **Invite → join conversion** | >= 30% | >= 35% | >= 40% | < 15% |
-| **Receipt verification rate** | — | — | >= 20% of swaps | < 5% at wk 8 |
-
-### Revenue Model
-
-```
-Revenue per swap = $1.50 (Founding Brand rate: $1.00)
-Brand pays on acceptance (deducted from pre-funded balance)
-Receipt-verified premium: $2.50/swap (Phase 3)
-
-Break-even math:
-  200 swaps/day × $1.50 × 30 days = $9,000/mo gross
-  Target: 200 swaps/day by week 8
-```
-
----
-
-## Quick Wins — Overnight / Low-Supervision Tasks
-
-> Small, self-contained tasks that can be completed with minimal/no supervision. Good for overnight runs.
+### From Quick Wins
 
 - **Error monitoring (Sentry)** — Sentry integration for Go backend + frontend. Error alerting on production crashes. Required before Stripe webhooks go live.
 - **Expand Go test coverage to replace manual UAT** — Add integration-style tests that exercise full request flows (multi-step auth → list CRUD → sharing → swaps → receipts) as Go tests, so UAT runs automatically via `go test` with no manual approval. Target: every endpoint has happy path + 3 edge case tests minimum. Priority areas: email webhook parsing, SMS webhook parsing, receipt photo flow, brand resolve, household cross-user scenarios.
 
-### Completed Quick Wins (March 2026)
-- ~~GitHub Actions CI~~ — `.github/workflows/ci.yml` created: Go tests + frontend build on every PR
-- ~~Haptic feedback on check/uncheck~~ — `navigator.vibrate(10)` on item toggle
-- ~~Pull-to-refresh on list~~ — touch gesture triggers list re-fetch
-- ~~"Added just now" timestamp~~ — relative timestamps on recent items, fade after 1 hour
-- ~~404 page~~ — unknown routes redirect to home with toast
-- ~~Loading skeleton~~ — shimmer animation during list fetch
-- ~~Help / Bug Report~~ — "Need help?" link in profile with FAQ + bug report form
-- ~~User profile photo~~ — Camera/upload button on profile screen, shows avatar in nav and household lists
-- ~~Accessibility audit~~ — `aria-label` on interactive elements, WCAG AA color contrast, VoiceOver/TalkBack tested
-- ~~Expand Go test coverage~~ — Partially done (Sprint 5 — brand portal tests added, more integration tests needed)
-- ~~Swaps indicator + transaction screen~~ — Header shows "$X.XX swaps" (tappable), opens full Swaps screen with summary cards (Total/Pending/Paid), time filter pills, transaction history with receipt upload per rebate. New `GET /api/earnings`, `POST /api/earnings/{id}/upload` endpoints. 12 Go tests. Files: `handlers_earnings.go`, `EarningsScreen.tsx`, `App.tsx`, `models.go`, `db.go`, `server.go`.
-- ~~Profile page duplicate fix~~ — Name and phone appeared twice (static display under avatar + editable fields). Removed static display, kept editable fields only.
-- ~~Clear list confirmation UX~~ — Backend no longer auto-deletes checked items on "clear list" command. Frontend presents unambiguous options: "Clear N checked items" / "Clear entire list (N items)" / "Cancel". All buttons state exactly what they do.
+### From Learning Loops
+
+#### Architecture Overview
+
+| Level | Learning Unit | Core Question | Status |
+|-------|--------------|---------------|--------|
+| **1. Individual** | Single user | "What does THIS person want?" | **In Progress** — signals, learnings, batch processing shipped |
+| **2. Household** | Shared group | "How does this household coordinate?" | **In Progress** — coordination score in processLearnings |
+| **3. Brand** | Advertiser | "What makes a swap succeed?" | **In Progress** — brand performance metrics in processLearnings |
+| **4. Location** | Store/region | "What's available and at what price WHERE?" | Planned — requires receipt data at scale |
+| **5. Business** | Platform | "What makes the marketplace healthy?" | **In Progress** — business_metrics_daily |
+
+#### Foundation (Shipped)
+
+- [x] `user_signals` table — captures behavioral events (swap accept/decline, item adds)
+- [x] `penny_learnings` table — scope-based knowledge store with confidence scores
+- [x] `store_prices` table — crowdsourced price data from receipts
+- [x] `recordSignal()` — async signal capture on swap and list events
+- [x] `processLearnings()` — 6-hour batch: shopping frequency, price sensitivity, preferred day, household coordination, brand performance, store price levels
+- [x] `GET /api/penny/insights` — returns accumulated learnings
+- [x] Collect-then-write pattern for SQLite safety
+
+#### L1: Individual Learning (Current Sprint)
+
+- [x] Shopping frequency pattern (daily/frequent/weekly/occasional)
+- [x] Price sensitivity from swap behavior (high/moderate/low)
+- [x] Preferred shopping day (most active day)
+- [x] **Dietary profile** — user_dietary_profiles table, GET/PATCH /api/preferences, allergen hard-filter on swaps
+- [x] **Penny context enrichment** — inject learned preferences into Penny's Claude system prompt
+- [x] **Preference reset** — DELETE /api/preferences/reset (right to forget)
+- [x] **Structured decline reasons** — decline_reason column on swap_events, captured on decline
+- [x] **Repurchase cycle detection** — "You buy milk every 7 days" from list + modification patterns
+- [x] **"Penny Knows" insights card** — shows learned preferences in Penny settings, with close button
+
+#### L2: Household Learning
+
+- [x] Household coordination score (high/medium/low)
+- [x] Active member tracking
+- [x] **Household dietary union** — merged allergens across all members, GET /api/household/dietary
+- [x] **Duplicate purchase prevention** — alert when 2 members add same item within 4 hours
+- [x] **Repurchase nudge** — GET /api/penny/nudges returns items due for restock based on cycle detection
+- [x] **Shopping role detection** — classifies household members as primary_shopper/list_builder/occasional
+
+#### L3: Brand Learning
+
+- [x] Brand accept rate tracking
+- [x] Brand performance classification (strong/average/weak)
+- [x] **Deal performance daily** — daily aggregation of impressions/accepts/declines per deal
+- [x] **Segment analysis** — processSegmentAnalysis() + GET /api/admin/segment-analysis
+- [x] **Category-level insights** — GET /api/admin/category-insights with top decline reasons per category
+- [x] **"Optimize This Deal" recommendations** — GET /brand/optimize/{id} rule-based actionable recommendations
+- [x] **Brand portal deep dive UI** — BrandDealDeepDive component with performance chart, decline reasons, optimization recommendations
+
+#### L5: Business Learning
+
+- [x] **Daily business metrics snapshot** — DAU/WAU/MAU, swap funnel, revenue, brand health
+- [x] **Cohort retention analysis** — weekly cohorts, GET /api/admin/cohort-analysis
+- [x] **Churn prediction signals** — days_inactive, decline_streak, swap_fatigue, list_abandonment
+- [x] **Marketplace health index** — daily supply/demand/balance/concentration scoring, GET /api/admin/marketplace-health
+- [x] **Enhanced admin dashboard** — business metrics sparkline, churn risk list, cohort retention table, marketplace health display
+
+### From CEO Panel Strategic Recommendations
+
+#### Tier 1: Quick Wins (immediate revenue impact)
+
+- [x] **Swap interaction enrichment** — `time_to_action_ms`, `why_tapped` on swap_events
+- [x] **Category taxonomy** — 92 grocery categories across 14 parent groups, auto-categorization, `GET /api/categories`
+- [x] **Household savings visibility** — `swap_savings_cents` on list_items, green badge in frontend
+
+#### Tier 2: Medium-term bets (significant revenue within 90 days)
+
+- [x] **Competitive Swap Intel panel** — `GET /brand/competitive-intel` with per-deal acceptance rate, category rank, competing deals, category summary
+- [x] **User preference predictor** — per-user acceptance rate by category+brand, confidence-weighted blending, auto-suppression of low-probability swaps
+- [x] **Organic swap propagation tracking** — `swap_propagations` table, daily detection of household brand adoption, admin endpoint
+- [x] **Store data schema** — `stores` + `store_prices` tables, search/filter API, admin stats, linked to receipts + trips
+
+#### Tier 3: Long-term moats (transformative revenue within 12 months)
+
+- [x] **Category intelligence subscriptions** — `GET /brand/category-report/{category}` with free/premium tier gating, brand_subscriptions table
+- [x] **Predictive category alerts** — rising star, declining brand, and category heating detection via `processCategoryAlerts()`, dual admin/brand access
+- [x] **Dynamic auction pricing** — brands bid for swap slots when competing in same category ✅ done: bid score = discount × predicted acceptance, highest wins, losers logged as 'outbid'
+
+### From Buy-vs-Build
+
+#### BUY NOW — Replace with off-the-shelf
+
+| Area | Current State | Replace With | Effort | Saves | Cost |
+|------|--------------|-------------|--------|-------|------|
+| ~~**Error monitoring**~~ | ~~log.Printf() only~~ | **Sentry** ✅ Done | — | — | $0 |
+| ~~**Internal analytics**~~ | ~~custom SQL~~ | **PostHog** ✅ Done | — | — | $0 |
+| ~~**Real-time sync (R4)**~~ | ~~Polling~~ | **SSE (built-in)** ✅ Done | — | — | $0 |
+| **Auth system** | ~500 LOC custom (4 auth methods) | **Clerk** free tier (10K MAU) | 3-5 days | Auth maintenance burden | $0 |
+
+### R6. Codebase Refactor
+
+> **Goal:** Improve maintainability, reduce cognitive load, and prepare the codebase for scale — without changing any user-facing behavior or API contracts.
+
+#### Backend Refactor
+- [x] **Split monolithic Go files** — Extracted `handlers_logo.go` (logo proxy, cache, placeholder, brands) and `handlers_swap.go` (deal matching, auction) from `handlers_list.go` (2216→1597 lines). ✅ Done
+- [x] **Extract middleware** — Already composable: `requireSession()`, `requireAdmin()` (auth gating), `checkRateLimit()`, `checkRateLimitBucket()` (rate limiting), panic recovery + Sentry + security headers (top-level wrapper in server.go). ✅ Already done
+- [x] **Introduce request/response types** — Extracted 22 anonymous structs into named types in `models.go` (GoogleAuthRequest, EmailLoginRequest, ParseAndAddRequest, ListEditRequest, BrandResolveRequest, FeedbackSubmitRequest, SavedListCreateRequest, etc.) ✅ Done
+- [x] **Database query consolidation** — Extracted `getUserHouseholdID()` helper (8 inline queries → 1 helper). Consolidated swap event triple-COUNT patterns into single queries with CASE WHEN across handlers_brand.go, handlers_admin.go, handlers_metrics.go, handlers_learning.go. Replaced N+1 deal stats query in getBrandDeals with batched GROUP BY. ✅ Done
+- [x] **Error handling consistency** — Standardize error responses. ✅ Done: all production handlers use `writeJSON()`. Only 2 acceptable `http.Error` calls remain (HTML 404 in serveWithOGTags, panic recovery middleware).
+
+#### Frontend Refactor
+- [x] **Extract screens** — 15 screens extracted into separate component files (Phone, Code, Email*, Profile, Help, Share, Admin, Penny, Earnings, Receipts, SharedList, etc.). Home screen remains in App.tsx due to heavy state coupling.
+- [x] **Code splitting** — 12 screens lazy-loaded via React.lazy for faster initial load (740→486KB main bundle).
+- [x] **Extract inline styles** — Shared style utilities (`layout`, `buttons`, `text`, `containers`) added to `styles.ts`. Applied across 14 components (App.tsx, ItemRow, PennyBar, ReviewSheet, SwapCard, ItemEditSheet, NavigationMenu, DoneSummaryModal, PostSwapShareCard, EarningsScreen, ConfirmModal, JoinPrompt, auth screens, FeedbackWidget, WrappedCard). ✅ Done
+- [x] **State management (partial)** — Extracted `useToast`, `useConfirmModal`, `useKeyboardOpen` hooks into `hooks/` directory. Remaining: `useAuth`, `useList`, `useSwaps` (deeply coupled, diminishing returns).
+- [x] **API layer** — Extracted `fetchAPI`, `fetchAction`, `postJSON`, `patchJSON` into `api.ts` with generic types and configurable session expiry handler. Eliminated fetchAPI prop drilling from 9 components.
+- [x] **Component library** — Shared UI primitives extracted: StatusBadge (5 semantic variants + bordered mode), SectionHeader, plus `buttons.primary`/`buttons.destructive`/`buttons.icon`/`buttons.pill` style objects in styles.ts for consistent button styling. ✅ Done
+
+#### Testing Refactor
+- [x] **Test helpers** — Already well-organized: `loginUser()` (521 uses), `createListItem()`, `doRequest()`, `parseJSON()`, `getSessionCookie()`, `doSMSRequest()`, `doEmailRequest()`, `createTestDeal()`, `setupEarningsTestData()`. ✅ Already good.
+- [x] **Test organization** — Split `main_test.go` (22K lines, 943 tests) into 12 domain-specific files: `auth_test.go`, `list_test.go`, `swap_test.go`, `receipt_test.go`, `saved_lists_test.go`, `settings_test.go`, `penny_test.go`, `brand_portal_test.go`, `admin_test.go`, `webhook_test.go`, `test_helpers_test.go`. ✅ Done
+
+#### Priority & Timing
+This is a **P2** initiative — do incrementally between feature sprints, not as a dedicated sprint. Each refactor PR should be small, tested, and shippable independently.
 
 ---
 
-## Google OAuth + Unified Auth Experience
+### R7. UX Overhaul
 
-### Google OAuth Infrastructure (P0) — DONE
+> **Goal:** Elevate the user experience from functional MVP to polished consumer app. Address rough edges, inconsistencies, and missing polish identified through user testing and founder feedback.
+
+#### Visual Design
+- **Design system** — Establish a formal design system: color palette, typography scale, spacing scale, shadow/elevation levels, border radii. Partially done: CSS variables for all semantic colors (brand, bg, text, border, surface, error, success, warning, info, neutral-bg), light/dark theme, border radius scale, shadow scale, z-index scale, animation durations in styles.ts.
+- [x] **Dark mode** (REMOVED 2026-11-04, owner decision: Groflo is light only) — was a user-togglable dark mode. Panel consensus: 5/7 want it, especially for late-night grocery planning. ✅ Done: CSS variables, dark/light toggle in profile
+- [x] **Loading states** — Skeleton loaders for list (shimmer animation). ✅ Done: home screen skeleton loaders
+- [x] **Empty states** — Improved empty states with illustrations and CTAs: SharedListScreen (emoji + context message), EarningsScreen (CTA to navigate to list). ✅ Done
+- [x] **Error states** — ErrorBoundary with reload CTA, offline detection banner, optimistic rollback with error toasts. ✅ Done
+
+#### Navigation & Information Architecture
+- [x] **Bottom tab bar** — Persistent bottom tabs (List, Penny, Share, Profile). ✅ Done: BottomTabBar component with swap count badge
+- [x] **Screen transitions** — Slide/fade transitions between screens. ✅ Done: ScreenTransition component with fade, slide-in, slide-out, reduced-motion support
+- [x] **Deep linking** — Direct URLs to specific screens with pushState/popState routing. ✅ Done: SCREEN_PATHS mapping
+
+#### Interaction Polish
+- [x] **Pull-to-refresh** — On list screen with touch gesture detection. ✅ Done
+- [x] **Swipe gestures** — Swipe-to-delete on list items with red delete reveal, 80px threshold, haptic feedback, optimistic delete with rollback. ✅ Done
+- [x] **Keyboard shortcuts** — Escape closes modals/sheets, Enter to send. ✅ Done
+- [x] **Optimistic updates** — Toggle, delete, edit, claim, urgent, and clear all use optimistic updates with rollback on failure. ✅ Done
+- [x] **Offline detection** — Banner when offline, auto-refresh on reconnect and visibility change. ✅ Done (full offline caching still pending)
+
+#### Penny Personality
+- [x] **Richer animations** — Penny avatar expressions (happy, thinking, excited) based on context. ✅ Done: PennyAvatar `mood` prop with CSS animations (pulse for thinking, glow for happy, bounce for excited), prefers-reduced-motion respected, wired in PennyBar (thinking state during typing).
+- [x] **Contextual suggestions** — Time-of-day greetings, weekend-specific messages, repurchase nudges, idle nudges. ✅ Done
+- [x] **Celebration moments** — Confetti on first swap, "You're done!" overlay with savings total, fireworks on all-done, haptic feedback on department completion. ✅ Done. *Superseded (owner decision, prototype v2, lane swap-ux):* one interruption at a time on Home; confetti, the done overlay, the first-swap line, the post-swap share card, the NPS-on-open modal and the milestone modal are removed (NPS now asks after a receipt; Wrapped is a link on Savings). Penny's line carries milestones.
+
+#### Accessibility
+- [x] **Screen reader audit** — Full VoiceOver/TalkBack walkthrough of every screen. All interactive elements have aria-labels, all modals/sheets have focus traps and role/aria-modal, skip navigation link, main landmark, contextual aria-labels throughout. No icon-only buttons without labels, no unlabeled inputs, no clickable divs without role/tabIndex. ✅ Done
+- [x] **Reduced motion** — `prefers-reduced-motion` respected in screen transitions. ✅ Done
+- [x] **Font scaling** — rem-based font scale (FONT_2XS through FONT_3XL) in styles.ts. All user-facing components + App.tsx converted from px to rem (456→149 occurrences, remaining are admin-only views + decorative emoji sizing). ✅ Done
+- [x] **Color contrast** — WCAG AAA compliance for text colors. ✅ Done: text-secondary 7.23:1, text-tertiary 4.58:1 (AA), info/warning darkened, dark theme brand/tertiary/info improved. All primary text meets AAA; secondary/tertiary meet AA minimum.
+
+#### Performance
+- [x] **Code splitting** — 12 screens lazy-loaded via React.lazy, main bundle 740→486KB. ✅ Done
+- [x] **Vendor chunking** — React/ReactDOM in separate cacheable chunk (140KB). ✅ Done
+- [x] **Immutable cache headers** — Hashed static assets get 1-year Cache-Control immutable. ✅ Done
+- [x] **Chunk preloading** — Adjacent tab screens preloaded via requestIdleCallback after home loads. ✅ Done
+
+#### Priority & Timing
+This is a **P1** initiative — should be planned as a dedicated sprint (or spread across 2 sprints) after core revenue features stabilize. The bottom tab bar and design system are highest-impact items.
+
+---
+
+### From Nice-to-Have
+
+- **Cloudflare CDN** — Free tier in front of Railway. No code changes needed. Setup: point DNS to Cloudflare, SSL "Full (strict)", cache static assets. Instant perf + security win. ~30 min of config.
+- [x] **Savings Share Card** — Canvas-based shareable PNG (1080x1350 Instagram portrait) showing monthly savings, swap stats, branding. Uses Web Share API with file on mobile, downloads on desktop. ✅ Done
+
+### From Not In Scope
+
+- **Postgres migration** — SQLite is correct until ~200 DAU or funding. See architect review.
+- **Monorepo consolidation** — Evaluated merging thrift.ly (Netlify) and vibeflourishing into pennyai repo. Decision: **keep separate.** Reasons: different deploy targets (Netlify vs Railway), different dependency versions (React 19 vs 18), different deploy cadences, shared components are theoretical not actual, and monorepo overhead is a distraction pre-PMF. Revisit only if shared component reuse becomes a real bottleneck.
+
+---
+
+## Not In Scope (Explicitly Deferred)
+
+- **Horizontal scaling** — Single instance is fine for current scale. (Its old second reason, SQLite, is gone: PostgreSQL since 2026-04-13.)
+- **Recipe parsing / meal planning** — Adjacent feature, not core to grocery list MVP.
+- **Store price comparison** — **ADR:** For Swap MVP, savings are shown as "estimated savings based on national average price. Your store's price may vary." We accept this risk for v0. Store-specific pricing is Phase 3+ via Kroger/Walmart API integration. Focus group consensus (6/6) was that national average pricing = trust collapse, but launching with a disclosure is acceptable for proving the swap mechanism.
+- **Push notifications** — Reopened 2026-12-13 (owner decision): household web push shipped with two opt-in nudges only (DEPLOYMENT.md "Household nudges"). Anything beyond those two, including marketing pushes, stays out of scope. Revisit native push with native apps (Future).
+
+### Moved here on 2026-12-13
+
+> Moved by the backlog-prune panel (seats C = Claude, X = ChatGPT, G = Gemini). An item moved only when two or more seats flagged it and the code on `main` or an owner decision confirmed it. One line per item says why. The full text follows, unchanged except that its headings are one level lower.
+
+| Item | Why it is out of scope | Seats |
+|---|---|---|
+| 5. Feature Pause: Trip Planner | The Trip Planner is removed and Store Mode replaces it (owner decision). | C X G |
+| 6. Feature Pause: Feedback Widget | Its SMS reason is gone and the widgets are disabled. Admin feedback goes to GitHub issues. | C X G |
+| 10. Saved List Discovery Nudges | Three new prompts break "one interruption at a time" (owner decision). "Start from your usual" already offers My Groceries. | C X |
+| 11. Auto-Generated "Your Regulars" List | "My Groceries" is already built from checked items. | C X |
+| Convene backlog: SKU auto-accept threshold, Brand swap (P1), Deals feature (P2) | Auto-swapping a paid item works against the shopper's choice and the "Sponsored · Brand" label. Brand swaps and deals add mechanics and trust risk (fewest parts first). The decline-reason and 3-decline lines shipped with M1. | C X G |
+| Extended Swap Types, rows 5 to 10 | More deal mechanics before the basic swap is proven (fewest parts first). Cashback is already how rebates work: paid after the receipt proves the purchase. | C X G |
+| Ongoing: A/B Testing on Swap Design | Owner decisions fix the card (Sponsored · Brand, Why this?), and its button says Swap (content guide). | C G |
+| R2. Trip Planner Discoverability | The Trip Planner is removed (owner decision). | C X G |
+| Google OAuth + Unified Auth Experience | Sign-in is Clerk only (owner decision 2026-10-03). The old endpoints answer 410. | C X G |
+| CEO Panel Tier 1: Category-tiered swap pricing | The fee is a flat $1.50 on every deal type (owner decision, `brand_ledger.go`). The tiers live on only as a minimum discount. | C X |
+| Buy-vs-Build: Metabase for brand reporting | The portal's own reporting shipped (M9). | C X G |
+| Buy-vs-Build: Veryfi for receipt OCR | Anthropic reads receipts. Add a processor only after measured failures. | C X G |
+| M10. Shopper-to-Brand Lead Generation | Another post-swap interruption (one at a time, owner decision) and a separate consent business. | C X G |
+| Swap Recommendation Engine | Not enough purchase data, and fewest parts first. | C G |
+| Multi-level Guild | No revenue share to users (owner decision 2026-11-05). | C X G |
+| Groflo Coupon Integration | A second deal supply is premature, and Groflo is now this company. | C X G |
+| Tod/Scout AI Outreach | Sales are founder-led. | C X G |
+| PopSavings.com Collaboration | Business development, not a build item. | C X G |
+| M8. PennyWallet + Guild Payouts | No revenue share. Shoppers cash out by Venmo (owner decision). | C X G |
+| Native iOS + Android apps (Capacitor) | Notifications are household web push only (owner decision), and offline shopping is on the web. | X G |
+| F17: Affiliate Deal Share Links | Built around phone numbers and a second attribution and payout system. | C X G |
+| Enterprise Brand Portal | Premature before 50 paying brands. | X G |
+| Apple Sign-In | Sign-in is Clerk only (owner decision 2026-10-03). | C X G |
+| Call Penny (Voice) | No Twilio or phone numbers (owner decision 2026-10-07). | C X G |
+| Kroger API Integration, Walmart API Integration | They need retailer partnerships, and ordering is outside household coordination. | X G |
+
+#### From CEO Panel Priority Reset
+
+5. **Feature Pause: Trip Planner** — Deprioritize until data flywheel and household coordination narratives are proven. Trip planner is convenience-driven, not coordination-driven. Move to "Nice-to-Have" unless repositioned around household trip coordination.
+
+6. **Feature Pause: Feedback Widget** — Operations stability concerns. Hold for 1+ week until SMS/email delivery is 99.9% reliable.
+
+10. **Saved List Discovery Nudges** — Three contextual nudges to help users discover and use saved lists: (a) Post-trip save prompt ("Save this list for next time?") triggered at end of shopping trip; (b) Repeat-item detection — after 3+ weeks of 60%+ item overlap, Penny suggests "Save as 'Weekly Basics'?"; (c) New household member onboarding — "Your household has 3 saved lists" shown to newly joined members. All nudges must persist dismiss state per notification safety rules (localStorage + server-side flag, no re-prompt after dismiss).
+    - Passes Gate 2 (household members discover shared knowledge), Gate 3 (save/dismiss signals feed Penny's understanding of user habits).
+    - Files: `App.tsx`, `useChatState.ts`, `penny.go`
+    - **Owner:** Product + AI + Frontend
+    - **Timeline:** 1-2 weeks
+
+#### P3 — Lower Priority
+
+11. **Auto-Generated "Your Regulars" List** — System-maintained saved list based on purchase frequency analysis. When Penny detects 3+ shopping sessions with 60%+ item overlap, she auto-creates and maintains a "Your Regulars" list. Pure Gate 3 (data flywheel) feature — purchase frequency data compounds over time. Penny auto-maintains the list (adds items that become regular, removes items that drop off), but the user can edit freely. Penny proactively offers: "Your Regulars list has 12 items — want to load it?"
+    - Passes Gate 3 (purchase frequency data compounds, Penny gets smarter about what's "regular" over time).
+    - Files: `penny.go`, `db.go`, `handlers_parse.go`
+    - **Owner:** Product + AI
+    - **Timeline:** 1-2 weeks
+
+#### Backlog (prioritized by convene)
+- **SKU swap improvements:** auto-accept threshold setting, decline reason capture, 3-decline permanent suppression
+- **Brand swap (P1):** product category taxonomy, brand equivalence mapping, bundle swap UI with "Swap all" + per-item undo
+- **Deals feature (P2):** separate from swap flow, department classifier, frequency caps, dietary filtering, permanent dismiss
+
+#### Extended Swap Types, rows 5 to 10
+
+| Rank | Swap Type | Ship When | Revenue/Swap | Description |
+|------|-----------|-----------|-------------|-------------|
+| 5 | Brand-Level | Next sprint | $2.00-2.50 | Replace all items from a brand (needs product taxonomy) |
+| 6 | Loyalty | Phase 3 | $0.50-1.00 | Repeat-purchase reward after initial swap |
+| 7 | Ingredient-Upgrade | Phase 3 | $2.00-3.00 | Premium/healthier swap based on dietary profile |
+| 8 | Cashback | Phase 3 | $2.50-3.00 | Post-purchase rebate via receipt scan |
+| 9 | Bundle | Phase 3+ | $3.00-5.00 | Cross-category discount on 2+ related swaps |
+| 10 | Department Placement | Phase 3+ (if ever) | CPM $3-5 | Redesign as "Deals" — highest trust risk |
+
+#### Ongoing: A/B Testing on Swap Design
+**Priority:** P1 — Revenue optimization
+**Status:** Active, ongoing
+
+Continuous A/B testing on swap card UI, copy, layout, and deal presentation to maximize take rate. Tests include:
+- Card layout variations (compact vs expanded, badge placement)
+- CTA copy ("Swap" vs "Try it" vs "Save $X")
+- Price display format (total price vs unit price emphasis)
+- Why panel: auto-expanded vs collapsed
+- Badge colors and positioning for BOGO/Trial/Seasonal
+- Swap suggestion timing (immediate vs delayed after item add)
+
+Results feed directly into swap acceptance rate metrics. Target: 8%→15% acceptance rate through iterative design optimization.
+
+#### R2. Trip Planner Discoverability
+
+> **Removed (owner decision, prototype v2, lane swap-ux).** The Trip Planner entry point and sheet are gone; Store Mode replaces them. Kept here as history.
+**Size:** S (2-3 days)
+**Priority:** P3 — Quality of life
+**Status:** Done (v1 — inline banner)
+
+**Description:**
+The trip planner is buried in an action sheet that users don't know to open. Penny should proactively suggest planning a trip when the list has 5+ items, or when the user says things like "I need to go shopping" or "heading to the store."
+
+**CX Insight:** Users who use trips are 3x more engaged (they come back for the "done shopping" flow). But most users don't know trips exist.
+
+**UX Notes:** A subtle, dismissible prompt near the bottom of the list — not a modal. Something like "Ready to shop? Plan a trip" that appears contextually. Penny can also mention it conversationally.
+
+**Architect Notes:** Add trip suggestion logic to the parse response — when the list grows past a threshold or user mentions shopping, Penny can include a trip CTA in her response.
+
+**Acceptance Criteria:**
+- Penny suggests a trip when list has 5+ unchecked items (at most once per session)
+- "Plan a trip" appears as a tappable suggestion in Penny's response
+- Dismissing the suggestion remembers the preference for that session
+
+---
+
+#### Google OAuth + Unified Auth Experience
+
+##### Google OAuth Infrastructure (P0) — DONE
 - ~~GCP project created: **Thriftly** (ID: `thriftly-489605`) under thrift.ly org~~
 - ~~OAuth client created: `116812213585-oehqe9jgb8akl861numamhvehn2t5umh.apps.googleusercontent.com`~~
 - ~~Authorized origins: `http://localhost:5173`, `http://localhost:8080`~~
 - ~~Authorized redirect URIs: `http://localhost:8080/auth/google/callback`, `http://localhost:5173/auth/google/callback`~~
 - ~~OAuth consent screen published to production (any Google user can sign in)~~
 
-### Google OAuth Local Testing (P0)
+##### Google OAuth Local Testing (P0)
 - Add `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` to local `.env` with the new credentials
 - Verify Google OAuth login flow works end-to-end locally (consent screen → callback → session created)
 - **Why:** Google OAuth has been coded but never tested with real GCP credentials. Must work before production.
 
-### Google OAuth Production Deploy (P1)
+##### Google OAuth Production Deploy (P1)
 - Add production origins and redirect URIs once Railway deploy domain is confirmed
 - Verify end-to-end on production
 - **Why:** Local-only OAuth is useless without production URLs.
 
-### Login with Google — Profile Auto-Population (P0) — DONE
+##### Login with Google — Profile Auto-Population (P0) — DONE
 - ~~On Google sign-in, auto-populate the user's **profile photo**, **display name**, and **email** from Google's OAuth response~~ — Already implemented: `resolveOrCreateUser()` stores name+email, `maybeStoreGooglePhoto()` fetches and stores profile photo
 - ~~Profile photo should appear immediately in nav bar, profile page, and household member lists~~ — Working via `/api/avatar/{userID}`
 - ~~Email should be stored and linked to the account automatically~~ — Working via `resolveOrCreateUser()`
 - ~~If user already has a profile photo, Google photo becomes the default only if they haven't set one~~ — `maybeStoreGooglePhoto()` checks for existing photo before storing
 
-### Unified Auth: Easy & Delightful Multi-Method Linking (P0) — DONE
+##### Unified Auth: Easy & Delightful Multi-Method Linking (P0) — DONE
 - ~~**Signed up with Google/email?** → Penny prompts to add phone for SMS~~ — `ob_link_phone` flag, session 2+, one-time dismissible, navigates to Profile
 - ~~**Signed up with phone?** → Penny prompts to add email~~ — `ob_link_email` flag, session 2+, one-time dismissible, navigates to Profile
 - ~~All prompts are one-time, dismissible, non-blocking~~ — Uses onboarding flags (localStorage + server sync) same as other nudges
 
-### Account Merging — Simple & Safe (P1) — DONE
+##### Account Merging — Simple & Safe (P1) — DONE
 **Current state:** `resolveOrCreateUser()` auto-merges accounts by matching email with full data conflict resolution.
 
 *Removed 2026-10-03: the merge path went with the legacy sign-in methods. Sign-in is Clerk only; email is never a matching signal.*
@@ -790,172 +1177,17 @@ Break-even math:
 
 ---
 
-## Bugs
+#### From CEO Panel Strategic Recommendations, Tier 1
 
-### Open
-
-- ~~**B21. "I couldn't understand that" on parse failure**~~ — Fixed: fallback adds raw text as item, async re-enrichment retries categorization. Files: `handlers_parse.go`.
-- ~~**B22. "Large" treated as user's name**~~ — Fixed: name detection now requires grocery noun, not just modifier words. Files: `useChatState.ts:152-163`.
-- ~~**B23. Department emoji shown instead of item-specific**~~ — Fixed: SW v6 cache bust + backfill re-computes ALL item emojis. Files: `schema.go`, `frontend/public/sw.js`.
-- ~~**B24. Permanent loading spinner on list**~~ — Fixed: setListLoading(false) on reloadList failure. Files: `App.tsx:1189`.
-- **B25. User confusion — "What do I do next?"** — New user didn't understand app purpose. Need better onboarding UX — clearer value prop, first-run tutorial, or contextual hints. See screenshot `~/Desktop/bugs/Screenshot 2026-03-14 at 7.33.51 AM.png`.
-- ~~**B19. SQL NULL-scan audit**~~ — Fixed.
-- ~~**B20. Defensive COALESCE sweep**~~ — Fixed.
-
-### Completed (March 2026)
-- ~~B18. Clear List buttons appear before Penny finishes typing~~ — Fixed: added `!pennyTyping` guard to button visibility, changed `handleClearList()` to `handleClearList(true)` for full clear. Files: `PennyBar.tsx:118`, `App.tsx:1364`.
-- ~~B13. `BrandDeal` struct missing 9 price/why columns~~ — Fixed: expanded struct in Sprint 3 to include price comparison and why-bullet fields. Admin API and form fully support viewing/editing. Files: `models.go:152-165`, `handlers_admin.go:379`, `App.tsx:437-443`.
-- ~~B15. `daily_budget_cents` never resets~~ — Fixed: added `total_budget_cents` column with data migration in Sprint 3, updated all Go code. JSON tag kept for backward compat. Files: `db.go:614`, `handlers_admin.go`, `handlers_list.go:578`, `main_test.go`.
-- ~~B17. No per-campaign swap limit~~ — Fixed: same user could accept the same deal multiple times across different items, earning multiple rebates from one campaign. The B14 dedup only checked same deal+item within 1 hour. Fix: added lifetime per-user-per-campaign check on both the offer side (`checkDealsForItems` skips already-accepted deals) and accept side (hard 409 enforcement). Files: `handlers_list.go`.
-- ~~B16. NPS survey shows on every page reload~~ — Fixed: `useEffect` called `/api/nps/check` on every `screen` change to `'home'`, and dismissing the modal had no persistence. After dismiss or submit, navigating away and back re-triggered the survey. Fix: added `useRef` gate so the check runs at most once per mount, plus `sessionStorage` flag on dismiss/submit so it never re-prompts within the same browser session. Files: `frontend/src/App.tsx`.
-- ~~B11. Budget TOCTOU race in swap accept~~ — Fixed: budget check moved inside transaction with atomic conditional `UPDATE ... WHERE budget_spent_cents + ? <= daily_budget_cents`. Files: `handlers_list.go`.
-- ~~B12. Admin DELETE deals FK failure~~ — Fixed: soft-delete (`status='deleted'`) instead of hard DELETE, preserving FK references from `swap_events`/`swap_rebates`. Files: `handlers_admin.go`.
-- ~~B14. No rebate farming dedup on swap accept~~ — Fixed: dedup check prevents repeated accepts for same deal+item within 1 hour. Returns 409 Conflict on duplicates. Files: `handlers_list.go`.
-- ~~B8. Non-numeric item ID returns plain text error~~ — Fixed: all ID parsers in `handlers_list.go` and `handlers_saved_lists.go` now use `writeJSON()`. 9 tests added.
-- ~~B1. `/api/*` unknown paths return 200 HTML instead of 404 JSON~~ — Fixed in `server.go`
-- ~~B2. No Open Graph meta tags on referral/invite links~~ — Fixed: `serveWithOGTags()` in `utils.go`, OG tags in `index.html`
-- ~~B3. Silent household switch on join~~ — Fixed: warning returned in `handleJoin`
-- ~~B4. DELETE returns 200 on nonexistent/cross-user items~~ — Fixed: `RowsAffected()` check
-- ~~B5. `quantity` ignored in direct `POST /api/list`~~ — Fixed: `Quantity` field added
-- ~~B6. 405 Method Not Allowed responses are plain text~~ — Fixed: uses `writeJSON()`
-- ~~B7. Burning invite codes on no-op joins~~ — Fixed: already-in-household check
-- ~~B9. No PWA manifest~~ — Fixed: `manifest.json` created, linked in `index.html`
-- ~~B10. Clearing list compacts departments instead of empty state~~ — Fixed: `?all=true` param for full clear
-
----
-
-## Learning Loops — 5-Level Intelligence System (Product Team + CEO Panel, March 2026)
-
-> Full strategy document: `LEARNING_LOOPS_STRATEGY.md`. Designed by product team convene (7 roles) and validated by 6 unicorn CEO panel. Goal: make Penny smarter every day across 5 nested levels.
-
-### Architecture Overview
-
-| Level | Learning Unit | Core Question | Status |
-|-------|--------------|---------------|--------|
-| **1. Individual** | Single user | "What does THIS person want?" | **In Progress** — signals, learnings, batch processing shipped |
-| **2. Household** | Shared group | "How does this household coordinate?" | **In Progress** — coordination score in processLearnings |
-| **3. Brand** | Advertiser | "What makes a swap succeed?" | **In Progress** — brand performance metrics in processLearnings |
-| **4. Location** | Store/region | "What's available and at what price WHERE?" | Planned — requires receipt data at scale |
-| **5. Business** | Platform | "What makes the marketplace healthy?" | **In Progress** — business_metrics_daily |
-
-### Foundation (Shipped)
-
-- [x] `user_signals` table — captures behavioral events (swap accept/decline, item adds)
-- [x] `penny_learnings` table — scope-based knowledge store with confidence scores
-- [x] `store_prices` table — crowdsourced price data from receipts
-- [x] `recordSignal()` — async signal capture on swap and list events
-- [x] `processLearnings()` — 6-hour batch: shopping frequency, price sensitivity, preferred day, household coordination, brand performance, store price levels
-- [x] `GET /api/penny/insights` — returns accumulated learnings
-- [x] Collect-then-write pattern for SQLite safety
-
-### L1: Individual Learning (Current Sprint)
-
-- [x] Shopping frequency pattern (daily/frequent/weekly/occasional)
-- [x] Price sensitivity from swap behavior (high/moderate/low)
-- [x] Preferred shopping day (most active day)
-- [x] **Dietary profile** — user_dietary_profiles table, GET/PATCH /api/preferences, allergen hard-filter on swaps
-- [x] **Penny context enrichment** — inject learned preferences into Penny's Claude system prompt
-- [x] **Preference reset** — DELETE /api/preferences/reset (right to forget)
-- [x] **Structured decline reasons** — decline_reason column on swap_events, captured on decline
-- [x] **Repurchase cycle detection** — "You buy milk every 7 days" from list + modification patterns
-- [x] **"Penny Knows" insights card** — shows learned preferences in Penny settings, with close button
-
-### L2: Household Learning
-
-- [x] Household coordination score (high/medium/low)
-- [x] Active member tracking
-- [x] **Household dietary union** — merged allergens across all members, GET /api/household/dietary
-- [x] **Duplicate purchase prevention** — alert when 2 members add same item within 4 hours
-- [x] **Repurchase nudge** — GET /api/penny/nudges returns items due for restock based on cycle detection
-- [x] **Shopping role detection** — classifies household members as primary_shopper/list_builder/occasional
-
-### L3: Brand Learning
-
-- [x] Brand accept rate tracking
-- [x] Brand performance classification (strong/average/weak)
-- [x] **Deal performance daily** — daily aggregation of impressions/accepts/declines per deal
-- [x] **Segment analysis** — processSegmentAnalysis() + GET /api/admin/segment-analysis
-- [x] **Category-level insights** — GET /api/admin/category-insights with top decline reasons per category
-- [x] **"Optimize This Deal" recommendations** — GET /brand/optimize/{id} rule-based actionable recommendations
-- [x] **Brand portal deep dive UI** — BrandDealDeepDive component with performance chart, decline reasons, optimization recommendations
-
-### L4: Location Learning (Phase 3 — Requires Receipt Scale)
-
-- [x] Store directory from receipt data ✅ `stores` table + `upsertStore()` + `GET /api/stores` with search/chain filter
-- [x] Per-store product pricing (moving averages) ✅ `GET /api/stores/{id}/price-averages` with product/brand filters, AVG/MIN/MAX/count
-- [x] Store-aware swap card pricing ("At YOUR Kroger: $3.48") ✅ `getStorePrice()` + `getUserActiveStoreID()` enrich swap cards with real store prices and store name
-- [x] Regional swap performance aggregation ✅ `GET /api/admin/regional-swaps` — offered/accepted/declined by state, admin-only
-- [x] Price comparison across user's stores ✅ `GET /api/price-compare?product=&brand=` — compare prices across all stores, sorted cheapest first
-
-### L5: Business Learning
-
-- [x] **Daily business metrics snapshot** — DAU/WAU/MAU, swap funnel, revenue, brand health
-- [x] **Cohort retention analysis** — weekly cohorts, GET /api/admin/cohort-analysis
-- [x] **Churn prediction signals** — days_inactive, decline_streak, swap_fatigue, list_abandonment
-- [x] **Marketplace health index** — daily supply/demand/balance/concentration scoring, GET /api/admin/marketplace-health
-- [x] **Enhanced admin dashboard** — business metrics sparkline, churn risk list, cohort retention table, marketplace health display
-
-### Privacy & Safety Requirements
-
-- "Learn from my choices" toggle gates ALL learning — users with this OFF get zero tracking
-- Preference reset hard-deletes all learning data (not soft-delete)
-- Allergen filtering is a SAFETY feature — zero tolerance, hard-filter before any swap suggestion
-- Brand-level aggregates require min 5 users per cohort (no de-anonymization)
-- All learning tables have user_id FK for cascading delete (CCPA/GDPR readiness)
-
----
-
-## CEO Panel Strategic Recommendations (March 2026)
-
-> 6 unicorn CEO/founders reviewed the learning loop strategy. Full analysis in `LEARNING_LOOPS_STRATEGY.md`.
-> Key insight: **Thriftly's long-term value is in the data generated by swap interactions, not the swap fee itself.**
-
-### Tier 1: Quick Wins (immediate revenue impact)
-
-- [x] **Swap interaction enrichment** — `time_to_action_ms`, `why_tapped` on swap_events
-- [x] **Category taxonomy** — 92 grocery categories across 14 parent groups, auto-categorization, `GET /api/categories`
 - [x] **Category-tiered swap pricing** — $1.00 (economy) / $1.50 (standard) / $2.50 (premium) per parent category, enforced in deal creation with `getCategoryPricingTier()`, `GET /brand/pricing-tiers`
-- [x] **Household savings visibility** — `swap_savings_cents` on list_items, green badge in frontend
 
-### Tier 2: Medium-term bets (significant revenue within 90 days)
-
-- [x] **Competitive Swap Intel panel** — `GET /brand/competitive-intel` with per-deal acceptance rate, category rank, competing deals, category summary
-- [x] **User preference predictor** — per-user acceptance rate by category+brand, confidence-weighted blending, auto-suppression of low-probability swaps
-- [x] **Organic swap propagation tracking** — `swap_propagations` table, daily detection of household brand adoption, admin endpoint
-- [x] **Store data schema** — `stores` + `store_prices` tables, search/filter API, admin stats, linked to receipts + trips
-
-### Tier 3: Long-term moats (transformative revenue within 12 months)
-
-- [x] **Category intelligence subscriptions** — `GET /brand/category-report/{category}` with free/premium tier gating, brand_subscriptions table
-- [x] **Predictive category alerts** — rising star, declining brand, and category heating detection via `processCategoryAlerts()`, dual admin/brand access
-- [x] **Dynamic auction pricing** — brands bid for swap slots when competing in same category ✅ done: bid score = discount × predicted acceptance, highest wins, losers logged as 'outbid'
-
-### Unanimous Panel Recommendations
-
-1. Better targeting first, then more volume — acceptance rate is the north star
-2. Competitive Swap Intel is the killer B2B acquisition feature
-3. Receipt data unlocks store-level intelligence (more strategic than just attribution)
-4. Household is the atomic unit — track MAH (Monthly Active Households), not just MAU
-5. Never let brands control Penny's voice — brand copy = guardrails, not scripts
-
----
-
-## Buy-vs-Build — Scope Reduction (March 2026 VC Panel Review)
-
-> Evaluated by a panel of 6 unicorn VCs. Full analysis in `pitch deck/Buy-vs-Build-Evaluation.docx`.
-> Goal: get commodity infrastructure off the founder's plate so all build time goes to swap economics.
-
-### BUY NOW — Replace with off-the-shelf
+#### From Buy-vs-Build, BUY NOW
 
 | Area | Current State | Replace With | Effort | Saves | Cost |
 |------|--------------|-------------|--------|-------|------|
-| ~~**Error monitoring**~~ | ~~log.Printf() only~~ | **Sentry** ✅ Done | — | — | $0 |
-| ~~**Internal analytics**~~ | ~~custom SQL~~ | **PostHog** ✅ Done | — | — | $0 |
 | **Brand reporting (M9)** | Not built (1-2 week estimate) | **Metabase OSS** on Railway | Half day | M9 entirely | $5/mo |
-| ~~**Real-time sync (R4)**~~ | ~~Polling~~ | **SSE (built-in)** ✅ Done | — | — | $0 |
-| **Auth system** | ~500 LOC custom (4 auth methods) | **Clerk** free tier (10K MAU) | 3-5 days | Auth maintenance burden | $0 |
 
-### BUY LATER — When Phase 3 starts
+#### BUY LATER — When Phase 3 starts
 
 | Area | Current State | Replace With | Effort | Cost |
 |------|--------------|-------------|--------|------|
@@ -963,128 +1195,22 @@ Break-even math:
 
 > Veryfi replaces the Textract OCR layer only. Fraud detection, perceptual hashing, swap verification, and evidence retention are still custom-built.
 
-### KEEP BUILDING — Core IP, never outsource
-
-| Area | Why |
-|------|-----|
-| **Penny AI brain** (penny.go) | Claude integration for parsing, suggestions, personality — the soul of the product |
-| **Swap marketplace** (handlers_list.go) | Deal matching, suppression, budget tracking, rebate ledger — the business model |
-| **Brand portal** (M4) | Self-serve brand UX is the product for B2B side (use Metabase for analytics layer underneath) |
-| **Competitive Swap Intel** | The FOMO engine — custom view even if rest of brand dashboard is Metabase |
-
-### NOT Databricks
-
-Databricks is enterprise data lakehouse tooling ($10K+/yr, requires a data engineer). PostHog + Metabase covers all analytics and reporting needs through $5M ARR for $0-5/mo.
-
-### Total scope reclaimed: ~5-7 weeks of build time + ongoing maintenance
-
----
-
-## R6. Codebase Refactor
-
-> **Goal:** Improve maintainability, reduce cognitive load, and prepare the codebase for scale — without changing any user-facing behavior or API contracts.
-
-### Backend Refactor
-- [x] **Split monolithic Go files** — Extracted `handlers_logo.go` (logo proxy, cache, placeholder, brands) and `handlers_swap.go` (deal matching, auction) from `handlers_list.go` (2216→1597 lines). ✅ Done
-- [x] **Extract middleware** — Already composable: `requireSession()`, `requireAdmin()` (auth gating), `checkRateLimit()`, `checkRateLimitBucket()` (rate limiting), panic recovery + Sentry + security headers (top-level wrapper in server.go). ✅ Already done
-- [x] **Introduce request/response types** — Extracted 22 anonymous structs into named types in `models.go` (GoogleAuthRequest, EmailLoginRequest, ParseAndAddRequest, ListEditRequest, BrandResolveRequest, FeedbackSubmitRequest, SavedListCreateRequest, etc.) ✅ Done
-- [x] **Database query consolidation** — Extracted `getUserHouseholdID()` helper (8 inline queries → 1 helper). Consolidated swap event triple-COUNT patterns into single queries with CASE WHEN across handlers_brand.go, handlers_admin.go, handlers_metrics.go, handlers_learning.go. Replaced N+1 deal stats query in getBrandDeals with batched GROUP BY. ✅ Done
-- [x] **Error handling consistency** — Standardize error responses. ✅ Done: all production handlers use `writeJSON()`. Only 2 acceptable `http.Error` calls remain (HTML 404 in serveWithOGTags, panic recovery middleware).
-
-### Frontend Refactor
-- [x] **Extract screens** — 15 screens extracted into separate component files (Phone, Code, Email*, Profile, Help, Share, Admin, Penny, Earnings, Receipts, SharedList, etc.). Home screen remains in App.tsx due to heavy state coupling.
-- [x] **Code splitting** — 12 screens lazy-loaded via React.lazy for faster initial load (740→486KB main bundle).
-- [x] **Extract inline styles** — Shared style utilities (`layout`, `buttons`, `text`, `containers`) added to `styles.ts`. Applied across 14 components (App.tsx, ItemRow, PennyBar, ReviewSheet, SwapCard, ItemEditSheet, NavigationMenu, DoneSummaryModal, PostSwapShareCard, EarningsScreen, ConfirmModal, JoinPrompt, auth screens, FeedbackWidget, WrappedCard). ✅ Done
-- [x] **State management (partial)** — Extracted `useToast`, `useConfirmModal`, `useKeyboardOpen` hooks into `hooks/` directory. Remaining: `useAuth`, `useList`, `useSwaps` (deeply coupled, diminishing returns).
-- [x] **API layer** — Extracted `fetchAPI`, `fetchAction`, `postJSON`, `patchJSON` into `api.ts` with generic types and configurable session expiry handler. Eliminated fetchAPI prop drilling from 9 components.
-- [x] **Component library** — Shared UI primitives extracted: StatusBadge (5 semantic variants + bordered mode), SectionHeader, plus `buttons.primary`/`buttons.destructive`/`buttons.icon`/`buttons.pill` style objects in styles.ts for consistent button styling. ✅ Done
-
-### Testing Refactor
-- [x] **Test helpers** — Already well-organized: `loginUser()` (521 uses), `createListItem()`, `doRequest()`, `parseJSON()`, `getSessionCookie()`, `doSMSRequest()`, `doEmailRequest()`, `createTestDeal()`, `setupEarningsTestData()`. ✅ Already good.
-- [x] **Test organization** — Split `main_test.go` (22K lines, 943 tests) into 12 domain-specific files: `auth_test.go`, `list_test.go`, `swap_test.go`, `receipt_test.go`, `saved_lists_test.go`, `settings_test.go`, `penny_test.go`, `brand_portal_test.go`, `admin_test.go`, `webhook_test.go`, `test_helpers_test.go`. ✅ Done
-
-### Priority & Timing
-This is a **P2** initiative — do incrementally between feature sprints, not as a dedicated sprint. Each refactor PR should be small, tested, and shippable independently.
-
----
-
-## R7. UX Overhaul
-
-> **Goal:** Elevate the user experience from functional MVP to polished consumer app. Address rough edges, inconsistencies, and missing polish identified through user testing and founder feedback.
-
-### Visual Design
-- **Design system** — Establish a formal design system: color palette, typography scale, spacing scale, shadow/elevation levels, border radii. Partially done: CSS variables for all semantic colors (brand, bg, text, border, surface, error, success, warning, info, neutral-bg), light/dark theme, border radius scale, shadow scale, z-index scale, animation durations in styles.ts.
-- [x] **Dark mode** (REMOVED 2026-11-04, owner decision: Groflo is light only) — was a user-togglable dark mode. Panel consensus: 5/7 want it, especially for late-night grocery planning. ✅ Done: CSS variables, dark/light toggle in profile
-- [x] **Loading states** — Skeleton loaders for list (shimmer animation). ✅ Done: home screen skeleton loaders
-- [x] **Empty states** — Improved empty states with illustrations and CTAs: SharedListScreen (emoji + context message), EarningsScreen (CTA to navigate to list). ✅ Done
-- [x] **Error states** — ErrorBoundary with reload CTA, offline detection banner, optimistic rollback with error toasts. ✅ Done
-
-### Navigation & Information Architecture
-- [x] **Bottom tab bar** — Persistent bottom tabs (List, Penny, Share, Profile). ✅ Done: BottomTabBar component with swap count badge
-- [x] **Screen transitions** — Slide/fade transitions between screens. ✅ Done: ScreenTransition component with fade, slide-in, slide-out, reduced-motion support
-- [x] **Deep linking** — Direct URLs to specific screens with pushState/popState routing. ✅ Done: SCREEN_PATHS mapping
-
-### Interaction Polish
-- [x] **Pull-to-refresh** — On list screen with touch gesture detection. ✅ Done
-- [x] **Swipe gestures** — Swipe-to-delete on list items with red delete reveal, 80px threshold, haptic feedback, optimistic delete with rollback. ✅ Done
-- [x] **Keyboard shortcuts** — Escape closes modals/sheets, Enter to send. ✅ Done
-- [x] **Optimistic updates** — Toggle, delete, edit, claim, urgent, and clear all use optimistic updates with rollback on failure. ✅ Done
-- [x] **Offline detection** — Banner when offline, auto-refresh on reconnect and visibility change. ✅ Done (full offline caching still pending)
-
-### Penny Personality
-- [x] **Richer animations** — Penny avatar expressions (happy, thinking, excited) based on context. ✅ Done: PennyAvatar `mood` prop with CSS animations (pulse for thinking, glow for happy, bounce for excited), prefers-reduced-motion respected, wired in PennyBar (thinking state during typing).
-- [x] **Contextual suggestions** — Time-of-day greetings, weekend-specific messages, repurchase nudges, idle nudges. ✅ Done
-- [x] **Celebration moments** — Confetti on first swap, "You're done!" overlay with savings total, fireworks on all-done, haptic feedback on department completion. ✅ Done. *Superseded (owner decision, prototype v2, lane swap-ux):* one interruption at a time on Home; confetti, the done overlay, the first-swap line, the post-swap share card, the NPS-on-open modal and the milestone modal are removed (NPS now asks after a receipt; Wrapped is a link on Savings). Penny's line carries milestones.
-
-### Accessibility
-- [x] **Screen reader audit** — Full VoiceOver/TalkBack walkthrough of every screen. All interactive elements have aria-labels, all modals/sheets have focus traps and role/aria-modal, skip navigation link, main landmark, contextual aria-labels throughout. No icon-only buttons without labels, no unlabeled inputs, no clickable divs without role/tabIndex. ✅ Done
-- [x] **Reduced motion** — `prefers-reduced-motion` respected in screen transitions. ✅ Done
-- [x] **Font scaling** — rem-based font scale (FONT_2XS through FONT_3XL) in styles.ts. All user-facing components + App.tsx converted from px to rem (456→149 occurrences, remaining are admin-only views + decorative emoji sizing). ✅ Done
-- [x] **Color contrast** — WCAG AAA compliance for text colors. ✅ Done: text-secondary 7.23:1, text-tertiary 4.58:1 (AA), info/warning darkened, dark theme brand/tertiary/info improved. All primary text meets AAA; secondary/tertiary meet AA minimum.
-
-### Performance
-- [x] **Code splitting** — 12 screens lazy-loaded via React.lazy, main bundle 740→486KB. ✅ Done
-- [x] **Vendor chunking** — React/ReactDOM in separate cacheable chunk (140KB). ✅ Done
-- [x] **Immutable cache headers** — Hashed static assets get 1-year Cache-Control immutable. ✅ Done
-- [x] **Chunk preloading** — Adjacent tab screens preloaded via requestIdleCallback after home loads. ✅ Done
-
-### Priority & Timing
-This is a **P1** initiative — should be planned as a dedicated sprint (or spread across 2 sprints) after core revenue features stabilize. The bottom tab bar and design system are highest-impact items.
-
----
-
-## Nice-to-Have (Low Priority — May Revisit)
+#### From Nice-to-Have
 
 - **M10. Shopper-to-Brand Lead Generation** — Post-swap opt-in "Want a coupon from [Brand]?" prompt. $3-5 per consented lead. Consent-driven, not intrusive. Second revenue stream — revisit after core swap economics are proven.
-- **Cloudflare CDN** — Free tier in front of Railway. No code changes needed. Setup: point DNS to Cloudflare, SSL "Full (strict)", cache static assets. Instant perf + security win. ~30 min of config.
-- [x] **Savings Share Card** — Canvas-based shareable PNG (1080x1350 Instagram portrait) showing monthly savings, swap stats, branding. Uses Web Share API with file on mobile, downloads on desktop. ✅ Done
 - **Swap Recommendation Engine** — ML-based swap suggestions based on user purchase history. Requires receipt data (M7) at scale. Phase 4+.
 - **Multi-level Guild** — Extend Guild earnings beyond direct referrals (2-level, 3-level). Requires careful MLM smell-test UX. Phase 4+.
 - **Groflo Coupon Integration** — Pull deals from Groflo's coupon repository as a supply source for Penny Swaps. Currently deals are manually seeded; Groflo API integration automates supply. Phase 4+.
 - **Tod/Scout AI Outreach** — Automated LinkedIn outreach to CPG brand managers using wattdata.ai's 580M contact records + Scout's social graph. Not needed while Andy does founder-led sales. Revisit at 50+ brands.
 - **PopSavings.com Collaboration** — Tim Connors' parallel project with similar swap mechanics. Potential deal inventory sharing or product merge. Revisit after proving Thriftly's swap model independently.
 
----
-
-## Future (On Roadmap — Distant)
+#### From Future
 
 - **M8. PennyWallet + Guild Payouts** — Wallet tracking swap savings + Guild referral revenue (30% of swap revenue from referral tree; the 30% share was removed by owner decision 2026-11-05). Payouts via Stripe Connect. Requires significant infrastructure (Stripe Connect, ACH, wallet UI, guild_tree). **Revisit at $5K MRR.** For now, track Guild earnings as points/credits redeemable against Thriftly features (avoids money-transmitter complexity).
 - **Native iOS + Android apps (Capacitor thin client)** — Wrap existing React SPA in native WebView using Capacitor. No rewrite needed — single codebase ships to App Store + Google Play. Unlocks push notifications, offline mode, camera access for receipts, and App Store distribution/trust. Product team consensus: L-sized (4-6 weeks), gate behind $5K MRR / PMF. Three focus group panels (21 participants) confirmed: App Store presence = trust signal (especially for skeptics/non-tech users), offline access is the killer justification, push notifications are the #1 requested feature (4/7 in two panels). Bridge with PWA improvements (service worker caching, web push) in the interim. Keep web app fully functional — don't kill the website. Consider Capacitor plugins: `@capacitor/push-notifications`, `@capacitor/camera`, `@capacitor/filesystem` for offline. Apple Sign-In required for App Store submission (see separate entry below).
-- **F12: Brand Market Intelligence Dashboard** — Show brands aggregated, anonymized demand signals from consumer shopping lists. "Shoppers added [Ketchup] 340 times this week. Top brands: Heinz (180), Hunt's (90), Primal Kitchen (42), Other (28)." Each row has a "Make Offer" button that pre-fills the create deal form with competitor product and category. Passes Gate 3 (demand signals = core data flywheel for B2B). Requires privacy review — aggregate counts only, no PII, minimum threshold (e.g., 10+ adds before showing). Size L, P2.
 - **F17: Affiliate Deal Share Links** — When a brand creates a deal, generate a shareable link (e.g., `thrift.ly/d/abc123?ref=brand_user_42`) that the brand can distribute via Klaviyo, email, or social. When a consumer signs up or accepts a deal through that link, the referrer gets affiliate credit. Integrates with existing referral system. Enables brands to leverage their existing customer base for distribution. Needs attribution model design and payout terms. Size M, P3.
 - **Enterprise Brand Portal** — Multi-user team accounts, SSO, invoicing (not credit card), geographic targeting, demographic targeting, API access. Required for P&G-tier brands. Target: after 50+ paying brands.
 - **Apple Sign-In** — Required for iOS App Store submission if app offers other social logins. Add when native iOS app ships.
 - **Call Penny (Voice)** — Let users call Penny's phone number and interact via voice. Requires Twilio Voice + speech-to-text + text-to-speech integration. Would enable hands-free list management while driving or cooking.
 - **Kroger API Integration** — Connect to Kroger's API for real-time pricing, product availability, and online ordering. Enables price-aware suggestions, store-specific stock checks, and "add to Kroger cart" from the list. Requires Kroger Developer Portal partnership.
 - **Walmart API Integration** — Connect to Walmart's Open API for pricing, availability, and cart integration. Similar benefits to Kroger: price comparisons, stock checks, and direct ordering. Would unlock price comparison across retailers when combined with Kroger.
-
----
-
-## Not In Scope (Explicitly Deferred)
-
-- **Postgres migration** — SQLite is correct until ~200 DAU or funding. See architect review.
-- **Horizontal scaling** — Single instance is fine for current scale. Blocked by SQLite anyway.
-- **Recipe parsing / meal planning** — Adjacent feature, not core to grocery list MVP.
-- **Store price comparison** — **ADR:** For Swap MVP, savings are shown as "estimated savings based on national average price. Your store's price may vary." We accept this risk for v0. Store-specific pricing is Phase 3+ via Kroger/Walmart API integration. Focus group consensus (6/6) was that national average pricing = trust collapse, but launching with a disclosure is acceptable for proving the swap mechanism.
-- **Push notifications** — Reopened 2026-12-13 (owner decision): household web push shipped with two opt-in nudges only (DEPLOYMENT.md "Household nudges"). Anything beyond those two, including marketing pushes, stays out of scope. Revisit native push with native apps (Future).
-- **Monorepo consolidation** — Evaluated merging thrift.ly (Netlify) and vibeflourishing into pennyai repo. Decision: **keep separate.** Reasons: different deploy targets (Netlify vs Railway), different dependency versions (React 19 vs 18), different deploy cadences, shared components are theoretical not actual, and monorepo overhead is a distraction pre-PMF. Revisit only if shared component reuse becomes a real bottleneck.
