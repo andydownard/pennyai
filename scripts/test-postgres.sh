@@ -2,17 +2,23 @@
 # Runs the whole Go suite (PostgreSQL is the only test database) in parallel chunks
 # so one panicking test cannot hide the rest.
 #
-#   scripts/test-postgres.sh [outdir]
+#   scripts/test-postgres.sh [parentdir]
 #
 # Needs a local server where the current user may CREATE DATABASE. Override the
-# admin URL with TEST_DATABASE_URL. Results land in <outdir>/all.log and
-# <outdir>/fails.txt; exit status is non-zero if any test failed, any chunk panicked, or any
-# chunk did not exit 0 (<outdir>/chunk_xx.rc holds each chunk's status).
+# admin URL with TEST_DATABASE_URL. Results land in a new folder
+# <parentdir>/test-postgres.XXXXXX (all.log, fails.txt; the summary line names it); exit
+# status is non-zero if any test failed, any chunk panicked, or any chunk did not exit 0
+# (chunk_xx.rc holds each chunk's status).
 set -u
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
-OUT="${1:-$(mktemp -d)}"
+# Results go in a fresh child folder of the one given (or of $TMPDIR). Nothing already in
+# the given folder is touched: the script never deletes a folder it did not make.
+PARENT="${1:-${TMPDIR:-/tmp}}"
+mkdir -p "$PARENT" || exit 2
+# Absolute, so a relative folder stays the caller's after the script changes into the repo.
+PARENT="$(cd "$PARENT" && pwd)" || exit 2
+OUT="$(mktemp -d "$PARENT/test-postgres.XXXXXX")" || exit 2
 export TEST_DATABASE_URL="${TEST_DATABASE_URL:-postgres://localhost:5432/postgres?sslmode=disable}"
-rm -rf "$OUT"; mkdir -p "$OUT"
 cd "$REPO" && go test -c -o "$OUT/suite.test" . || exit 2
 "$OUT/suite.test" -test.list '.*' | grep '^Test' > "$OUT/all.txt"
 split -l 60 "$OUT/all.txt" "$OUT/chunk_"

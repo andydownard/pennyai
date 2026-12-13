@@ -2,9 +2,11 @@ package main
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"database/sql"
-	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -24,10 +26,28 @@ var (
 // githubHTTPClient has a 10-second timeout to avoid goroutine leaks if GitHub hangs.
 var githubHTTPClient = &http.Client{Timeout: 10 * time.Second}
 
-// ownerFeedbackRepoHeader is the description written at the top of
-// MUST_HAVES.md and CONSIDER_FOR_ROADMAP.md when the admin feedback path
-// creates them. It claims no authority over CLAUDE.md.
-const ownerFeedbackRepoHeader = "Requests submitted by the owner through the feedback form. CLAUDE.md and current code win over anything here."
+// insertFeedbackOnce saves one feedback row in table (feedback_requests or
+// brand_feedback_requests; senderCol names its sender column). The same text, type and
+// urgency from the same sender is a replay: the unique dedupe_key makes the insert a no-op
+// and the existing row's id comes back with isNew false, so the caller opens no second
+// issue. Atomic: two identical requests at once still make one row.
+func insertFeedbackOnce(db *PGDB, table, senderCol string, sender any, body, typ, urgency string) (id int64, isNew bool, err error) {
+	sum := sha256.Sum256([]byte(fmt.Sprint(sender) + "\x00" + typ + "\x00" + urgency + "\x00" + body))
+	key := hex.EncodeToString(sum[:])
+	err = db.QueryRow(
+		"INSERT INTO "+table+" ("+senderCol+", body, type, urgency, dedupe_key) VALUES (?, ?, ?, ?, ?) "+
+			"ON CONFLICT (dedupe_key) WHERE dedupe_key IS NOT NULL DO NOTHING RETURNING id",
+		sender, body, typ, urgency, key,
+	).Scan(&id)
+	if err == nil {
+		return id, true, nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return 0, false, err
+	}
+	err = db.QueryRow("SELECT id FROM "+table+" WHERE dedupe_key = ?", key).Scan(&id)
+	return id, false, err
+}
 
 // requireFeedbackUser checks for a valid session and feedback privileges (admins only).
 func (s *Server) requireFeedbackUser(w http.ResponseWriter, r *http.Request) (Session, bool) {
@@ -100,33 +120,22 @@ func (s *Server) handleFeedback(w http.ResponseWriter, r *http.Request) {
 		req.Urgency = "normal"
 	}
 
-	result, err := s.db.Exec(
-		"INSERT INTO feedback_requests (user_id, body, type, urgency) VALUES (?, ?, ?, ?)",
-		session.UserID, req.Body, req.Type, req.Urgency,
-	)
+	id, isNew, err := insertFeedbackOnce(s.db, "feedback_requests", "user_id", session.UserID, req.Body, req.Type, req.Urgency)
 	if err != nil {
 		dbError(w, err, "Failed to save feedback")
 		return
 	}
 
-	id, _ := result.LastInsertId()
-	log.Printf("[feedback] user %s submitted %s (%s): %.60s...", session.UserID, req.Type, req.Urgency, req.Body)
-
-	// Create GitHub issue asynchronously
-	safeGo("createGitHubIssue", func() { s.createGitHubIssue(id, req.Type, req.Urgency, req.Body) })
-
-	// Write to repo markdown files so Claude Code sees it on next session
-	if req.Urgency == "critical" || req.Urgency == "high" {
-		safeGo("appendToRepoFile", func() {
-			s.appendToRepoFile("MUST_HAVES.md", req.Body, req.Urgency, "Must-Have Requirements", ownerFeedbackRepoHeader)
-		})
-	} else {
-		safeGo("appendToRepoFile", func() {
-			s.appendToRepoFile("CONSIDER_FOR_ROADMAP.md", req.Body, req.Urgency, "Consider for Roadmap", ownerFeedbackRepoHeader)
-		})
+	status := http.StatusOK // a replay: same row, no second issue
+	if isNew {
+		status = http.StatusCreated
+		log.Printf("[feedback] user %s submitted %s (%s): %.60s...", session.UserID, req.Type, req.Urgency, req.Body)
+		// Create GitHub issue asynchronously. Feedback is kept in the database and filed as an
+		// issue for triage; it is never committed to the repository (FIX_LIST row 2).
+		safeGo("createGitHubIssue", func() { s.createGitHubIssue(id, req.Type, req.Urgency, req.Body) })
 	}
 
-	writeJSON(w, http.StatusCreated, map[string]interface{}{
+	writeJSON(w, status, map[string]interface{}{
 		"id":      id,
 		"success": true,
 		"message": fmt.Sprintf("Feedback #%d submitted. Urgency and context will inform priority.", id),
@@ -217,97 +226,6 @@ func (s *Server) postGitHubIssue(title, body string, labels []string) (ghIssueRe
 	var result ghIssueResult
 	json.Unmarshal(respBody, &result)
 	return result, true
-}
-
-// appendToRepoFile writes feedback to a markdown file in the repo via GitHub API.
-func (s *Server) appendToRepoFile(filePath, body, urgency, title, description string) {
-	if s.config.GitHubPAT == "" || s.config.GitHubRepo == "" {
-		log.Printf("[feedback] skipping %s update: no GitHub config", filePath)
-		return
-	}
-
-	apiURL := fmt.Sprintf("https://api.github.com/repos/%s/contents/%s", s.config.GitHubRepo, filePath)
-
-	getReq, err := http.NewRequest("GET", apiURL, nil)
-	if err != nil {
-		log.Printf("[feedback] failed to create GET request for %s: %v", filePath, err)
-		return
-	}
-	getReq.Header.Set("Authorization", "Bearer "+s.config.GitHubPAT)
-	getReq.Header.Set("Accept", "application/vnd.github+json")
-
-	resp, err := githubHTTPClient.Do(getReq)
-	if err != nil {
-		log.Printf("[feedback] failed to fetch %s: %v", filePath, err)
-		return
-	}
-	defer resp.Body.Close()
-	respBody, _ := io.ReadAll(resp.Body)
-
-	var existingContent string
-	var sha string
-
-	if resp.StatusCode == 200 {
-		var fileResp struct {
-			Content string `json:"content"`
-			SHA     string `json:"sha"`
-		}
-		if err := json.Unmarshal(respBody, &fileResp); err == nil {
-			sha = fileResp.SHA
-			s2 := strings.ReplaceAll(fileResp.Content, "\n", "")
-			decoded, err := base64.StdEncoding.DecodeString(s2)
-			if err == nil {
-				existingContent = string(decoded)
-			}
-		}
-	}
-
-	timestamp := time.Now().UTC().Format("2006-01-02 15:04 UTC")
-	priorityLabel := strings.ToUpper(urgency)
-	newEntry := fmt.Sprintf("\n## [%s] %s\n%s\n_Submitted: %s_\n", priorityLabel, timestamp, body, timestamp)
-
-	var newContent string
-	if existingContent == "" {
-		newContent = fmt.Sprintf("# %s\n\n%s\n%s", title, description, newEntry)
-	} else {
-		newContent = existingContent + newEntry
-	}
-
-	encoded := base64.StdEncoding.EncodeToString([]byte(newContent))
-	commitMsg := fmt.Sprintf("feat: add %s item (%s)", filePath, urgency)
-
-	updatePayload := map[string]interface{}{
-		"message": commitMsg,
-		"content": encoded,
-	}
-	if sha != "" {
-		updatePayload["sha"] = sha
-	}
-
-	payloadBytes, _ := json.Marshal(updatePayload)
-	putReq, err := http.NewRequest("PUT", apiURL, bytes.NewReader(payloadBytes))
-	if err != nil {
-		log.Printf("[feedback] failed to create PUT request for %s: %v", filePath, err)
-		return
-	}
-	putReq.Header.Set("Authorization", "Bearer "+s.config.GitHubPAT)
-	putReq.Header.Set("Accept", "application/vnd.github+json")
-	putReq.Header.Set("Content-Type", "application/json")
-
-	putResp, err := githubHTTPClient.Do(putReq)
-	if err != nil {
-		log.Printf("[feedback] failed to update %s: %v", filePath, err)
-		return
-	}
-	defer putResp.Body.Close()
-	putBody, _ := io.ReadAll(putResp.Body)
-
-	if putResp.StatusCode >= 300 {
-		log.Printf("[feedback] GitHub API returned %d updating %s: %s", putResp.StatusCode, filePath, string(putBody))
-		return
-	}
-
-	log.Printf("[feedback] updated %s with %s requirement", filePath, urgency)
 }
 
 // handleFeedbackList handles GET /api/feedback — list my own feedback submissions.
