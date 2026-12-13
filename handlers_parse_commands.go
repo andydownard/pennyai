@@ -316,7 +316,8 @@ func (s *Server) buildSlowPathResponse(session Session, text string, hhIDs []str
 			for _, existing := range currentItems {
 				if strings.EqualFold(existing.Name, p.Name) || strings.EqualFold(existing.Brand+" "+existing.Name, p.Name) {
 					delArgs := append([]interface{}{existing.ID}, whereArgs...)
-					if _, err := s.db.Exec("DELETE FROM list_items WHERE id = ? AND "+whereClause, delArgs...); err != nil {
+					// Saves the trip for a swapped item in the same transaction.
+					if _, err := s.deleteListItemsSavingTrip(session.UserID, "DELETE FROM list_items WHERE id = ? AND "+whereClause, delArgs...); err != nil {
 						log.Printf("[parse] remove item error: %v", err)
 					}
 					resp.Removed = append(resp.Removed, existing)

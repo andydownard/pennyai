@@ -509,9 +509,15 @@ func (s *Server) handleReceiptScan(w http.ResponseWriter, session Session, image
 		return
 	}
 
-	if tripID > 0 && !tripVisibleTo(s.db, tripID, session.UserID) {
-		writeNotFound(w, "Trip not found")
+	// A negative trip id is malformed. A trip id the caller cannot use (a
+	// stale one kept on the device) falls back to the current trip rather
+	// than refusing the receipt (Fable re-check item 3).
+	if tripID < 0 {
+		writeBadRequest(w, "Invalid trip")
 		return
+	}
+	if tripID != 0 && !tripVisibleTo(s.db, tripID, session.UserID) {
+		tripID = 0
 	}
 
 	// One upload per image, by its decoded bytes (Gemini re-check item 1):

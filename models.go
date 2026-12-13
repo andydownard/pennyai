@@ -362,6 +362,7 @@ type EarningTransaction struct {
 	State       string `json:"state"`
 	AvailableOn string `json:"available_on"` // checked: when it becomes available
 	ReceiptDue  string `json:"receipt_due"`  // needs_receipt: the receipt deadline, when one is enforced
+	ReviewReceiptID int `json:"review_receipt_id,omitempty"` // needs_ok: the receipt whose line waits for the shopper's OK
 	PaidAt      string `json:"paid_at"`      // paid: when the transfer was confirmed
 	SentTo      string `json:"sent_to"`      // sending/paid: the Venmo username
 	PayoutID    int64  `json:"payout_id"`
@@ -386,6 +387,11 @@ type EarningsResponse struct {
 	// NeedsReceiptCents is accepted swaps still waiting for a receipt (no
 	// receipt claim in yet). The receipt reminder uses only this.
 	NeedsReceiptCents int `json:"needs_receipt_cents"`
+	// NeedsOKCount is accepted swaps whose receipt is in and has a line
+	// waiting for the shopper's OK in the check-item review (state needs_ok);
+	// NeedsOKReceiptID is the receipt to open for the first of them.
+	NeedsOKCount     int `json:"needs_ok_count"`
+	NeedsOKReceiptID int `json:"needs_ok_receipt_id,omitempty"`
 	SendingCents      int                  `json:"sending_cents"`
 	VenmoUsername     string               `json:"venmo_username"`
 	CashoutEnabled    bool                 `json:"cashout_enabled"` // SHOPPER_CASHOUT_ENABLED=1

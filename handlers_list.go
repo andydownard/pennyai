@@ -978,12 +978,14 @@ func (s *Server) handleListDelete(w http.ResponseWriter, r *http.Request, id int
 		query += " AND xmin::text = ?"
 		args = append(args, version)
 	}
-	result, err := s.db.Exec(query, args...)
+	// The delete and the trip snapshot of a swapped item commit together, so
+	// its rebate stays provable (Fable re-check item 5).
+	deleted, err := s.deleteListItemsSavingTrip(session.UserID, query, args...)
 	if err != nil {
 		dbError(w, err, "We couldn't remove that item. Please try again.")
 		return
 	}
-	if rows, _ := result.RowsAffected(); rows == 0 {
+	if deleted == 0 {
 		if _, err := getItemByID(s.db, id, session.UserID); version != "" && err == nil {
 			writeJSON(w, http.StatusConflict, map[string]string{"error": "This item just changed, so it stayed on your list."})
 			return

@@ -8,6 +8,10 @@ export interface EarningsSummary {
   needsReceiptCents: number
   /** Every rebate that counts (for "has anything to claim"). */
   totalCents: number
+  /** Swaps whose receipt is in with a line waiting for the shopper's OK. */
+  needsOkCount: number
+  /** The receipt to open for the first of them (0: none). */
+  needsOkReceiptId: number
 }
 
 /**
@@ -16,12 +20,12 @@ export interface EarningsSummary {
  * availableCents to null so the header never shows a false $0.00 (review #3).
  */
 export function useEarningsSummary(signedIn: boolean, screen: string) {
-  const [summary, setSummary] = useState<EarningsSummary>({ availableCents: null, needsReceiptCents: 0, totalCents: 0 })
+  const [summary, setSummary] = useState<EarningsSummary>({ availableCents: null, needsReceiptCents: 0, totalCents: 0, needsOkCount: 0, needsOkReceiptId: 0 })
 
   const refresh = useCallback(async () => {
     // fetchAPI resolves null on every failure and never rejects.
     const d = await fetchAPI('/api/earnings') as
-      { available_cents?: number; needs_receipt_cents?: number; total_cents?: number } | null
+      { available_cents?: number; needs_receipt_cents?: number; total_cents?: number; needs_ok_count?: number; needs_ok_receipt_id?: number } | null
     if (!d || typeof d.available_cents !== 'number') {
       setSummary(s => ({ ...s, availableCents: null }))
       return
@@ -30,6 +34,9 @@ export function useEarningsSummary(signedIn: boolean, screen: string) {
       availableCents: d.available_cents,
       needsReceiptCents: typeof d.needs_receipt_cents === 'number' ? d.needs_receipt_cents : 0,
       totalCents: typeof d.total_cents === 'number' ? d.total_cents : 0,
+      // Swaps whose receipt is in with a line waiting for the shopper's OK.
+      needsOkCount: typeof d.needs_ok_count === 'number' ? d.needs_ok_count : 0,
+      needsOkReceiptId: typeof d.needs_ok_receipt_id === 'number' ? d.needs_ok_receipt_id : 0,
     })
   }, [])
 

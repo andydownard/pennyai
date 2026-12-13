@@ -155,7 +155,7 @@ describe('receipt review: unsure matches start undecided', () => {
       await waitFor(() => expect(confirmCalls()).toHaveLength(1))
       expect(bodyOf(confirmCalls()[0]).confirmations).toHaveLength(1)
 
-      expect(await screen.findByText(/I found 1 item I'm not sure about/)).toBeInTheDocument()
+      expect(await screen.findByText(/I couldn't read one line clearly/)).toBeInTheDocument()
       expect(yes('Other')).toHaveAttribute('aria-pressed', 'false')
       expect(no('Other')).toHaveAttribute('aria-pressed', 'false')
       expect(save()).toBeDisabled()
@@ -189,14 +189,14 @@ describe('receipt review: unsure matches start undecided', () => {
 
       it('the next receipt opens undecided, even when its lines reuse the same ids', async () => {
         await openTwoReceipts([low(1, 'Bee'), low(2, 'Cee')])
-        await screen.findByText(/I found 2 items/)
+        await screen.findByText(/I couldn't read 2 lines clearly/)
         expect(yes('Bee')).toHaveAttribute('aria-pressed', 'false')
         expect(save()).toBeDisabled()
       })
 
       it('a later submit carries no line id from the receipt she left', async () => {
         await openTwoReceipts([low(11, 'Bee'), low(12, 'Cee')])
-        await screen.findByText(/I found 2 items/)
+        await screen.findByText(/I couldn't read 2 lines clearly/)
         expect(save()).toBeDisabled()
         fireEvent.click(yes('Bee'))
         fireEvent.click(save())
@@ -283,13 +283,13 @@ describe('receipt review: unsure matches start undecided', () => {
   describe('the words', () => {
     it('asks "Did I get them right?" about several unsure lines', async () => {
       await openKroger(twoUnsure())
-      expect(screen.getByText("I found 2 items I'm not sure about. Did I get them right?")).toBeInTheDocument()
+      expect(screen.getByText("I couldn't read 2 lines clearly. For each, tap Yes if it's the item shown, or No if it isn't.")).toBeInTheDocument()
       expect(screen.queryByText(/Can you confirm/)).not.toBeInTheDocument()
     })
 
     it('asks "Did I get it right?" about one', async () => {
       await openKroger([low(1), item(2)])
-      expect(screen.getByText("I found 1 item I'm not sure about. Did I get it right?")).toBeInTheDocument()
+      expect(screen.getByText("I couldn't read one line clearly. Tap Yes if it's the item shown, or No if it isn't.")).toBeInTheDocument()
       expect(screen.queryByText(/Can you confirm/)).not.toBeInTheDocument()
     })
 

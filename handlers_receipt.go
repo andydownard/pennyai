@@ -335,6 +335,16 @@ func (s *Server) verifySwapPurchases(scannerID string, receiptID int) int {
 		receiptID, scannerID).Scan(&rc.StoreName, &rc.TransactionDate); err != nil {
 		return 0
 	}
+	// Brands the app knows: a line naming another one is never proof.
+	if brandRows, err := s.db.Query("SELECT name FROM brands"); err == nil {
+		for brandRows.Next() {
+			var b string
+			if brandRows.Scan(&b) == nil {
+				rc.KnownBrands = append(rc.KnownBrands, b)
+			}
+		}
+		brandRows.Close()
+	}
 
 	verified := 0
 	var claimed []swapCandidate

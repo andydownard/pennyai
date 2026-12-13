@@ -60,6 +60,18 @@ func initReceiptTripSchema(db dbExecer) error {
 	}
 	createIndexIfNotExists(db, "CREATE INDEX IF NOT EXISTS idx_trip_swaps_trip ON trip_swaps(trip_id)")
 	createIndexIfNotExists(db, "CREATE INDEX IF NOT EXISTS idx_trips_household ON trips(household_id)")
+	// The competitor the deal swaps away from: a line naming it is never
+	// proof (Fable re-check item 2).
+	addColumnIfNotExists(db, "trip_swaps", "competitor_product", "TEXT NOT NULL DEFAULT ''")
+
+	// One-time data migrations, each run at most once (Fable item 6).
+	if _, err := db.Exec(`CREATE TABLE IF NOT EXISTS data_migrations (
+			name   TEXT PRIMARY KEY,
+			ran_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+		)`); err != nil {
+		return fmt.Errorf("creating data_migrations table: %w", err)
+	}
+
 	// The stores row of the Store Mode choice, when one has that name.
 	addColumnIfNotExists(db, "trips", "store_id", "INTEGER DEFAULT NULL")
 
@@ -103,6 +115,24 @@ func initReceiptTripSchema(db dbExecer) error {
 	// 2): clearing it snapshots the acceptance like its trigger item.
 	addColumnIfNotExists(db, "swap_events", "added_item_id", "INTEGER DEFAULT NULL")
 
+	// Fable re-check item 6, once: a claim written before the verified-line
+	// matcher (line_proof = 0) whose money has not moved is set aside as
+	// 'superseded', so it never pays on old proof and the new matcher can
+	// prove the acceptance again from its receipt. A claim whose rebate was
+	// paid, verified, issued or ended is left as it is. The marker insert and
+	// the update are one statement, so it runs exactly once.
+	if _, err := db.Exec(`WITH m AS (
+			INSERT INTO data_migrations (name) VALUES ('pr160_supersede_unsettled_legacy_claims')
+			ON CONFLICT DO NOTHING RETURNING name)
+		UPDATE swap_claims sc SET status = 'superseded'
+		WHERE EXISTS (SELECT 1 FROM m)
+		  AND sc.status = 'verified' AND sc.line_proof = 0
+		  AND NOT EXISTS (SELECT 1 FROM brand_transactions bt WHERE bt.swap_event_id = sc.swap_event_id AND bt.type = 'rebate_paid')
+		  AND NOT EXISTS (SELECT 1 FROM swap_rebates sr WHERE sr.swap_event_id = sc.swap_event_id
+		                  AND sr.status IN ('verified', 'issued', 'paid', 'ended'))`); err != nil {
+		log.Printf("[schema] WARNING superseding legacy claims failed: %v", err)
+	}
+
 	// Photo captures: one per user and photo+text within a day (row 31).
 	if _, err := db.Exec(`
 		CREATE TABLE IF NOT EXISTS photo_captures (
@@ -136,6 +166,7 @@ type swapCandidate struct {
 	OwnerID         string // who gets the rebate
 	Brand, Product  string
 	Size            string
+	Competitor      string // the product the deal swaps away from
 	StoreName       string // the trip's store; "" when unknown
 	AcceptedAt      time.Time
 	Deadline        time.Time
@@ -154,7 +185,8 @@ type lineCandidate struct {
 // receiptFacts are the receipt header fields the server extracted.
 type receiptFacts struct {
 	StoreName       string
-	TransactionDate string // YYYY-MM-DD, "" when unknown
+	TransactionDate string   // YYYY-MM-DD, "" when unknown
+	KnownBrands     []string // brand names the app knows (brands table)
 }
 
 // condense lowercases s and keeps letters and digits only, so "Hellmann's
@@ -226,7 +258,7 @@ func productEvidence(raw, product string) int {
 // packSizeRe finds a quantity and unit ("64 fl oz", "18OZ", "12 CT"). The
 // quantity must not follow another digit or a point, so "18OZ" never reads
 // as 8 oz.
-var packSizeRe = regexp.MustCompile(`(?i)(?:^|[^0-9.])(\d+(?:\.\d+)?)\s*(fl\.?\s*oz|oz|lbs?|ct|count|pk|pack|kg|g|ml|l|gal|qt|pt)\b`)
+var packSizeRe = regexp.MustCompile(`(?i)(?:^|[^0-9.])(\d+(?:\.\d+)?)[\s-]*(fl\.?\s*oz|oz|lbs?|ct|count|pk|pack|kg|g|ml|l|gal|qt|pt)\b`)
 
 type packSize struct{ qty, unit string }
 
@@ -298,6 +330,12 @@ func matchSwapLine(sw swapCandidate, ln lineCandidate, rc receiptFacts) (matchVe
 	if ln.PriceCents <= 0 {
 		return matchNone, 0
 	}
+	// A line naming the competitor the deal swaps away from, or another
+	// brand the app knows, is not this product, and no yes makes it one
+	// (Fable re-check item 2).
+	if lineNamesOtherBrand(ln.RawText, sw, rc.KnownBrands) {
+		return matchNone, 0
+	}
 	// The server's own match (a list name or an abbreviation-database entry,
 	// never a review label) counts as evidence once the shopper confirmed it:
 	// "HLMNS MYO" confirmed as "Hellmanns Light Mayo" is that product. Until
@@ -361,6 +399,46 @@ func matchSwapLine(sw swapCandidate, ln lineCandidate, rc receiptFacts) (matchVe
 	return matchReview, 0
 }
 
+// lineNamesOtherBrand reports whether raw names the deal's competitor or a
+// known brand other than the offer's. A brand inside the offer's own brand or
+// product ("Oat" in "Oatly Oat Milk") never counts against it, and names
+// shorter than four letters are ignored ("All").
+func lineNamesOtherBrand(raw string, sw swapCandidate, known []string) bool {
+	text := condense(raw)
+	lineWords := map[string]bool{}
+	for _, w := range words(raw) {
+		lineWords[w] = true
+	}
+	offer := condense(sw.Brand + " " + sw.Product)
+	ob := condense(sw.Brand)
+	names := func(name string) bool {
+		c := condense(name)
+		if len(c) < 4 || strings.Contains(offer, c) || (ob != "" && strings.Contains(c, ob)) {
+			return false
+		}
+		ws := words(name)
+		if len(ws) == 1 {
+			return lineWords[ws[0]]
+		}
+		return strings.Contains(text, c)
+	}
+	if comp := strings.TrimSpace(sw.Competitor); comp != "" {
+		if names(comp) {
+			return true
+		}
+		// The competitor's brand word alone ("SKIPPY CRMY PB").
+		if ws := words(comp); len(ws) > 1 && names(ws[0]) {
+			return true
+		}
+	}
+	for _, b := range known {
+		if names(b) {
+			return true
+		}
+	}
+	return false
+}
+
 // confirmedNameNames reports whether a confirmed name carries the swap's
 // product and, when the deal has one, its brand.
 func confirmedNameNames(name, brand, product string) bool {
@@ -422,9 +500,9 @@ func snapshotTripTx(tx dbExecer, userID string, itemIDs []int) (int, error) {
 		return 0, err
 	}
 	args := append(append(append([]interface{}{tripID}, memberArgs...), itemArgs...), itemArgs...)
-	res, err := tx.Exec(`INSERT INTO trip_swaps (trip_id, swap_event_id, deal_id, rebate_user_id, offer_brand, offer_product, offer_size, accepted_at, deadline)
+	res, err := tx.Exec(`INSERT INTO trip_swaps (trip_id, swap_event_id, deal_id, rebate_user_id, offer_brand, offer_product, offer_size, accepted_at, deadline, competitor_product)
 		SELECT ?, se.id, se.deal_id, se.user_id, bd.offer_brand, bd.offer_product, bd.offer_size, se.created_at,
-		       se.created_at + make_interval(days => `+receiptGraceDaysSQL("bd.receipt_grace_days")+`)
+		       se.created_at + make_interval(days => `+receiptGraceDaysSQL("bd.receipt_grace_days")+`), COALESCE(bd.competitor_product, '')
 		FROM swap_events se JOIN brand_deals bd ON bd.id = se.deal_id
 		WHERE se.user_id IN (`+memberIn+`) AND (se.item_id IN (`+itemIn+`) OR se.added_item_id IN (`+itemIn+`)) AND se.action = 'accepted'
 		  AND se.created_at + make_interval(days => `+receiptGraceDaysSQL("bd.receipt_grace_days")+`) >= NOW()
@@ -557,6 +635,114 @@ func (s *Server) clearListSavingTrip(userID string) error {
 	return tx.Commit()
 }
 
+// samePurchaseClaimedSQL is true when the line lineExpr on receipt
+// receiptExpr is a purchase another receipt already proved (Fable re-check
+// item 1): a different receipt with the same purchase date and total holds a
+// verified claim on a line with the same printed text (letters and digits)
+// and price. A retaken photo of one paper receipt has new bytes, so image
+// dedupe misses it; this catches it, for any user, before and after deploy.
+// A receipt without a date or a total is never matched this way.
+func samePurchaseClaimedSQL(receiptExpr, lineExpr string) string {
+	return fmt.Sprintf(`EXISTS (SELECT 1 FROM receipts nr JOIN receipt_line_items nl ON nl.id = %[2]s AND nl.receipt_id = nr.id
+		JOIN receipts orr ON orr.id <> nr.id AND orr.transaction_date = nr.transaction_date AND orr.total_cents = nr.total_cents
+		JOIN swap_claims oc ON oc.receipt_id = orr.id AND oc.status = 'verified'
+		JOIN receipt_line_items ol ON ol.id = oc.line_item_id AND ol.price_cents = nl.price_cents
+		  AND regexp_replace(lower(ol.raw_text), '[^a-z0-9]', '', 'g') = regexp_replace(lower(nl.raw_text), '[^a-z0-9]', '', 'g')
+		WHERE nr.id = %[1]s AND nr.transaction_date <> '' AND nr.total_cents > 0)`, receiptExpr, lineExpr)
+}
+
+// deleteListItemsSavingTrip runs deleteSQL (a DELETE FROM list_items ...
+// with its args) and, in the same transaction, saves the trip for the
+// accepted swaps on the deleted items, so a swipe delete or Penny's "remove"
+// never strands a rebate (Fable re-check item 5). Returns the rows deleted.
+func (s *Server) deleteListItemsSavingTrip(userID, deleteSQL string, args ...interface{}) (int, error) {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+	rows, err := tx.Query(deleteSQL+" RETURNING id", args...)
+	if err != nil {
+		return 0, err
+	}
+	var ids []int
+	for rows.Next() {
+		var id int
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return 0, err
+		}
+		ids = append(ids, id)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return 0, err
+	}
+	if _, err := snapshotTripTx(tx, userID, ids); err != nil {
+		return 0, err
+	}
+	return len(ids), tx.Commit()
+}
+
+// backfillOrphanAcceptances puts into a trip every open acceptance that is
+// in none and whose list items are gone (cleared before trips existed, the
+// deploy boundary), one trip per rebate owner. Idempotent: an acceptance in
+// a trip is never touched again.
+func (s *Server) backfillOrphanAcceptances() {
+	rows, err := s.db.Query(`SELECT DISTINCT se.user_id FROM swap_events se JOIN brand_deals bd ON bd.id = se.deal_id
+		WHERE se.action = 'accepted'
+		  AND se.created_at + make_interval(days => ` + receiptGraceDaysSQL("bd.receipt_grace_days") + `) >= NOW()
+		  AND NOT EXISTS (SELECT 1 FROM trip_swaps ts WHERE ts.swap_event_id = se.id)
+		  AND NOT EXISTS (SELECT 1 FROM swap_claims sc WHERE sc.swap_event_id = se.id AND sc.status = 'verified')
+		  AND NOT EXISTS (SELECT 1 FROM list_items li WHERE li.id = se.item_id OR li.id = se.added_item_id)`)
+	if err != nil {
+		log.Printf("[trips] orphan acceptance lookup failed: %v", err)
+		return
+	}
+	var users []string
+	for rows.Next() {
+		var u string
+		if rows.Scan(&u) == nil {
+			users = append(users, u)
+		}
+	}
+	rows.Close()
+	for _, u := range users {
+		if err := s.backfillOrphansFor(u); err != nil {
+			log.Printf("[trips] orphan backfill for %s failed: %v", u, err)
+		}
+	}
+}
+
+func (s *Server) backfillOrphansFor(userID string) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var tripID int
+	if err := tx.QueryRow("INSERT INTO trips (user_id, household_id) VALUES (?, (SELECT household_id FROM users WHERE id = ?)) RETURNING id",
+		userID, userID).Scan(&tripID); err != nil {
+		return err
+	}
+	res, err := tx.Exec(`INSERT INTO trip_swaps (trip_id, swap_event_id, deal_id, rebate_user_id, offer_brand, offer_product, offer_size, accepted_at, deadline, competitor_product)
+		SELECT ?, se.id, se.deal_id, se.user_id, bd.offer_brand, bd.offer_product, bd.offer_size, se.created_at,
+		       se.created_at + make_interval(days => `+receiptGraceDaysSQL("bd.receipt_grace_days")+`), COALESCE(bd.competitor_product, '')
+		FROM swap_events se JOIN brand_deals bd ON bd.id = se.deal_id
+		WHERE se.user_id = ? AND se.action = 'accepted'
+		  AND se.created_at + make_interval(days => `+receiptGraceDaysSQL("bd.receipt_grace_days")+`) >= NOW()
+		  AND NOT EXISTS (SELECT 1 FROM swap_claims sc WHERE sc.swap_event_id = se.id AND sc.status = 'verified')
+		  AND NOT EXISTS (SELECT 1 FROM list_items li WHERE li.id = se.item_id OR li.id = se.added_item_id)
+		ON CONFLICT (swap_event_id) DO NOTHING`, tripID, userID)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return nil // nothing left: the deferred rollback drops the empty trip
+	}
+	return tx.Commit()
+}
+
 // tripVisibleTo reports whether userID may use tripID now.
 func tripVisibleTo(db dbExecer, tripID int, userID string) bool {
 	var ok int
@@ -574,15 +760,18 @@ func tripVisibleTo(db dbExecer, tripID int, userID string) bool {
 // receipt saved before trips has no trip; it may prove the scanner's own
 // unproven acceptances.
 func claimableSwaps(db dbExecer, receiptID int, scannerID string) ([]swapCandidate, error) {
-	var tripID int
-	if err := db.QueryRow("SELECT COALESCE(trip_id, 0) FROM receipts WHERE id = ? AND user_id = ?", receiptID, scannerID).Scan(&tripID); err != nil {
+	// Only a receipt with no trip at all (trip_id IS NULL) is one saved
+	// before trips (Fable re-check item 3): any trip id, even a bad one,
+	// goes through the trip path.
+	var tripID sql.NullInt64
+	if err := db.QueryRow("SELECT trip_id FROM receipts WHERE id = ? AND user_id = ?", receiptID, scannerID).Scan(&tripID); err != nil {
 		return nil, err
 	}
 	var rows *sql.Rows
 	var err error
-	if tripID > 0 {
+	if tripID.Valid {
 		rows, err = db.Query(`SELECT ts.swap_event_id, ts.deal_id, ts.rebate_user_id, ts.offer_brand, ts.offer_product, ts.offer_size,
-				t.store_name, to_char(ts.accepted_at AT TIME ZONE 'UTC', 'YYYY-MM-DD'), to_char(ts.deadline AT TIME ZONE 'UTC', 'YYYY-MM-DD')
+				ts.competitor_product, t.store_name, to_char(ts.accepted_at AT TIME ZONE 'UTC', 'YYYY-MM-DD'), to_char(ts.deadline AT TIME ZONE 'UTC', 'YYYY-MM-DD')
 			FROM trip_swaps ts JOIN trips t ON t.id = ts.trip_id
 			JOIN receipts r ON r.id = ?
 			WHERE (ts.rebate_user_id = ?
@@ -594,7 +783,8 @@ func claimableSwaps(db dbExecer, receiptID int, scannerID string) ([]swapCandida
 			  AND NOT EXISTS (SELECT 1 FROM swap_claims sc WHERE sc.swap_event_id = ts.swap_event_id AND sc.status = 'verified')
 			ORDER BY ts.swap_event_id`, receiptID, scannerID, scannerID)
 	} else {
-		rows, err = db.Query(`SELECT se.id, se.deal_id, se.user_id, bd.offer_brand, bd.offer_product, bd.offer_size, '',
+		rows, err = db.Query(`SELECT se.id, se.deal_id, se.user_id, bd.offer_brand, bd.offer_product, bd.offer_size,
+				COALESCE(bd.competitor_product, ''), '',
 				to_char(se.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD'),
 				to_char((se.created_at + make_interval(days => `+receiptGraceDaysSQL("bd.receipt_grace_days")+`)) AT TIME ZONE 'UTC', 'YYYY-MM-DD')
 			FROM swap_events se JOIN brand_deals bd ON bd.id = se.deal_id
@@ -610,7 +800,7 @@ func claimableSwaps(db dbExecer, receiptID int, scannerID string) ([]swapCandida
 	for rows.Next() {
 		var c swapCandidate
 		var accepted, deadline string
-		if err := rows.Scan(&c.EventID, &c.DealID, &c.OwnerID, &c.Brand, &c.Product, &c.Size, &c.StoreName, &accepted, &deadline); err != nil {
+		if err := rows.Scan(&c.EventID, &c.DealID, &c.OwnerID, &c.Brand, &c.Product, &c.Size, &c.Competitor, &c.StoreName, &accepted, &deadline); err != nil {
 			return nil, err
 		}
 		c.AcceptedAt, _ = time.Parse("2006-01-02", accepted)
@@ -763,8 +953,8 @@ func lockProvenLine(tx dbExecer, swapEventID int) (int, bool, error) {
 // priced and not rejected (item 3). false means write no claim.
 func lockClaimParties(tx dbExecer, receiptID, swapEventID int, ownerID string, lineItemID int) (bool, error) {
 	var scanner string
-	var tripID int
-	if err := tx.QueryRow("SELECT user_id, COALESCE(trip_id, 0) FROM receipts WHERE id = ?", receiptID).Scan(&scanner, &tripID); err != nil {
+	var tripID sql.NullInt64
+	if err := tx.QueryRow("SELECT user_id, trip_id FROM receipts WHERE id = ?", receiptID).Scan(&scanner, &tripID); err != nil {
 		if err == sql.ErrNoRows {
 			return false, nil
 		}
@@ -808,7 +998,7 @@ func lockClaimParties(tx dbExecer, receiptID, swapEventID int, ownerID string, l
 		return false, err
 	}
 
-	if tripID == 0 {
+	if !tripID.Valid {
 		// A receipt saved before trips proves only its scanner's own swaps.
 		return ownerID == scanner, nil
 	}

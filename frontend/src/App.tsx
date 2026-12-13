@@ -542,8 +542,10 @@ function AppInner() {
   // Server money summary on every signed-in screen: the header shows the
   // available balance only (FIX_LIST 46); the receipt reminder uses only what
   // still needs a receipt. Reloaded after each accepted swap.
-  const { availableCents, needsReceiptCents, totalCents: earnedTotalCents, refresh: refreshEarnings } =
+  const { availableCents, needsReceiptCents, needsOkCount, needsOkReceiptId, totalCents: earnedTotalCents, refresh: refreshEarnings } =
     useEarningsSummary(currentUserId !== null, screen)
+  // The receipt Home's "needs your OK" link opens.
+  const [openReceiptId, setOpenReceiptId] = useState<number | undefined>(undefined)
 
   // --- Swap, review, and disambiguation state (extracted) ---
   const {
@@ -1724,6 +1726,8 @@ function AppInner() {
         // The receipt flow is done: the one moment the NPS question may appear.
         askNPSAfterReceipt()
       } else {
+        // A trip id the server no longer knows is dropped, so the next try sends none.
+        if (res.status === 404) forgetTrip()
         answer('Hmm, I couldn\'t read that receipt. Try a clearer photo?', 'error')
       }
     } catch {
@@ -2371,6 +2375,7 @@ function AppInner() {
         <div style={{ flex: 1, overflowY: 'auto', overscrollBehavior: 'none', WebkitOverflowScrolling: 'touch' }}>
           <ReceiptScreen
             key={receiptsVersion}
+            openReceiptId={openReceiptId}
             hasAcceptedSwaps={Object.keys(swapsByItemId).length > 0 || earningsTotalCents > 0 || earnedTotalCents > 0}
             onSnapReceipt={() => receiptInputRef.current?.click()}
           />
@@ -2529,6 +2534,24 @@ function AppInner() {
           fontWeight: 500,
         }}>
           {syncStatusText({ waiting: isOffline || syncWaiting, justSynced, count: pendingToggleCount })}
+        </div>
+      )}
+
+      {/* A receipt is in, and a line of it waits for the shopper's OK. */}
+      {screen === 'home' && needsOkCount > 0 && (
+        <div role="status" style={{
+          ...layout.row, flexShrink: 0, padding: '10px 16px', gap: '12px',
+          backgroundColor: 'color-mix(in srgb, var(--brand) 8%, transparent)',
+          borderBottom: '1px solid var(--border)',
+        }}>
+          <button
+            onClick={() => { setOpenReceiptId(needsOkReceiptId || undefined); setReceiptsVersion(v => v + 1); setScreen('receipts') }}
+            style={{ ...buttons.reset, flex: 1, textAlign: 'left' as const, cursor: 'pointer', minHeight: '44px' }}
+          >
+            <span style={{ fontFamily: FONT, fontSize: FONT_2XS, color: 'var(--text)', lineHeight: 1.45 }}>
+              <strong>{needsOkCount === 1 ? 'One item needs your OK.' : `${needsOkCount} items need your OK.`}</strong> Tap to check your receipt.
+            </span>
+          </button>
         </div>
       )}
 

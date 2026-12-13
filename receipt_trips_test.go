@@ -29,7 +29,7 @@ func testSwapCandidate() swapCandidate {
 func TestMatchSwapLine(t *testing.T) {
 	sw := testSwapCandidate()
 	with := func(f func(*swapCandidate)) swapCandidate { s := sw; f(&s); return s }
-	good := receiptFacts{StoreName: "KROGER #412", TransactionDate: "2026-12-11"}
+	good := receiptFacts{StoreName: "KROGER #412", TransactionDate: "2026-12-11", KnownBrands: []string{"Silk", "Oatly", "All"}}
 	line := func(text string, price int) lineCandidate {
 		return lineCandidate{ID: 1, PriceCents: price, RawText: text}
 	}
@@ -47,7 +47,13 @@ func TestMatchSwapLine(t *testing.T) {
 		{"brand only goes to review", sw, line("OATLY CHOC MILK 64OZ", 499), good, matchReview},
 		{"neither brand nor product is not this product", sw, line("SILK CHOC MILK 64OZ", 499), good, matchNone},
 		{"abbreviated product goes to review", sw, line("OATLY OAT MLK 64OZ", 499), good, matchReview},
-		{"product without brand goes to review", sw, line("SILK OAT MILK 64OZ", 499), good, matchReview},
+		{"product without brand goes to review", sw, line("OAT MILK 64OZ", 499), good, matchReview},
+		{"another known brand is not this product", sw, line("SILK OAT MILK 64OZ", 499), good, matchNone},
+		{"another known brand never verifies on a yes", sw, confirmed("SILK OAT MILK 64OZ", 1), good, matchNone},
+		{"the competitor is not this product", with(func(s *swapCandidate) { s.Competitor = "Silk Oat Milk" }), line("SILK OATMILK 64OZ", 499), receiptFacts{StoreName: "Kroger", TransactionDate: "2026-12-11"}, matchNone},
+		{"the competitor's brand word alone is not this product", with(func(s *swapCandidate) { s.Competitor = "Silk Oat Milk" }), confirmed("SILK OAT MLK 64OZ", 1), receiptFacts{StoreName: "Kroger", TransactionDate: "2026-12-11"}, matchNone},
+		{"a short known brand is ignored", sw, line("ALL OATLY OAT MILK 64OZ", 499), good, matchProven},
+		{"a 12-pack prints as 12PK", with(func(s *swapCandidate) { s.Size = "12-pack" }), line("OATLY OAT MILK 12PK", 499), good, matchProven},
 		{"missing pack size goes to review", sw, line("OATLY OAT MILK", 499), good, matchReview},
 		{"another pack size is not this product", sw, line("OATLY OAT MILK 32OZ", 499), good, matchNone},
 		{"18 oz never proves 8 oz", with(func(s *swapCandidate) { s.Size = "8 oz" }), line("OATLY OAT MILK 18OZ", 499), good, matchNone},
@@ -861,8 +867,11 @@ func TestReceiptScan_FormerMemberCannotUseTheHouseholdTrip(t *testing.T) {
 	if tripVisibleTo(f.server.db, tripID, f.userID) {
 		t.Fatal("a former member can still see the household trip")
 	}
-	if out := scanTripReceipt(f, "img-leaver", tripID); out["_code"] != float64(404) {
-		t.Fatalf("former member's scan = %v, want 404", out)
+	// The receipt is still read (Fable re-check item 3), on the scanner's
+	// own current trip, never the household trip they left.
+	out := scanTripReceipt(f, "img-leaver", tripID)
+	if out["_code"] != float64(201) || out["trip_id"] == float64(tripID) {
+		t.Fatalf("former member's scan = %v, want 201 on a trip other than %d", out, tripID)
 	}
 }
 
@@ -884,21 +893,29 @@ func TestVerifySwapPurchases_FormerHousematesSwapIsNotClaimable(t *testing.T) {
 	}
 }
 
-func TestReceiptScan_OtherHouseholdsTripIsRefused(t *testing.T) {
+func TestReceiptScan_OtherHouseholdsTripFallsBackAndProvesNothingOfIt(t *testing.T) {
 	f := newReceiptFixture(t)
-	f.server.config.AnthropicAPIKey = "test"
-	f.server.parseReceipt = func(string, []string, []ListItem) ([]string, error) {
-		t.Fatal("parser must not run for a trip the caller cannot see")
-		return nil, nil
-	}
+	enhanced := stubReceiptScan(f)
 	other := f.withUser(t)
-	other.accept(t, other.userID, f.deal(t, "Oatly", "Oat Milk", "", "sku_swap", 0))
+	theirs := other.accept(t, other.userID, f.deal(t, "Oatly", "Oat Milk", "", "sku_swap", 0))
 	tripID, _ := currentTripFor(f.server.db, other.userID)
 	if tripID == 0 {
 		t.Fatal("no trip")
 	}
-	if out := scanTripReceipt(f, "img-foreign", tripID); out["_code"] != float64(404) {
-		t.Fatalf("foreign trip scan = %v, want 404", out)
+	// A trip the caller cannot see is ignored (Fable re-check item 3): the
+	// receipt is read on the caller's own trip and proves nothing of theirs.
+	out := scanTripReceipt(f, "img-foreign", tripID)
+	if out["_code"] != float64(201) || out["trip_id"] == float64(tripID) {
+		t.Fatalf("foreign trip scan = %v, want 201 on the caller's own trip", out)
+	}
+	receiptID := <-enhanced
+	f.server.db.Exec("UPDATE receipts SET transaction_date = ? WHERE id = ?", todayUTC(), receiptID)
+	f.line(t, receiptID, "OATLY OAT MILK", 400)
+	if n := f.server.verifySwapPurchases(f.userID, receiptID); n != 0 {
+		t.Fatalf("a stranger's receipt proved %d swaps", n)
+	}
+	if n := f.count(t, "SELECT COUNT(*) FROM swap_claims WHERE swap_event_id = ?", theirs); n != 0 {
+		t.Fatal("claim written for another household's swap")
 	}
 }
 
