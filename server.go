@@ -348,6 +348,7 @@ func main() {
 
 	// Release fully_free budget reservations older than 24 hours (REB-10).
 	server.startFullyFreeReservationSweep()
+	server.startLedgerHoldSweep()
 
 	http.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -474,6 +475,8 @@ func main() {
 	http.HandleFunc("/brand/optimize/", server.handleOptimizeDeal)
 	http.HandleFunc("/brand/pricing-tiers", server.handlePricingTiers)
 	http.HandleFunc("/brand/transactions", server.handleBrandTransactions)
+	http.HandleFunc("/brand/funding", server.handleBrandFunding)
+	http.HandleFunc("/brand/statement", server.handleBrandStatement)
 	http.HandleFunc("/brand/deposit", server.handleBrandDeposit)
 	http.HandleFunc("/brand/export", server.handleBrandExport)
 	http.HandleFunc("/brand/stripe-webhook", server.handleStripeWebhook)

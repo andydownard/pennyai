@@ -86,6 +86,7 @@ func (s *Server) checkDealsForItems(userID string, addedItems []ListItem) *Pendi
 		WHERE status = 'active'
 		  AND (starts_at <= datetime('now') OR starts_at IS NULL)
 		  AND (ends_at IS NULL OR ends_at >= datetime('now'))
+		  AND ` + dealFundedSQL + `
 	`)
 	if err != nil {
 		log.Printf("[swaps] failed to load deals: %v", err)

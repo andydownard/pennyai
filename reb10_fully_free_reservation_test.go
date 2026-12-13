@@ -477,6 +477,8 @@ func TestREB10_CrossBrandReservationsAndViews(t *testing.T) {
 	dealB := createFullyFreeDeal(t, server, "Bolt", "Bolt Oat Milk", "oat milk", 500, 600)
 	server.db.Exec("UPDATE brand_deals SET brand_user_id = ? WHERE id = ?", brandA, dealA)
 	server.db.Exec("UPDATE brand_deals SET brand_user_id = ? WHERE id = ?", brandB, dealB)
+	server.creditTestDeposit(fmt.Sprint(brandA), 10000)
+	server.creditTestDeposit(fmt.Sprint(brandB), 10000)
 
 	s := reb10Shoppers(t, server, dealA, 1)[0]
 	if code, body := reb10Accept(server, dealA, s); code != 201 {

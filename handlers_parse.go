@@ -8,6 +8,7 @@ import (
 	"log"
 	"net/http"
 	"strings"
+	"time"
 )
 
 // handleSwapAction processes swap accept/decline requests.
@@ -46,7 +47,7 @@ func (s *Server) handleSwapAction(w http.ResponseWriter, req ParseAndAddRequest,
 		// their own transactions, so budget freed at 24 hours is usable now
 		// rather than at the next background sweep.
 		if req.SwapDealID > 0 { // 0 would sweep every deal
-			s.releaseExpiredFullyFreeReservations(req.SwapDealID)
+			s.reconcileExpiredHolds(req.SwapDealID)
 		}
 
 		// Wrap entire accept in a transaction — budget check + mutations are atomic (B11 fix)
@@ -61,17 +62,19 @@ func (s *Server) handleSwapAction(w http.ResponseWriter, req ParseAndAddRequest,
 		// Verify deal is active and read deal data — inside tx for atomicity
 		var offerBrand, offerProduct, status, dealType, trialProductName, trialSize, allergenNotes string
 		var discountCents, budgetTotal, budgetSpent, quantityOffered, maxRebateCents, requireVerifiedIdentity, platformFeeCents int
+		var brandUserID, receiptGraceDays int
 		err = tx.QueryRow(
 			`SELECT offer_brand, offer_product, discount_cents, total_budget_cents, budget_spent_cents, status,
 			        deal_type, quantity_offered, trial_product_name, trial_size, max_rebate_cents,
-			        COALESCE(allergen_notes, ''), require_verified_identity, platform_fee_cents
+			        COALESCE(allergen_notes, ''), require_verified_identity, platform_fee_cents,
+			        COALESCE(brand_user_id, 0), receipt_grace_days
 			 FROM brand_deals WHERE id = ?
 			   AND (starts_at <= datetime('now') OR starts_at IS NULL)
 			   AND (ends_at IS NULL OR ends_at >= datetime('now'))`,
 			req.SwapDealID,
 		).Scan(&offerBrand, &offerProduct, &discountCents, &budgetTotal, &budgetSpent, &status,
 			&dealType, &quantityOffered, &trialProductName, &trialSize, &maxRebateCents,
-			&allergenNotes, &requireVerifiedIdentity, &platformFeeCents)
+			&allergenNotes, &requireVerifiedIdentity, &platformFeeCents, &brandUserID, &receiptGraceDays)
 		if err != nil || status != "active" {
 			writeBadRequest(w, "Deal no longer available")
 			return
@@ -188,10 +191,11 @@ func (s *Server) handleSwapAction(w http.ResponseWriter, req ParseAndAddRequest,
 				return // deferred tx.Rollback() discards the accepted event
 			}
 		} else {
-			// Atomic budget increment — conditional UPDATE prevents overspend under concurrency
+			// Atomic budget increment — conditional UPDATE prevents overspend under concurrency.
+			// Budget other accepts hold counts too (release review #2).
 			if budgetTotal > 0 {
 				result, err := tx.Exec(
-					"UPDATE brand_deals SET budget_spent_cents = budget_spent_cents + ? WHERE id = ? AND (total_budget_cents = 0 OR budget_spent_cents + ? <= total_budget_cents)",
+					"UPDATE brand_deals SET budget_spent_cents = budget_spent_cents + ? WHERE id = ? AND (total_budget_cents = 0 OR budget_spent_cents + budget_reserved_cents + ? <= total_budget_cents)",
 					discountCents, req.SwapDealID, discountCents,
 				)
 				if err != nil {
@@ -211,6 +215,29 @@ func (s *Server) handleSwapAction(w http.ResponseWriter, req ParseAndAddRequest,
 					writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to process swap"})
 					return // deferred tx.Rollback() discards every write above
 				}
+			}
+		}
+
+		// Brand money (FIX_LIST 1, build requirement 2): charge the fee and
+		// hold the rebate cap from the brand's funds against this acceptance,
+		// in this transaction. Every deal type, fully_free included, takes
+		// this one path. Short funds refuse the accept and change nothing.
+		if brandUserID > 0 {
+			capCents, window := discountCents, time.Duration(receiptGraceDays)*24*time.Hour
+			if isFullyFree {
+				capCents, window = maxRebateCents, fullyFreeReservationTTL
+			}
+			if window <= 0 {
+				window = 7 * 24 * time.Hour
+			}
+			if err := ledgerHoldAtAccept(tx, brandUserID, req.SwapDealID, int(swapEventID), capCents, window); err != nil {
+				if errors.Is(err, errLedgerNoFunds) {
+					writeBadRequest(w, "Deal no longer available")
+					return // deferred tx.Rollback() discards every write above
+				}
+				log.Printf("[swaps] failed to hold brand funds for deal %d: %v", req.SwapDealID, err)
+				writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to process swap"})
+				return
 			}
 		}
 
@@ -550,7 +577,13 @@ func (s *Server) handleReceiptScan(w http.ResponseWriter, session Session, image
 		if enhance == nil {
 			enhance = s.processReceiptEnhanced
 		}
-		safeGo("receiptEnhancer", func() { enhance(session.UserID, receiptID, matchedNames, images) })
+		// The receipt protects its sender's holds until it is read (release
+		// review #4); receipts.created_at is its arrival time.
+		s.markReceiptProofPending(receiptID)
+		safeGo("receiptEnhancer", func() {
+			defer s.resolveReceiptProof(receiptID)
+			enhance(session.UserID, receiptID, matchedNames, images)
+		})
 	}
 
 	resp := ParseResponse{

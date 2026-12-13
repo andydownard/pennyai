@@ -3473,7 +3473,7 @@ func TestBrandFeedback_MethodNotAllowed(t *testing.T) {
 // Rules require source: "pennyai" on all charges. The Checkout Session set only
 // brand_user_id, so attribution was broken for every real deposit.
 func TestBrandPortal_DepositCheckoutFormCarriesSourceMetadata(t *testing.T) {
-	form := buildDepositCheckoutForm("42", 25000, "https://brands.groflo.io")
+	form := buildDepositCheckoutForm("42", 25000, "https://brands.groflo.io", 0)
 
 	if got := form.Get("payment_intent_data[metadata][source]"); got != "pennyai" {
 		t.Errorf("payment_intent_data[metadata][source] = %q, want \"pennyai\"", got)

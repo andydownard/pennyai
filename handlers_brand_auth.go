@@ -177,31 +177,41 @@ func (s *Server) handleBrandRegister(w http.ResponseWriter, r *http.Request) {
 	rand.Read(vb)
 	verifyToken := hex.EncodeToString(vb)
 
-	// Check if this is a "Founding Brand" (first 10)
-	var brandCount int
-	s.db.QueryRow("SELECT COUNT(*) FROM brand_users").Scan(&brandCount)
-	badge := ""
-	if brandCount < 10 {
-		badge = "founding"
-	}
-
+	// The "Founding Brand" badge goes to the first 10 brands (FIX_LIST 26).
+	// The INSERT decides it in one statement while holding a transaction
+	// lock, so concurrent sign-ups cannot both read 9 and both win.
 	// last_digest_at starts now, so a new account is not due a weekly recap
-	// for seven days.
-	result, err := s.db.Exec(
-		`INSERT INTO brand_users (email, password_hash, company_name, verified, verify_token, badge, last_digest_at)
-		 VALUES (?, ?, ?, 1, ?, ?, CURRENT_TIMESTAMP)`,
-		req.Email, string(hash), req.CompanyName, verifyToken, badge,
-	)
+	// for seven days. The balance row is created in the same transaction.
+	tx, err := s.db.Begin()
 	if err != nil {
 		dbError(w, err, "Failed to create account")
 		return
 	}
-
-	brandUserIDInt, _ := result.LastInsertId()
+	defer tx.Rollback()
+	if _, err := tx.Exec("SELECT pg_advisory_xact_lock(hashtext('brand_founding_badge'))"); err != nil {
+		dbError(w, err, "Failed to create account")
+		return
+	}
+	var brandUserIDInt int64
+	var badge string
+	if err := tx.QueryRow(
+		`INSERT INTO brand_users (email, password_hash, company_name, verified, verify_token, badge, last_digest_at)
+		 VALUES (?, ?, ?, 1, ?, CASE WHEN (SELECT COUNT(*) FROM brand_users) < 10 THEN 'founding' ELSE '' END, CURRENT_TIMESTAMP)
+		 RETURNING id, badge`,
+		req.Email, string(hash), req.CompanyName, verifyToken,
+	).Scan(&brandUserIDInt, &badge); err != nil {
+		dbError(w, err, "Failed to create account")
+		return
+	}
 	brandUserID := strconv.FormatInt(brandUserIDInt, 10)
-
-	// Initialize balance
-	s.db.Exec("INSERT INTO brand_balance (brand_user_id, balance_cents) VALUES (?, 0)", brandUserID)
+	if _, err := tx.Exec("INSERT INTO brand_balance (brand_user_id, balance_cents) VALUES (?, 0) ON CONFLICT DO NOTHING", brandUserID); err != nil {
+		dbError(w, err, "Failed to create account")
+		return
+	}
+	if err := tx.Commit(); err != nil {
+		dbError(w, err, "Failed to create account")
+		return
+	}
 
 	// Create session
 	token, err := s.createBrandSession(brandUserID)

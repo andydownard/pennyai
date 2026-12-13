@@ -190,6 +190,11 @@ const (
 // row move in one transaction or not at all. Upsert, so a brand with no
 // balance row yet is still credited.
 func (s *Server) creditTestDeposit(brandUserID string, amountCents int) error {
+	return s.creditTestDepositToDeal(brandUserID, amountCents, 0)
+}
+
+// creditTestDepositToDeal is creditTestDeposit attributed to dealID (0: none).
+func (s *Server) creditTestDepositToDeal(brandUserID string, amountCents, dealID int) error {
 	tx, err := s.db.Begin()
 	if err != nil {
 		return fmt.Errorf("starting transaction: %w", err)
@@ -208,8 +213,8 @@ func (s *Server) creditTestDeposit(brandUserID string, amountCents int) error {
 	if n, err := res.RowsAffected(); err != nil || n != 1 {
 		return fmt.Errorf("balance credit affected %d rows (err %v), want 1", n, err)
 	}
-	if _, err := tx.Exec(`INSERT INTO brand_transactions (brand_user_id, type, amount_cents, description, stripe_id)
-		VALUES (?, 'deposit', ?, 'Balance deposit (test)', '')`, brandUserID, amountCents); err != nil {
+	if _, err := tx.Exec(`INSERT INTO brand_transactions (brand_user_id, type, amount_cents, description, stripe_id, deal_id)
+		VALUES (?, 'deposit', ?, 'Balance deposit (test)', '', NULLIF(?, 0))`, brandUserID, amountCents, dealID); err != nil {
 		return fmt.Errorf("recording ledger row: %w", err)
 	}
 	if err := tx.Commit(); err != nil {
@@ -233,8 +238,13 @@ func (s *Server) handleBrandDeposit(w http.ResponseWriter, r *http.Request) {
 
 	var req struct {
 		AmountCents int `json:"amount_cents"`
+		DealID      int `json:"deal_id"` // optional: the deal this deposit funds (statement attribution)
 	}
 	if !decodeJSON(w, r, &req) {
+		return
+	}
+	if req.DealID != 0 && !s.brandOwnsDeal(bs.BrandUserID, req.DealID) {
+		writeNotFound(w, "Deal not found")
 		return
 	}
 
@@ -246,13 +256,10 @@ func (s *Server) handleBrandDeposit(w http.ResponseWriter, r *http.Request) {
 	// If Stripe is configured, create a Checkout Session (redirect flow).
 	// Otherwise, fall back to direct credit (dev/test mode).
 	if s.config.StripeSecretKey != "" {
-		// Stripe must redirect back to the BRAND PORTAL.
-		// Hardcode to the known working domain — Origin header is unreliable
-		// (may be empty behind proxies, or may contain a non-resolving subdomain).
-		baseURL := "https://brands.groflo.io"
-		log.Printf("[stripe] deposit: using baseURL=%s (origin was %q)", baseURL, r.Header.Get("Origin"))
-
-		form := buildDepositCheckoutForm(bs.BrandUserID, req.AmountCents, baseURL)
+		// Stripe returns to the live app host (FIX_LIST 42): brands.groflo.io
+		// has no host. The Origin header is not trusted for this.
+		baseURL := brandDepositReturnURL(s.config)
+		form := buildDepositCheckoutForm(bs.BrandUserID, req.AmountCents, baseURL, req.DealID)
 
 		httpReq, _ := http.NewRequest("POST", "https://api.stripe.com/v1/checkout/sessions", strings.NewReader(form.Encode()))
 		httpReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
@@ -292,7 +299,7 @@ func (s *Server) handleBrandDeposit(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Test-only fallback: credit directly, balance and ledger in one transaction.
-	if err := s.creditTestDeposit(bs.BrandUserID, req.AmountCents); err != nil {
+	if err := s.creditTestDepositToDeal(bs.BrandUserID, req.AmountCents, req.DealID); err != nil {
 		log.Printf("[brand-portal] test deposit for brand user %s failed: %v", bs.BrandUserID, err)
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to process deposit"})
 		return
@@ -361,6 +368,7 @@ func (s *Server) handleStripeWebhook(w http.ResponseWriter, r *http.Request) {
 				Metadata struct {
 					BrandUserID string `json:"brand_user_id"`
 					Source      string `json:"source"`
+					DealID      string `json:"deal_id"`
 				} `json:"metadata"`
 			} `json:"object"`
 		}
@@ -384,7 +392,12 @@ func (s *Server) handleStripeWebhook(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-		if err := s.creditBrandDeposit(brandUserID, pi.Object.ID, pi.Object.Amount); err != nil {
+		// A deal id is kept only when the deal is this brand's.
+		dealID, _ := strconv.Atoi(pi.Object.Metadata.DealID)
+		if dealID != 0 && !s.brandOwnsDeal(brandUserID, dealID) {
+			dealID = 0
+		}
+		if err := s.creditBrandDeposit(brandUserID, pi.Object.ID, pi.Object.Amount, dealID); err != nil {
 			// Tell Stripe to retry: nothing was committed.
 			log.Printf("[stripe] crediting payment_intent %s failed: %v", pi.Object.ID, err)
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Could not record deposit"})
@@ -401,7 +414,7 @@ func (s *Server) handleStripeWebhook(w http.ResponseWriter, r *http.Request) {
 //
 // CLAUDE.md Revenue Rules: Stripe metadata MUST include source: "pennyai" on all
 // charges. Without it, attribution is broken for every deposit.
-func buildDepositCheckoutForm(brandUserID string, amountCents int, baseURL string) url.Values {
+func buildDepositCheckoutForm(brandUserID string, amountCents int, baseURL string, dealID int) url.Values {
 	form := url.Values{}
 	form.Set("mode", "payment")
 	form.Set("line_items[0][price_data][currency]", "usd")
@@ -410,6 +423,9 @@ func buildDepositCheckoutForm(brandUserID string, amountCents int, baseURL strin
 	form.Set("line_items[0][quantity]", "1")
 	form.Set("payment_intent_data[metadata][brand_user_id]", brandUserID)
 	form.Set("payment_intent_data[metadata][source]", "pennyai")
+	if dealID > 0 {
+		form.Set("payment_intent_data[metadata][deal_id]", strconv.Itoa(dealID))
+	}
 	form.Set("success_url", baseURL+"?deposit=success")
 	form.Set("cancel_url", baseURL+"?deposit=cancel")
 	return form
@@ -428,7 +444,7 @@ func buildDepositCheckoutForm(brandUserID string, amountCents int, baseURL strin
 // A nil return means "settled" (credited now, or already credited earlier).
 // A non-nil return means nothing was committed and the caller should let
 // Stripe retry.
-func (s *Server) creditBrandDeposit(brandUserID, stripeID string, amountCents int) error {
+func (s *Server) creditBrandDeposit(brandUserID, stripeID string, amountCents, dealID int) error {
 	if stripeID == "" {
 		return fmt.Errorf("refusing to credit a deposit with an empty stripe id")
 	}
@@ -443,9 +459,9 @@ func (s *Server) creditBrandDeposit(brandUserID, stripeID string, amountCents in
 	defer tx.Rollback()
 
 	// Claim the payment_intent. Losers of the race affect zero rows.
-	res, err := tx.Exec(`INSERT INTO brand_transactions (brand_user_id, type, amount_cents, description, stripe_id)
-		VALUES (?, 'deposit', ?, 'Stripe deposit', ?) ON CONFLICT DO NOTHING`,
-		brandUserID, amountCents, stripeID)
+	res, err := tx.Exec(`INSERT INTO brand_transactions (brand_user_id, type, amount_cents, description, stripe_id, deal_id)
+		VALUES (?, 'deposit', ?, 'Stripe deposit', ?, NULLIF(?, 0)) ON CONFLICT DO NOTHING`,
+		brandUserID, amountCents, stripeID, dealID)
 	if err != nil {
 		return fmt.Errorf("recording ledger row: %w", err)
 	}
@@ -533,4 +549,16 @@ func verifyStripeSignature(payload []byte, sigHeader, secret string) bool {
 		}
 	}
 	return false
+}
+
+// brandDepositReturnURL is where Stripe Checkout sends a brand back: the live
+// app base URL the server is configured with (APP_BASE_URL).
+func brandDepositReturnURL(cfg Config) string {
+	return cfg.AppBaseURL
+}
+
+// brandOwnsDeal reports whether dealID belongs to brandUserID.
+func (s *Server) brandOwnsDeal(brandUserID string, dealID int) bool {
+	var one int
+	return s.db.QueryRow("SELECT 1 FROM brand_deals WHERE id = ? AND brand_user_id = ?", dealID, brandUserID).Scan(&one) == nil
 }

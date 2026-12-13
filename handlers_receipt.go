@@ -399,7 +399,7 @@ func (s *Server) verifySwapPurchases(userID string, receiptID int) int {
 	// swap's pending rebate here, in the same job; the client triggers
 	// nothing. Only userID's own rebate for the claimed event is touched.
 	for _, eventID := range claimedEvents {
-		s.verifyFullyFreeRebatesForEvent(userID, eventID)
+		s.onSwapPurchaseProven(userID, eventID)
 	}
 
 	return verified

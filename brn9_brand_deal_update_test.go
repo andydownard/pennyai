@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -55,7 +56,12 @@ func brn9Load(t *testing.T, server *Server, dealID int) brn9Row {
 
 func brn9Brand(t *testing.T, server *Server, name string) *http.Cookie {
 	t.Helper()
-	cookie, _ := brandRegister(t, server, strings.ToLower(name)+"@brand.com", "password123", name)
+	cookie, brandID := brandRegister(t, server, strings.ToLower(name)+"@brand.com", "password123", name)
+	// Funded, so its deals are offered and accepted (the ledger pauses
+	// swaps a brand cannot pay the fee and rebate for).
+	if err := server.creditTestDeposit(strconv.Itoa(brandID), 100000); err != nil {
+		t.Fatalf("fund %s: %v", name, err)
+	}
 	return cookie
 }
 

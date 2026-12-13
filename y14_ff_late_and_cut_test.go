@@ -636,6 +636,7 @@ func TestY14_B_BrandPutRacingAccepts(t *testing.T) {
 		cookie, brandID := brandRegister(t, server, fmt.Sprintf("race%d@brand.com", round), "password123", "RaceCo")
 		dealID := createFullyFreeDeal(t, server, "Acme", "Acme Organic Milk", "milk", 500, 6000)
 		server.db.Exec("UPDATE brand_deals SET brand_user_id = ? WHERE id = ?", brandID, dealID)
+		server.creditTestDeposit(fmt.Sprint(brandID), 100000)
 		shoppers := reb10Shoppers(t, server, dealID, 6)
 		var putCode int
 		hammer(t, 7, func(i int) {

@@ -478,7 +478,7 @@ func (s *Server) handleAdminDeals(w http.ResponseWriter, r *http.Request) {
 			       offer_unit_price = ?, competitor_unit_price = ?,
 			       unit_label = ?, why_bullets = ?, allergen_notes = ?,
 			       deal_type = ?, quantity_offered = ?, trial_product_name = ?, trial_size = ?, campaign_tag = ?
-			WHERE id = ? AND `+budgetFloorSQL,
+			WHERE id = ? AND `+budgetFloorSQL+` AND (deal_type = ? OR NOT `+dealHoldsMoneySQL+`)`,
 				deal.CompetitorProduct, deal.OfferBrand, deal.OfferProduct,
 				deal.DiscountCents, deal.TotalBudgetCents, deal.Status, nullIfEmpty(deal.EndsAt),
 				deal.OfferPriceCents, deal.CompetitorPriceCents,
@@ -486,7 +486,7 @@ func (s *Server) handleAdminDeals(w http.ResponseWriter, r *http.Request) {
 				deal.OfferUnitPrice, deal.CompetitorUnitPrice,
 				deal.UnitLabel, jsonArrayText(deal.WhyBullets), deal.AllergenNotes,
 				deal.DealType, deal.QuantityOffered, deal.TrialProductName, deal.TrialSize, deal.CampaignTag,
-				deal.ID, deal.TotalBudgetCents, deal.TotalBudgetCents, deal.TotalBudgetCents,
+				deal.ID, deal.TotalBudgetCents, deal.TotalBudgetCents, deal.TotalBudgetCents, deal.DealType,
 			)
 			if err != nil {
 				writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to update deal"})
@@ -496,9 +496,17 @@ func (s *Server) handleAdminDeals(w http.ResponseWriter, r *http.Request) {
 				break
 			}
 			var current, spent, reserved int
-			if err := s.db.QueryRow("SELECT total_budget_cents, budget_spent_cents, budget_reserved_cents FROM brand_deals WHERE id = ?", deal.ID).
-				Scan(&current, &spent, &reserved); err != nil {
+			var currentType string
+			var holds bool
+			if err := s.db.QueryRow("SELECT total_budget_cents, budget_spent_cents, budget_reserved_cents, deal_type, "+dealHoldsMoneySQL+" FROM brand_deals WHERE id = ?", deal.ID).
+				Scan(&current, &spent, &reserved, &currentType, &holds); err != nil {
 				break // no such deal: answered as before
+			}
+			// Release review #2: a type change while swaps hold money would
+			// let one kind of accept spend what the other kind holds.
+			if deal.DealType != currentType && holds {
+				writeConflict(w, "Deal type cannot change while swaps are waiting for a receipt.")
+				return
 			}
 			if budgetBelowCommitted(deal.TotalBudgetCents, current, spent, reserved) || attempt >= 2 {
 				writeBadRequest(w, msgBudgetBelowCommitted(spent, reserved))

@@ -212,6 +212,10 @@ func (s *Server) verifyFullyFreeRebate(userID string, rebateID int) (ffVerifyRes
 	}
 	totalDebit := actualRebate + platformFeeCents
 
+	// Other shoppers' lapsed, unswept holds must not refuse this rebate
+	// (release review #5): release them before deciding.
+	s.reconcileExpiredHolds(dealID)
+
 	tx, err := s.db.Begin()
 	if err != nil {
 		return ffVerifyResult{}, fmt.Errorf("begin: %w", err)
@@ -225,8 +229,13 @@ func (s *Server) verifyFullyFreeRebate(userID string, rebateID int) (ffVerifyRes
 	// rebate row, then brand_deals, as in the sweep.
 	var heldCents int
 	var holdLive bool
+	// A hold is live until it lapses, or past that when the receipt proving
+	// it arrived before it lapsed (release review #4).
 	err = tx.QueryRow(
-		`SELECT reserved_cents, (reserved_cents > 0 AND reserved_until > NOW())
+		`SELECT reserved_cents, (reserved_cents > 0 AND (reserved_until > NOW() OR EXISTS (
+		        SELECT 1 FROM swap_claims sc JOIN receipts r ON r.id = sc.receipt_id AND r.user_id = sc.user_id
+		        WHERE sc.swap_event_id = swap_rebates.swap_event_id AND sc.user_id = swap_rebates.user_id
+		          AND sc.status = 'verified' AND r.created_at < swap_rebates.reserved_until)))
 		 FROM swap_rebates WHERE id = ? AND user_id = ? AND status = 'pending_purchase' FOR UPDATE`,
 		rebateID, userID,
 	).Scan(&heldCents, &holdLive)
@@ -280,6 +289,18 @@ func (s *Server) verifyFullyFreeRebate(userID string, rebateID int) (ffVerifyRes
 		return ffVerifyResult{outcome: ffNotPending}, nil // deferred rollback undoes the debit
 	}
 
+	// Brand funds: pay the proven amount from the acceptance's hold and
+	// release the rest, in this transaction.
+	if out, _, err := ledgerSettle(tx, swapEventID, actualRebate); err != nil {
+		return ffVerifyResult{}, fmt.Errorf("settle brand hold: %w", err)
+	} else if out == ledgerRefused {
+		if holdLive {
+			return ffVerifyResult{outcome: ffBudgetRefused}, nil
+		}
+		tx.Rollback()
+		return s.endFullyFreeRebateAfterRefusal(rebateID, userID, dealID)
+	}
+
 	// Auto-pause deal if budget now exhausted
 	var newBudgetSpent int
 	tx.QueryRow("SELECT budget_spent_cents FROM brand_deals WHERE id = ?", dealID).Scan(&newBudgetSpent)
@@ -325,11 +346,39 @@ func (s *Server) endFullyFreeRebate(tx *PGTx, rebateID int, userID string, dealI
 			return ffVerifyResult{}, fmt.Errorf("release stale hold on deal %d: %w", dealID, err)
 		}
 	}
+	// The ended rebate's brand hold, if still open, goes back to the brand.
+	var ev int
+	if tx.QueryRow("SELECT swap_event_id FROM swap_rebates WHERE id = ?", rebateID).Scan(&ev) == nil {
+		if _, err := ledgerReleaseHold(tx, ev, false); err != nil {
+			return ffVerifyResult{}, fmt.Errorf("release brand hold of rebate %d: %w", rebateID, err)
+		}
+	}
 	if err := tx.Commit(); err != nil {
 		return ffVerifyResult{}, fmt.Errorf("commit end: %w", err)
 	}
 	log.Printf("[fully_free] rebate %d ended: deal %d budget exhausted after its hold lapsed (released %d cents)", rebateID, dealID, heldCents)
 	return ffVerifyResult{outcome: ffEnded}, nil
+}
+
+// endFullyFreeRebateAfterRefusal ends a late rebate whose brand could not pay
+// it, in a fresh transaction holding the rebate row (the refused one rolled
+// back). A rebate verified or ended meanwhile is left alone.
+func (s *Server) endFullyFreeRebateAfterRefusal(rebateID int, userID string, dealID int) (ffVerifyResult, error) {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return ffVerifyResult{}, fmt.Errorf("begin end: %w", err)
+	}
+	defer tx.Rollback()
+	var heldCents int
+	err = tx.QueryRow("SELECT reserved_cents FROM swap_rebates WHERE id = ? AND user_id = ? AND status = 'pending_purchase' FOR UPDATE",
+		rebateID, userID).Scan(&heldCents)
+	if err == sql.ErrNoRows {
+		return ffVerifyResult{outcome: ffNotPending}, nil
+	}
+	if err != nil {
+		return ffVerifyResult{}, fmt.Errorf("lock rebate for end: %w", err)
+	}
+	return s.endFullyFreeRebate(tx, rebateID, userID, dealID, heldCents)
 }
 
 // fullyFreeReceiptPrice returns the smallest price on a receipt line that proves
