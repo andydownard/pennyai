@@ -59,11 +59,10 @@ func (s *Server) processDailyMetrics(dateStr string) {
 	}
 	revenueMap := map[int]int{}
 	revRows, err := s.db.Query(`
-		SELECT bd.id, COALESCE(SUM(bt.amount_cents), 0)
-		FROM brand_deals bd
-		JOIN brand_transactions bt ON bt.brand_user_id = bd.brand_user_id
-		WHERE DATE(bt.created_at) = ? AND bt.type = 'spend'
-		GROUP BY bd.id
+		SELECT bt.deal_id, COALESCE(SUM(bt.amount_cents), 0)
+		FROM brand_transactions bt
+		WHERE DATE(bt.created_at) = ? AND bt.type = 'swap_fee' AND bt.deal_id IS NOT NULL
+		GROUP BY bt.deal_id
 	`, dateStr)
 	if err != nil {
 		log.Printf("[metrics] failed to query brand_transactions for revenue: %v", err)
@@ -251,11 +250,12 @@ func (s *Server) processDailyMetrics(dateStr string) {
 		acceptanceRate = float64(swapsAccepted) / float64(swapsOffered) * 100.0
 	}
 
-	// Gross revenue from brand_transactions on dateStr
+	// Gross revenue on dateStr: the swap fees the ledger charged (rebates
+	// pass through to shoppers and are not revenue).
 	var grossRevenueCents int
 	s.db.QueryRow(`
 		SELECT COALESCE(SUM(amount_cents), 0) FROM brand_transactions
-		WHERE type = 'spend' AND DATE(created_at) = ?
+		WHERE type = 'swap_fee' AND DATE(created_at) = ?
 	`, dateStr).Scan(&grossRevenueCents)
 
 	// Active deals and brands

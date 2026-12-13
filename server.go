@@ -105,6 +105,7 @@ func loadConfig() Config {
 		AppBaseURL:          appBaseURL(os.Getenv),
 		SecureCookies:       os.Getenv("RAILWAY_ENVIRONMENT_NAME") != "",
 		TestMode:            os.Getenv("TEST_MODE") == "true",
+		BrandFundsRequired:  os.Getenv("BRAND_FUNDS_REQUIRED") == "1",
 		SendGridAPIKey:      os.Getenv("SENDGRID_API_KEY"),
 		BlueCartAPIKey:      os.Getenv("BLUECART_API_KEY"),
 			GitHubPAT:           os.Getenv("GH_PAT"),
@@ -345,8 +346,15 @@ func main() {
 		})
 	}()
 
+	// Money moves only while its storage-level guards exist (fail closed).
+	server.moneyIndexesMissing = missingMoneyIndexes(pgdb)
+	if len(server.moneyIndexesMissing) > 0 {
+		log.Printf("[ledger] CRITICAL money-critical unique indexes missing %v: swap accepts, settlements and deposits are refused until they exist", server.moneyIndexesMissing)
+	}
+
 	// Release fully_free budget reservations older than 24 hours (REB-10).
 	server.startFullyFreeReservationSweep()
+	server.startLedgerHoldSweep()
 
 	http.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -474,6 +482,8 @@ func main() {
 	http.HandleFunc("/brand/optimize/", server.handleOptimizeDeal)
 	http.HandleFunc("/brand/pricing-tiers", server.handlePricingTiers)
 	http.HandleFunc("/brand/transactions", server.handleBrandTransactions)
+	http.HandleFunc("/brand/funding", server.handleBrandFunding)
+	http.HandleFunc("/brand/statement", server.handleBrandStatement)
 	http.HandleFunc("/brand/deposit", server.handleBrandDeposit)
 	http.HandleFunc("/brand/export", server.handleBrandExport)
 	http.HandleFunc("/brand/stripe-webhook", server.handleStripeWebhook)

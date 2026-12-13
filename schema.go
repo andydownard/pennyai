@@ -822,6 +822,8 @@ func initDB(db *sql.DB) error {
 	// every row it inserts.
 	createIndexIfNotExists(db, `CREATE UNIQUE INDEX IF NOT EXISTS idx_brand_transactions_stripe_id
 		ON brand_transactions(stripe_id) WHERE stripe_id IS NOT NULL AND stripe_id <> ''`)
+	// One ledger for brand money (brand_ledger.go).
+	initBrandLedgerSchema(db)
 
 	// Bug reports table
 	_, err = db.Exec(`

@@ -261,8 +261,7 @@ func (s *Server) livePendingSwaps(userID string, viewer swapViewer) ([]PendingSw
 		  AND bd.status = 'active'
 		  AND (bd.starts_at <= datetime('now') OR bd.starts_at IS NULL)
 		  AND (bd.ends_at IS NULL OR bd.ends_at >= datetime('now'))
-		  AND (bd.total_budget_cents = 0 OR bd.total_budget_cents - bd.budget_spent_cents - bd.budget_reserved_cents >=
-		       CASE WHEN bd.deal_type = 'fully_free' THEN GREATEST(bd.max_rebate_cents + bd.platform_fee_cents, 1) ELSE 1 END)
+		  AND `+s.dealOfferableSQL("bd")+`
 		  AND NOT EXISTS (
 		    SELECT 1 FROM swap_events se2
 		    WHERE se2.user_id = se.user_id AND se2.deal_id = se.deal_id AND se2.item_id = se.item_id

@@ -23,6 +23,7 @@ type Config struct {
 	AppBaseURL          string // public app address (APP_BASE_URL, else WEBHOOK_BASE_URL, else default), no trailing slash
 	SecureCookies       bool
 	TestMode            bool
+	BrandFundsRequired  bool // BRAND_FUNDS_REQUIRED=1: refuse accepts and hide deals the brand's funds cannot cover
 	SendGridAPIKey      string
 	BlueCartAPIKey      string
 	GitHubPAT           string   // personal access token for creating issues
@@ -184,6 +185,9 @@ type Server struct {
 	// receiptEnhancer runs a stored receipt's structured extraction and swap
 	// verification; nil means processReceiptEnhanced. Tests stub it.
 	receiptEnhancer func(userID string, receiptID int, matchedNames []string, images []string)
+	// moneyIndexesMissing lists money-critical unique indexes absent at boot.
+	// While non-empty, accepts, settlements and deposits answer 503.
+	moneyIndexesMissing []string
 	logoCache    sync.Map // domain -> *cachedLogo
 	parseCache   sync.Map // normalized text -> *parseCacheEntry
 

@@ -21,7 +21,7 @@ func createFullyFreeDeal(t *testing.T, server *Server, offerBrand, offerProduct,
 			competitor_product, offer_brand, offer_product, discount_cents,
 			total_budget_cents, status, deal_type, max_rebate_cents,
 			platform_fee_cents, require_verified_identity, receipt_grace_days, upc
-		) VALUES (?, ?, ?, ?, ?, 'active', 'fully_free', ?, 100, 1, 7, '012345678901')`,
+		) VALUES (?, ?, ?, ?, ?, 'active', 'fully_free', ?, 150, 1, 7, '012345678901')`,
 		competitor, offerBrand, offerProduct, maxRebateCents,
 		budgetCents, maxRebateCents,
 	)
@@ -62,11 +62,12 @@ func TestFullyFree_AcceptNoBudgetDebit(t *testing.T) {
 		t.Errorf("expected action swap_accepted, got %s", resp.Action)
 	}
 
-	// Key assertion: budget should NOT be debited on accept for fully_free
+	// Key assertion: on accept a fully_free deal spends only the $1.50 fee;
+	// the rebate is reserved, not spent.
 	var spent int
 	server.db.QueryRow("SELECT budget_spent_cents FROM brand_deals WHERE id = ?", dealID).Scan(&spent)
-	if spent != 0 {
-		t.Errorf("expected budget_spent_cents 0 (no debit on accept for fully_free), got %d", spent)
+	if spent != 150 {
+		t.Errorf("expected budget_spent_cents 150 (the fee only on accept for fully_free), got %d", spent)
 	}
 
 	// Verify rebate was created with 'pending_purchase' status
@@ -131,11 +132,11 @@ func TestFullyFree_ReceiptVerify_BudgetDebit(t *testing.T) {
 		t.Errorf("expected verified_amount_cents 499, got %d", verifiedCents)
 	}
 
-	// Budget should now be debited: 499 (rebate) + 100 (platform fee) = 599
+	// Budget should now be debited: 499 (rebate) + 150 ($1.50 fee) = 649
 	var spent int
 	server.db.QueryRow("SELECT budget_spent_cents FROM brand_deals WHERE id = ?", dealID).Scan(&spent)
-	if spent != 599 {
-		t.Errorf("expected budget_spent_cents 599 (499 rebate + 100 fee), got %d", spent)
+	if spent != 649 {
+		t.Errorf("expected budget_spent_cents 649 (499 rebate + 150 fee), got %d", spent)
 	}
 
 	// Rebate status should be 'verified'
@@ -202,11 +203,11 @@ func TestFullyFree_ConcurrentReceiptVerifyDebitsOnce(t *testing.T) {
 		t.Errorf("verifications that succeeded: got %d, want exactly 1", wins)
 	}
 
-	// 499 rebate + 100 platform fee, charged once.
+	// 499 rebate + 150 fee, charged once.
 	var spent int
 	server.db.QueryRow("SELECT budget_spent_cents FROM brand_deals WHERE id = ?", dealID).Scan(&spent)
-	if spent != 599 {
-		t.Errorf("budget_spent_cents: got %d, want 599 (brand overcharged)", spent)
+	if spent != 649 {
+		t.Errorf("budget_spent_cents: got %d, want 649 (brand overcharged)", spent)
 	}
 }
 
@@ -272,8 +273,8 @@ func TestFullyFree_ReceiptVerifyRejectionDoesNotBurnRateLimit(t *testing.T) {
 	}
 	var spent int
 	server.db.QueryRow("SELECT budget_spent_cents FROM brand_deals WHERE id = ?", dealID).Scan(&spent)
-	if spent != 599 {
-		t.Errorf("budget_spent_cents: got %d, want 599", spent)
+	if spent != 649 {
+		t.Errorf("budget_spent_cents: got %d, want 649", spent)
 	}
 }
 
@@ -312,11 +313,11 @@ func TestFullyFree_DynamicRebate_ReceiptPriceLessThanMax(t *testing.T) {
 		t.Errorf("expected verified_amount_cents 599 (MIN of receipt price 599 and max 800), got %d", verifiedCents)
 	}
 
-	// Budget debit: 599 + 100 (platform fee) = 699
+	// Budget debit: 599 + 150 (fee) = 749
 	var spent int
 	server.db.QueryRow("SELECT budget_spent_cents FROM brand_deals WHERE id = ?", dealID).Scan(&spent)
-	if spent != 699 {
-		t.Errorf("expected budget_spent_cents 699, got %d", spent)
+	if spent != 749 {
+		t.Errorf("expected budget_spent_cents 749, got %d", spent)
 	}
 }
 
@@ -548,8 +549,8 @@ func TestFullyFree_BudgetExhaustedOnVerify(t *testing.T) {
 	cookies1 := []*http.Cookie{{Name: "session", Value: token1}}
 	cookies2 := []*http.Cookie{{Name: "session", Value: token2}}
 
-	// Create deal with tiny budget: only enough for 1 verification ($5 rebate + $1 fee = $6)
-	dealID := createFullyFreeDeal(t, server, "Acme", "Acme Product", "product", 500, 600)
+	// Create deal with tiny budget: only enough for 1 verification ($5 rebate + $1.50 fee = $6.50)
+	dealID := createFullyFreeDeal(t, server, "Acme", "Acme Product", "product", 500, 650)
 
 	// User 1 accepts and verifies
 	server.db.Exec("INSERT INTO list_items (id, user_id, name, department) VALUES (1, 'user-1', 'Product', 'Other')")
@@ -718,8 +719,8 @@ func TestFullyFree_BrandPortalCreate(t *testing.T) {
 	if maxRebate != 599 {
 		t.Errorf("expected max_rebate_cents 599, got %d", maxRebate)
 	}
-	if platformFee != 100 {
-		t.Errorf("expected platform_fee_cents 100 (default), got %d", platformFee)
+	if platformFee != 150 {
+		t.Errorf("expected platform_fee_cents 150 (the $1.50 fee), got %d", platformFee)
 	}
 	if requireVerified != 1 {
 		t.Errorf("expected require_verified_identity 1, got %d", requireVerified)
