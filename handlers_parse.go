@@ -8,6 +8,7 @@ import (
 	"log"
 	"net/http"
 	"strings"
+	"time"
 )
 
 // handleSwapAction processes swap accept/decline requests.
@@ -38,6 +39,11 @@ func (s *Server) handleSwapAction(w http.ResponseWriter, req ParseAndAddRequest,
 			return
 		}
 
+		// Money moves only while its unique-index guards exist.
+		if !s.moneyGuardsOK(w) {
+			return
+		}
+
 		// Household allergens, read before the transaction so the accept never
 		// holds a pooled connection while it waits for a second one (REB-2).
 		householdAllergens := s.getHouseholdAllergens(session.UserID)
@@ -46,7 +52,7 @@ func (s *Server) handleSwapAction(w http.ResponseWriter, req ParseAndAddRequest,
 		// their own transactions, so budget freed at 24 hours is usable now
 		// rather than at the next background sweep.
 		if req.SwapDealID > 0 { // 0 would sweep every deal
-			s.releaseExpiredFullyFreeReservations(req.SwapDealID)
+			s.reconcileExpiredHolds(req.SwapDealID)
 		}
 
 		// Wrap entire accept in a transaction — budget check + mutations are atomic (B11 fix)
@@ -61,17 +67,20 @@ func (s *Server) handleSwapAction(w http.ResponseWriter, req ParseAndAddRequest,
 		// Verify deal is active and read deal data — inside tx for atomicity
 		var offerBrand, offerProduct, status, dealType, trialProductName, trialSize, allergenNotes string
 		var discountCents, budgetTotal, budgetSpent, quantityOffered, maxRebateCents, requireVerifiedIdentity, platformFeeCents int
+		var brandUserID, receiptGraceDays int
 		err = tx.QueryRow(
 			`SELECT offer_brand, offer_product, discount_cents, total_budget_cents, budget_spent_cents, status,
 			        deal_type, quantity_offered, trial_product_name, trial_size, max_rebate_cents,
-			        COALESCE(allergen_notes, ''), require_verified_identity, platform_fee_cents
+			        COALESCE(allergen_notes, ''), require_verified_identity, platform_fee_cents,
+			        COALESCE(brand_user_id, 0), receipt_grace_days
 			 FROM brand_deals WHERE id = ?
 			   AND (starts_at <= datetime('now') OR starts_at IS NULL)
-			   AND (ends_at IS NULL OR ends_at >= datetime('now'))`,
+			   AND (ends_at IS NULL OR ends_at >= datetime('now'))
+			 FOR UPDATE`, // the terms read here are the terms charged and held (no edit can slip between)
 			req.SwapDealID,
 		).Scan(&offerBrand, &offerProduct, &discountCents, &budgetTotal, &budgetSpent, &status,
 			&dealType, &quantityOffered, &trialProductName, &trialSize, &maxRebateCents,
-			&allergenNotes, &requireVerifiedIdentity, &platformFeeCents)
+			&allergenNotes, &requireVerifiedIdentity, &platformFeeCents, &brandUserID, &receiptGraceDays)
 		if err != nil || status != "active" {
 			writeBadRequest(w, "Deal no longer available")
 			return
@@ -164,19 +173,19 @@ func (s *Server) handleSwapAction(w http.ResponseWriter, req ParseAndAddRequest,
 		}
 		swapEventID, _ := result.LastInsertId()
 
-		// fully_free deals debit nothing on accept: they reserve the most the
-		// rebate can cost (max rebate + platform fee) for 24 hours (REB-10), and
-		// verification moves the reservation to spent. The conditional UPDATE
-		// counts every live reservation, so a budget for one rebate takes one
-		// accept however many arrive at once.
+		// fully_free deals spend the $1.50 fee at accept and reserve only the
+		// most the rebate can cost for 24 hours (REB-10); verification moves the
+		// reservation to spent and expiry gives back only the rebate. The
+		// conditional UPDATE counts every live reservation, so a budget for one
+		// rebate takes one accept however many arrive at once.
 		isFullyFree := dealType == "fully_free"
 		reserveCents := 0
 		if isFullyFree {
-			reserveCents = maxRebateCents + platformFeeCents
+			reserveCents = maxRebateCents
 			result, err := tx.Exec(
-				`UPDATE brand_deals SET budget_reserved_cents = budget_reserved_cents + ?
+				`UPDATE brand_deals SET budget_reserved_cents = budget_reserved_cents + ?, budget_spent_cents = budget_spent_cents + ?
 				 WHERE id = ? AND (total_budget_cents = 0 OR budget_spent_cents + budget_reserved_cents + ? <= total_budget_cents)`,
-				reserveCents, req.SwapDealID, reserveCents,
+				reserveCents, swapAcceptFeeCents, req.SwapDealID, reserveCents+swapAcceptFeeCents,
 			)
 			if err != nil {
 				log.Printf("[swaps] failed to reserve deal %d budget: %v", req.SwapDealID, err)
@@ -188,11 +197,18 @@ func (s *Server) handleSwapAction(w http.ResponseWriter, req ParseAndAddRequest,
 				return // deferred tx.Rollback() discards the accepted event
 			}
 		} else {
-			// Atomic budget increment — conditional UPDATE prevents overspend under concurrency
+			// Atomic budget increment — conditional UPDATE prevents overspend under concurrency.
+			// Budget other accepts hold counts too (release review #2). The
+			// deal's budget caps what the brand pays per deal, so a brand-owned
+			// deal charges it the fee plus the rebate held (owner decision).
+			charge := discountCents
+			if brandUserID > 0 {
+				charge += swapAcceptFeeCents
+			}
 			if budgetTotal > 0 {
 				result, err := tx.Exec(
-					"UPDATE brand_deals SET budget_spent_cents = budget_spent_cents + ? WHERE id = ? AND (total_budget_cents = 0 OR budget_spent_cents + ? <= total_budget_cents)",
-					discountCents, req.SwapDealID, discountCents,
+					"UPDATE brand_deals SET budget_spent_cents = budget_spent_cents + ? WHERE id = ? AND (total_budget_cents = 0 OR budget_spent_cents + budget_reserved_cents + ? <= total_budget_cents)",
+					charge, req.SwapDealID, charge,
 				)
 				if err != nil {
 					log.Printf("[swaps] failed to update deal %d budget: %v", req.SwapDealID, err)
@@ -206,11 +222,34 @@ func (s *Server) handleSwapAction(w http.ResponseWriter, req ParseAndAddRequest,
 				}
 			} else {
 				if _, err := tx.Exec("UPDATE brand_deals SET budget_spent_cents = budget_spent_cents + ? WHERE id = ?",
-					discountCents, req.SwapDealID); err != nil {
+					charge, req.SwapDealID); err != nil {
 					log.Printf("[swaps] failed to update deal %d budget: %v", req.SwapDealID, err)
 					writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to process swap"})
 					return // deferred tx.Rollback() discards every write above
 				}
+			}
+		}
+
+		// Brand money (FIX_LIST 1, build requirement 2): charge the fee and
+		// hold the rebate cap from the brand's funds against this acceptance,
+		// in this transaction. Every deal type, fully_free included, takes
+		// this one path. Short funds refuse the accept and change nothing.
+		if brandUserID > 0 {
+			capCents, window := discountCents, time.Duration(receiptGraceDays)*24*time.Hour
+			if isFullyFree {
+				capCents, window = maxRebateCents, fullyFreeReservationTTL
+			}
+			if window <= 0 {
+				window = 7 * 24 * time.Hour
+			}
+			if err := ledgerHoldAtAccept(tx, brandUserID, req.SwapDealID, int(swapEventID), capCents, window, s.config.BrandFundsRequired); err != nil {
+				if errors.Is(err, errLedgerNoFunds) {
+					writeBadRequest(w, "Deal no longer available")
+					return // deferred tx.Rollback() discards every write above
+				}
+				log.Printf("[swaps] failed to hold brand funds for deal %d: %v", req.SwapDealID, err)
+				writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to process swap"})
+				return
 			}
 		}
 
@@ -296,10 +335,11 @@ func (s *Server) handleSwapAction(w http.ResponseWriter, req ParseAndAddRequest,
 		// reserved_until is on the database clock, the clock the sweep compares
 		// against; NULL when the rebate holds nothing.
 		if _, err := tx.Exec(
-			`INSERT INTO swap_rebates (user_id, swap_event_id, deal_id, amount_cents, status, reserved_cents, reserved_until)
-			 VALUES (?, ?, ?, ?, ?, ?, CASE WHEN ? > 0 THEN NOW() + make_interval(secs => ?) END)`,
+			`INSERT INTO swap_rebates (user_id, swap_event_id, deal_id, amount_cents, status, reserved_cents, reserved_until,
+			                           accept_fee_cents, fee_booked)
+			 VALUES (?, ?, ?, ?, ?, ?, CASE WHEN ? > 0 THEN NOW() + make_interval(secs => ?) END, ?, ?)`,
 			session.UserID, swapEventID, req.SwapDealID, rebateAmount, rebateStatus, reserveCents,
-			reserveCents, fullyFreeReservationTTL.Seconds(),
+			reserveCents, fullyFreeReservationTTL.Seconds(), swapAcceptFeeCents, 1,
 		); err != nil {
 			log.Printf("[swaps] failed to insert rebate: %v", err)
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to process swap"})
@@ -323,18 +363,14 @@ func (s *Server) handleSwapAction(w http.ResponseWriter, req ParseAndAddRequest,
 			}
 		}
 
-		// Auto-pause deal if budget now exhausted (not applicable for fully_free since budget debit is deferred)
-		if !isFullyFree {
-			var newBudgetSpent int
-			tx.QueryRow("SELECT budget_spent_cents FROM brand_deals WHERE id = ?", req.SwapDealID).Scan(&newBudgetSpent)
-			if budgetTotal > 0 && newBudgetSpent >= budgetTotal {
-				if _, err := tx.Exec("UPDATE brand_deals SET status = 'paused' WHERE id = ?", req.SwapDealID); err != nil {
-					log.Printf("[swaps] failed to auto-pause deal %d: %v", req.SwapDealID, err)
-					writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to process swap"})
-					return // deferred tx.Rollback() discards every write above
-				}
-				log.Printf("[swaps] deal %d auto-paused: budget exhausted", req.SwapDealID)
-			}
+		// Auto-pause the deal once its spent budget leaves no room for one more
+		// full accept. Reserved money is not counted: it may come back.
+		if res, err := tx.Exec(autoPauseDealSQL, req.SwapDealID); err != nil {
+			log.Printf("[swaps] failed to auto-pause deal %d: %v", req.SwapDealID, err)
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to process swap"})
+			return // deferred tx.Rollback() discards every write above
+		} else if n, _ := res.RowsAffected(); n > 0 {
+			log.Printf("[swaps] deal %d auto-paused: budget left is below one accept", req.SwapDealID)
 		}
 
 		if err := tx.Commit(); err != nil {
@@ -416,6 +452,18 @@ func (s *Server) handleReceiptScan(w http.ResponseWriter, session Session, image
 		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "You've reached the receipt scanning limit. Try again tomorrow."})
 		return
 	}
+
+	// Record the receipt's arrival before parsing (release review #4): from
+	// now until it is read, expiry cannot take a hold this receipt arrived in
+	// time for. Every return below ends the protection, except the hand-off to
+	// the async reader, which ends it when the read finishes.
+	uploadID := s.beginReceiptUpload(session.UserID)
+	handedOff := false
+	defer func() {
+		if !handedOff {
+			s.endReceiptUpload(uploadID)
+		}
+	}()
 
 	// SHA-256 dedup check
 	hasher := sha256.New()
@@ -509,9 +557,10 @@ func (s *Server) handleReceiptScan(w http.ResponseWriter, session Session, image
 	// (REB-6); a loser checks nothing off, starts no verification, and gets the
 	// duplicate answer. RowsAffected is read before LastInsertId, which is
 	// stale on a skipped insert.
-	result, insertErr := s.db.Exec(`INSERT INTO receipts (user_id, image_hash, items_found, items_matched) VALUES (?, ?, ?, 0)
+	result, insertErr := s.db.Exec(`INSERT INTO receipts (user_id, image_hash, items_found, items_matched, arrived_at)
+		VALUES (?, ?, ?, 0, COALESCE((SELECT arrived_at FROM receipt_uploads WHERE id = ?), NOW()))
 		ON CONFLICT DO NOTHING`,
-		session.UserID, imageHash, len(matchedNames))
+		session.UserID, imageHash, len(matchedNames), uploadID)
 	receiptID := 0
 	if insertErr != nil {
 		log.Printf("[receipt] failed to store receipt for user %s: %v", session.UserID, insertErr)
@@ -557,7 +606,12 @@ func (s *Server) handleReceiptScan(w http.ResponseWriter, session Session, image
 		if enhance == nil {
 			enhance = s.processReceiptEnhanced
 		}
-		safeGo("receiptEnhancer", func() { enhance(session.UserID, receiptID, matchedNames, images) })
+		// The reader ends the arrival protection when it finishes.
+		handedOff = true
+		safeGo("receiptEnhancer", func() {
+			defer s.endReceiptUpload(uploadID)
+			enhance(session.UserID, receiptID, matchedNames, images)
+		})
 	}
 
 	resp := ParseResponse{

@@ -146,7 +146,7 @@ func TestBrandDeposit_StripeReturnsToBrandPath(t *testing.T) {
 		gotBody = string(b)
 		return stubResponse(200, `{"id":"cs_test_1","url":"https://checkout.stripe.com/c/pay/cs_test_1"}`), nil
 	})
-	rr := doRequest(server.handleBrandDeposit, "POST", "/brand/deposit", map[string]int{"amount_cents": 12345}, []*http.Cookie{cookie})
+	rr := doRequest(server.handleBrandDeposit, "POST", "/brand/deposit", depositBody(12345), []*http.Cookie{cookie})
 	if rr.Code != http.StatusOK {
 		t.Fatalf("deposit: got %d: %s", rr.Code, rr.Body.String())
 	}

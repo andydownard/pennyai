@@ -69,6 +69,20 @@ interface DashboardData {
   purchase_rate: number
 }
 
+// GET /brand/funding: the brand's money as the server's ledger adds it up.
+interface Funding {
+  collected_cents: number
+  spent_cents: number
+  held_cents: number
+  owed_cents: number
+  available_cents: number
+}
+
+// A ledger row adds to the balance (deposit, released hold) or takes from it.
+function isCredit(type: string): boolean {
+  return type === 'deposit' || type === 'hold_release'
+}
+
 interface Transaction {
   id: number
   type: string
@@ -187,6 +201,7 @@ export function App({ signedOutScreen, onSignedOut }: { signedOutScreen: Screen;
   const [dashboard, setDashboard] = useState<DashboardData | null>(null)
   const [deals, setDeals] = useState<Deal[]>([])
   const [transactions, setTransactions] = useState<Transaction[]>([])
+  const [funding, setFunding] = useState<Funding | null>(null)
   const [dashDays, setDashDays] = useState(30)
 
   // Deal detail
@@ -305,6 +320,7 @@ export function App({ signedOutScreen, onSignedOut }: { signedOutScreen: Screen;
     if (screen === 'transactions') {
       setLoadError('')
       api<Transaction[]>('/brand/transactions').then(setTransactions).catch(err => setLoadError(errorText(err)))
+      api<Funding>('/brand/funding').then(setFunding).catch(err => setLoadError(errorText(err)))
     }
   }, [screen, loadDashboard, reloadKey])
 
@@ -1102,8 +1118,7 @@ export function App({ signedOutScreen, onSignedOut }: { signedOutScreen: Screen;
         {/* TRANSACTIONS / BILLING */}
         {/* ================================================================ */}
         {screen === 'transactions' && (() => {
-          const totalDeposits = transactions.filter(t => t.type === 'deposit').reduce((s, t) => s + t.amount_cents, 0)
-          const totalCharges = transactions.filter(t => t.type !== 'deposit').reduce((s, t) => s + t.amount_cents, 0)
+          // Totals come from the server's ledger, never from the visible rows.
           return (
           <>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
@@ -1112,8 +1127,10 @@ export function App({ signedOutScreen, onSignedOut }: { signedOutScreen: Screen;
             </div>
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(160px, 1fr))', gap: '12px', marginTop: '16px' }}>
               <MetricCard label="Current Balance" value={formatCents(user?.balance_cents || 0)} />
-              <MetricCard label="Total Deposited" value={formatCents(totalDeposits)} />
-              <MetricCard label="Total Spent" value={formatCents(totalCharges)} />
+              <MetricCard label="Total Deposited" value={formatCents(funding?.collected_cents || 0)} />
+              <MetricCard label="Total Spent" value={formatCents(funding?.spent_cents || 0)} />
+              <MetricCard label="Held for Rebates" value={formatCents(funding?.held_cents || 0)} />
+              <MetricCard label="Owed" value={formatCents(funding?.owed_cents || 0)} />
             </div>
             {transactions.length === 0 ? (
               <div style={{ ...cardStyle, marginTop: '16px', textAlign: 'center', padding: '48px 24px' }}>
@@ -1135,8 +1152,8 @@ export function App({ signedOutScreen, onSignedOut }: { signedOutScreen: Screen;
                   {transactions.map(t => (
                     <tr key={t.id} style={{ borderBottom: `1px solid ${BORDER}` }}>
                       <td style={tdStyle}>{new Date(t.created_at).toLocaleDateString()}</td>
-                      <td style={tdStyle}><span style={{ fontWeight: 600, color: t.type === 'deposit' ? BRAND : TEXT }}>{t.type}</span></td>
-                      <td style={tdStyle}>{t.type === 'deposit' ? '+' : '-'}{formatCents(t.amount_cents)}</td>
+                      <td style={tdStyle}><span style={{ fontWeight: 600, color: isCredit(t.type) ? BRAND : TEXT }}>{t.type}</span></td>
+                      <td style={tdStyle}>{isCredit(t.type) ? '+' : '-'}{formatCents(t.amount_cents)}</td>
                       <td style={tdStyle}>{t.description}</td>
                     </tr>
                   ))}
@@ -1590,6 +1607,9 @@ function DepositForm({ user, onDeposited, onCancel }: { user: BrandUser | null; 
   const [amount, setAmount] = useState(100)
   const [submitting, setSubmitting] = useState(false)
   const [error, setError] = useState('')
+  // One key per deposit attempt: a retry of the same attempt (double submit,
+  // network retry) reuses it, so the server credits or charges it once.
+  const depositKeyRef = useRef(crypto.randomUUID())
 
   const handleDeposit = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -1598,8 +1618,10 @@ function DepositForm({ user, onDeposited, onCancel }: { user: BrandUser | null; 
     try {
       const data = await api<{ checkout_url?: string; message?: string }>('/brand/deposit', {
         method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'Idempotency-Key': depositKeyRef.current },
         body: JSON.stringify({ amount_cents: amount * 100 }),
       })
+      depositKeyRef.current = crypto.randomUUID() // the next deposit is a new attempt
       if (data.checkout_url) {
         // Stripe Checkout redirect
         window.location.href = data.checkout_url

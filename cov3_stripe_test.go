@@ -130,12 +130,12 @@ func brandTxnCount(t *testing.T, server *Server, brandUserID int) int {
 
 func TestBrandDeposit_Auth(t *testing.T) {
 	server := newTestServer(t)
-	rr := doRequest(server.handleBrandDeposit, "POST", "/brand/deposit", map[string]int{"amount_cents": 10000}, nil)
+	rr := doRequest(server.handleBrandDeposit, "POST", "/brand/deposit", depositBody(10000), nil)
 	if rr.Code != http.StatusUnauthorized {
 		t.Errorf("no cookie: got %d, want 401", rr.Code)
 	}
 	bad := &http.Cookie{Name: "brand_session", Value: "nope"}
-	rr = doRequest(server.handleBrandDeposit, "POST", "/brand/deposit", map[string]int{"amount_cents": 10000}, []*http.Cookie{bad})
+	rr = doRequest(server.handleBrandDeposit, "POST", "/brand/deposit", depositBody(10000), []*http.Cookie{bad})
 	if rr.Code != http.StatusUnauthorized {
 		t.Errorf("bad cookie: got %d, want 401", rr.Code)
 	}
@@ -159,7 +159,7 @@ func TestBrandDeposit_BelowMinimumAndNegativeDoNotMoveBalance(t *testing.T) {
 	server.config.TestMode = true // the direct credit is the TEST_MODE-only fallback
 	cookie, id := brandRegister(t, server, "dep-neg@brand.com", "password1234", "NegCo")
 	for _, amt := range []int{0, -10000, 4999} {
-		rr := doRequest(server.handleBrandDeposit, "POST", "/brand/deposit", map[string]int{"amount_cents": amt}, []*http.Cookie{cookie})
+		rr := doRequest(server.handleBrandDeposit, "POST", "/brand/deposit", depositBody(amt), []*http.Cookie{cookie})
 		if rr.Code != http.StatusBadRequest {
 			t.Errorf("amount %d: got %d, want 400", amt, rr.Code)
 		}
@@ -170,7 +170,7 @@ func TestBrandDeposit_BelowMinimumAndNegativeDoNotMoveBalance(t *testing.T) {
 	if n := brandTxnCount(t, server, id); n != 0 {
 		t.Errorf("%d ledger rows written", n)
 	}
-	rr := doRequest(server.handleBrandDeposit, "POST", "/brand/deposit", map[string]int{"amount_cents": 5000}, []*http.Cookie{cookie})
+	rr := doRequest(server.handleBrandDeposit, "POST", "/brand/deposit", depositBody(5000), []*http.Cookie{cookie})
 	if rr.Code != http.StatusOK {
 		t.Errorf("minimum: got %d, want 200", rr.Code)
 	}
@@ -182,7 +182,7 @@ func TestBrandDeposit_TestModeLedgerAndCrossBrandIsolation(t *testing.T) {
 	cookieA, idA := brandRegister(t, server, "dep-a@brand.com", "password1234", "A Co")
 	_, idB := brandRegister(t, server, "dep-b@brand.com", "password1234", "B Co")
 
-	rr := doRequest(server.handleBrandDeposit, "POST", "/brand/deposit", map[string]int{"amount_cents": 7500}, []*http.Cookie{cookieA})
+	rr := doRequest(server.handleBrandDeposit, "POST", "/brand/deposit", depositBody(7500), []*http.Cookie{cookieA})
 	if rr.Code != http.StatusOK {
 		t.Fatalf("deposit: %d %s", rr.Code, rr.Body.String())
 	}
@@ -199,7 +199,7 @@ func TestBrandDeposit_TestModeLedgerAndCrossBrandIsolation(t *testing.T) {
 		t.Errorf("B ledger rows = %d, want 0", n)
 	}
 	// A body brand_user_id is ignored; the session decides who is credited.
-	doRequest(server.handleBrandDeposit, "POST", "/brand/deposit", map[string]interface{}{"amount_cents": 5000, "brand_user_id": idB}, []*http.Cookie{cookieA})
+	doRequest(server.handleBrandDeposit, "POST", "/brand/deposit", map[string]interface{}{"amount_cents": 5000, "brand_user_id": idB, "idempotency_key": "cov3-idb"}, []*http.Cookie{cookieA})
 	if b := brandBalance(t, server, idB); b != 0 {
 		t.Errorf("B credited via body field: %d", b)
 	}
@@ -221,7 +221,7 @@ func TestBrandDeposit_StripeCheckoutRedirect(t *testing.T) {
 		return stubResponse(200, `{"id":"cs_test_1","url":"https://checkout.stripe.com/c/pay/cs_test_1"}`), nil
 	})
 
-	rr := doRequest(server.handleBrandDeposit, "POST", "/brand/deposit", map[string]int{"amount_cents": 12345}, []*http.Cookie{cookie})
+	rr := doRequest(server.handleBrandDeposit, "POST", "/brand/deposit", depositBody(12345), []*http.Cookie{cookie})
 	if rr.Code != http.StatusOK {
 		t.Fatalf("got %d: %s", rr.Code, rr.Body.String())
 	}
@@ -260,7 +260,7 @@ func TestBrandDeposit_StripeFailures(t *testing.T) {
 
 	t.Run("transport error", func(t *testing.T) {
 		stubDefaultClient(t, func(r *http.Request) (*http.Response, error) { return nil, fmt.Errorf("boom") })
-		rr := doRequest(server.handleBrandDeposit, "POST", "/brand/deposit", map[string]int{"amount_cents": 6000}, []*http.Cookie{cookie})
+		rr := doRequest(server.handleBrandDeposit, "POST", "/brand/deposit", depositBody(6000), []*http.Cookie{cookie})
 		if rr.Code != http.StatusInternalServerError {
 			t.Errorf("got %d, want 500", rr.Code)
 		}
@@ -269,7 +269,7 @@ func TestBrandDeposit_StripeFailures(t *testing.T) {
 		stubDefaultClient(t, func(r *http.Request) (*http.Response, error) {
 			return stubResponse(401, `{"error":{"message":"Invalid API Key"}}`), nil
 		})
-		rr := doRequest(server.handleBrandDeposit, "POST", "/brand/deposit", map[string]int{"amount_cents": 6000}, []*http.Cookie{cookie})
+		rr := doRequest(server.handleBrandDeposit, "POST", "/brand/deposit", depositBody(6000), []*http.Cookie{cookie})
 		if rr.Code != http.StatusInternalServerError {
 			t.Errorf("got %d, want 500", rr.Code)
 		}
@@ -279,7 +279,7 @@ func TestBrandDeposit_StripeFailures(t *testing.T) {
 	})
 	t.Run("unparseable body", func(t *testing.T) {
 		stubDefaultClient(t, func(r *http.Request) (*http.Response, error) { return stubResponse(200, "<html>"), nil })
-		rr := doRequest(server.handleBrandDeposit, "POST", "/brand/deposit", map[string]int{"amount_cents": 6000}, []*http.Cookie{cookie})
+		rr := doRequest(server.handleBrandDeposit, "POST", "/brand/deposit", depositBody(6000), []*http.Cookie{cookie})
 		if rr.Code != http.StatusInternalServerError {
 			t.Errorf("got %d, want 500", rr.Code)
 		}
