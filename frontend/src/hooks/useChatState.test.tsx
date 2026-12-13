@@ -1097,17 +1097,43 @@ describe('processParseResult: onboarding nudges', () => {
 
 describe('name question (FIX_LIST row 49)', () => {
   // A name is saved only from the explicit name field in Profile, never from the chat box.
-  it.each(['Tofu', 'Sam Lee', 'Maria'])('after the question, "%s" in the chat box is parsed as groceries, never saved as a name', async (text) => {
-    fetchMock.mockResolvedValue(jsonRes(200, { action: 'add', items: [] }))
-    const { result, opts } = setup({ loginCount: 1, settingsFirstName: '' })
-    act(() => { result.current.processParseResult({ action: 'add', items: [mkItem(1)], added: 1, message: 'ok' }) })
+  const ask = (opts = {}) => {
+    const r = setup({ loginCount: 1, settingsFirstName: '', ...opts })
+    act(() => { r.result.current.processParseResult({ action: 'add', items: [mkItem(1)], added: 1, message: 'ok' }) })
     act(() => { vi.advanceTimersByTime(2500) })
+    return r
+  }
+
+  it.each(['Tofu', 'Sam Lee', 'Maria'])('while the question is up, "%s" is neither saved as a name nor parsed', async (text) => {
+    fetchMock.mockResolvedValue(jsonRes(200, { action: 'add', items: [] }))
+    const { result, opts } = ask()
     await send(result, text)
+    expect(fetchMock).not.toHaveBeenCalled()
     expect(opts.setSettingsFirstName).not.toHaveBeenCalled()
-    expect(opts.setSettingsLastName).not.toHaveBeenCalled()
-    expect(fetchMock.mock.calls.map(c => c[0])).not.toContain('/api/settings')
+    expect(result.current.chatText).toBe(text)
+    typeOut('Tap Add my name to set it in Profile, or Skip.')
+    expect(result.current.homePennyText).toBe('Tap Add my name to set it in Profile, or Skip.')
+    expect(result.current.homePennyBtns.map(b => b.label)).toEqual(['Add my name', 'Skip'])
+  })
+
+  it('after Skip, the same text is parsed as groceries', async () => {
+    fetchMock.mockResolvedValue(jsonRes(200, { action: 'add', items: [] }))
+    const { result, opts } = ask()
+    act(() => { result.current.homePennyBtns[1].onClick() })
+    await send(result, 'Tofu')
+    expect(opts.setSettingsFirstName).not.toHaveBeenCalled()
     expect(fetchMock.mock.calls[0][0]).toBe('/api/list/parse')
-    expect(JSON.parse(fetchMock.mock.calls[0][1].body).text).toBe(text)
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body).text).toBe('Tofu')
+  })
+
+  it('Add my name dismisses the question and opens Profile', async () => {
+    fetchMock.mockResolvedValue(jsonRes(200, { action: 'add', items: [] }))
+    const { result, opts } = ask()
+    act(() => { result.current.homePennyBtns[0].onClick() })
+    expect(opts.setScreen).toHaveBeenCalledWith('profile')
+    expect(result.current.homePennyBtns).toEqual([])
+    await send(result, 'Tofu')
+    expect(fetchMock.mock.calls[0][0]).toBe('/api/list/parse')
   })
 })
 

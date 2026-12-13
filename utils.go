@@ -227,10 +227,16 @@ func serveWithOGTags(w http.ResponseWriter, r *http.Request) {
 	page := string(data)
 
 	var ogTitle, ogDescription string
-	if strings.HasPrefix(r.URL.Path, "/r/") {
-		ogTitle = "Join me on Groflo!"
-		ogDescription = "I'm using Penny to organize my grocery list and save on groceries. Join my household and we can share lists and save together."
-	} else {
+	// Three link kinds, three promises: a referral is not an invite, and a shared list is a
+	// copy of a list whose join, if any, is offered only on the page itself.
+	switch {
+	case strings.HasPrefix(r.URL.Path, "/r/"):
+		ogTitle = "Try Groflo with me"
+		ogDescription = "I use Penny to keep my grocery list and save on groceries. Start your own list on Groflo."
+	case strings.HasPrefix(r.URL.Path, "/shared/"):
+		ogTitle = "A shared grocery list on Groflo"
+		ogDescription = "Someone shared their grocery list with you. Open it to see what's on it."
+	default:
 		ogTitle = "You're invited to a Groflo household!"
 		ogDescription = "Someone wants to share their grocery list with you. Join their household on Groflo and let Penny help you both save."
 	}

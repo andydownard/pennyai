@@ -120,6 +120,8 @@ export function useChatState(options: UseChatStateOptions) {
   const onboardingSwapsMentioned = useRef(localStorage.getItem('ob_swaps') === '1')
   const onboardingLinkEmailMentioned = useRef(localStorage.getItem('ob_link_email') === '1')
   const onboardingDietAsked = useRef(localStorage.getItem('ob_diet') === '1')
+  // The name question's buttons, while they are the ones Penny shows.
+  const nameQuestionBtns = useRef<{ label: string; onClick: () => void }[] | null>(null)
   // The "Allergies and diets" sheet, opened by "Yes" on the allergy question.
   const [dietarySheetOpen, setDietarySheetOpen] = useState(false)
 
@@ -424,10 +426,12 @@ export function useChatState(options: UseChatStateOptions) {
         setTimeout(() => {
           // The name is saved only from the name field in Profile, never from the chat box,
           // so a grocery typed here ("Tofu") is never taken for a name (FIX_LIST row 49).
-          typePennyHome("By the way, what should I call you?", asQuestion([
-            { label: 'Add my name', onClick: () => optRef.current.setScreen('profile') },
+          // While the question is up, a typed reply is held (see handleSendChat).
+          nameQuestionBtns.current = asQuestion([
+            { label: 'Add my name', onClick: () => { typePennyHome('You can add your name in Profile.'); optRef.current.setScreen('profile') } },
             { label: 'Skip', onClick: () => typePennyHome("No worries! Just keep adding items.") },
-          ]))
+          ])
+          typePennyHome("By the way, what should I call you?", nameQuestionBtns.current)
         }, 2500)
       }
       // After 2nd item on list: ask about allergies and diets (G30)
@@ -496,6 +500,13 @@ export function useChatState(options: UseChatStateOptions) {
   const handleSendChat = async () => {
     const { pendingImages } = optRef.current
     if ((!chatText.trim() && pendingImages.length === 0) || chatLoading || sendInFlightRef.current) return
+
+    // The name question is still up: a typed reply is neither a name nor an item until it is
+    // answered. The text stays in the box; Penny points at the buttons (FIX_LIST row 49).
+    if (nameQuestionBtns.current && homePennyBtns === nameQuestionBtns.current) {
+      typePennyHome('Tap Add my name to set it in Profile, or Skip.', nameQuestionBtns.current)
+      return
+    }
 
     // Disambiguation-aware routing: handle brand picks via chat input
     if (optRef.current.pennyDisambig.length > 0 && chatText.trim() && optRef.current.pendingImages.length === 0) {

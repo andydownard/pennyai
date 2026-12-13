@@ -9,14 +9,6 @@ function ScrollToHash() {
   const lastHash = useRef('')
 
   useEffect(() => {
-    // Send GA4 page_view on route change (SPA navigation)
-    if (typeof window.gtag === 'function') {
-      window.gtag('event', 'page_view', {
-        page_path: pathname + (hash || ''),
-        page_title: document.title,
-      })
-    }
-
     if (hash) {
       // Validate hash is a safe CSS selector
       if (/^#[a-zA-Z][\w-]*$/.test(hash)) {

@@ -168,7 +168,7 @@ export function BrandDealDeepDive({ dealId, onClose }: BrandDealDeepDiveProps) {
                     x={x + barWidth / 2}
                     y={chartHeight + 16}
                     textAnchor="middle"
-                    fontSize="9"
+                    fontSize="13"
                     fontFamily={FONT}
                     fill="var(--text-secondary)"
                   >

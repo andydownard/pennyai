@@ -22,9 +22,13 @@ const toPx = (n: string, unit: string) => parseFloat(n) * (unit === 'rem' || uni
 /** "file:line size" for every literal font size under the floor. */
 export function smallFonts(src: string): string[] {
   const out: string[] = []
-  const re = /fontSize:\s*(?:['"`](\d*\.?\d+)(px|rem|em)['"`]|(\d*\.?\d+)\b(?!\s*[*/+-]))|font-size:\s*(\d*\.?\d+)(px|rem|em)/g
+  // style objects, CSS text, and SVG/JSX attributes (fontSize="9" or fontSize={9}).
+  const re = /fontSize:\s*(?:['"`](\d*\.?\d+)(px|rem|em)['"`]|(\d*\.?\d+)\b(?!\s*[*/+-]))|font-size:\s*(\d*\.?\d+)(px|rem|em)|fontSize=(?:"|\{)\s*(\d*\.?\d+)\s*(?:"|\})/g
   for (const m of src.matchAll(re)) {
-    const px = m[1] ? toPx(m[1], m[2]) : m[3] ? parseFloat(m[3]) : toPx(m[4], m[5])
+    // An icon's glyph drawn in its own viewBox units is part of the icon, not text.
+    const line = src.slice(src.lastIndexOf('\n', m.index) + 1, src.indexOf('\n', m.index) >>> 0)
+    if (m[6] && line.includes('data-icon-glyph')) continue
+    const px = m[1] ? toPx(m[1], m[2]) : m[3] ? parseFloat(m[3]) : m[4] ? toPx(m[4], m[5]) : parseFloat(m[6])
     if (px < FLOOR_PX) out.push(`${src.slice(0, m.index).split('\n').length} ${m[0]}`)
   }
   return out
@@ -36,6 +40,9 @@ describe('font size floor', () => {
     expect(smallFonts(`a = { fontSize: '11px' }`)).toHaveLength(1)
     expect(smallFonts(`a = { fontSize: 12 }`)).toHaveLength(1)
     expect(smallFonts(`.x { font-size: 10px; }`)).toHaveLength(1)
+    expect(smallFonts(`<text fontSize="9">x</text>`)).toHaveLength(1)
+    expect(smallFonts(`<text fontSize={8}>x</text>`)).toHaveLength(1)
+    expect(smallFonts(`<text data-icon-glyph fontSize="7">%</text>`)).toEqual([])
     expect(smallFonts(`a = { fontSize: '0.8125rem', b: '13px' }; c = { fontSize: 14 }`)).toEqual([])
   })
 
@@ -58,8 +65,8 @@ describe('font size floor', () => {
 })
 
 describe('form fields', () => {
-  it('index.html sets every input, select and textarea to 16 px', () => {
+  it('index.html sets every input, select and textarea to at least 16 px', () => {
     const html = readFileSync(join(__dirname, '..', 'index.html'), 'utf8')
-    expect(html).toMatch(/input,\s*select,\s*textarea\s*\{\s*font-size:\s*16px\s*!important;?\s*\}/)
+    expect(html).toMatch(/input,\s*select,\s*textarea\s*\{\s*font-size:\s*max\(16px,\s*1rem\)\s*!important;?\s*\}/)
   })
 })

@@ -25,6 +25,11 @@ function expectTargets(container: HTMLElement) {
     const h = Math.max(px(b.style.height), px(b.style.minHeight))
     expect(w, `${name} width`).toBeGreaterThanOrEqual(44)
     expect(h, `${name} height`).toBeGreaterThanOrEqual(44)
+    // A negative offset larger than the container's 8px padding would clip the hit area
+    // inside a scrolling or overflow-hidden row.
+    for (const v of [b.style.marginTop, b.style.marginBottom, b.style.top, b.style.right]) {
+      expect(px(v || '0px') >= -8 || !v.endsWith('px'), `${name} offset ${v}`).toBe(true)
+    }
   }
 }
 

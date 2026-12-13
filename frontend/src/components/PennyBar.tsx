@@ -42,11 +42,10 @@ if (typeof document !== 'undefined' && !document.getElementById('penny-autosubmi
 
 /**
  * Returns true if the input looks like a simple grocery item that can be auto-submitted.
- * Heuristic: a finished word (the text ends in a space, so a pause mid-word never sends),
- * 1-4 words, no question marks, doesn't start with a command verb.
+ * Heuristic: 1-4 words, no question marks, doesn't start with a command verb.
+ * It sends 3s after the last keystroke; each keystroke restarts the wait.
  */
 function looksLikeSimpleItem(text: string): boolean {
-  if (!/\s$/.test(text)) return false
   const trimmed = text.trim()
   if (!trimmed) return false
   // No question marks anywhere
@@ -112,9 +111,10 @@ const btnStyle: React.CSSProperties = {
 }
 
 // Penny's action buttons (Undo, Review, ...): the pill above is what shows; the button around it is
-// a 44 x 44 px hit area (G28). The negative margin keeps the bar's height as it was.
+// a 44 x 44 px hit area (G28). The negative margin keeps the bar's height as it was; it stays
+// within the 8px padding around the buttons, so the overflow-hidden bar never clips the hit area.
 const actionBtnStyle: React.CSSProperties = {
-  minHeight: '44px', minWidth: '44px', margin: '-9px 0', padding: 0,
+  minHeight: '44px', minWidth: '44px', margin: '-8px 0', padding: 0,
   background: 'transparent', border: 'none', cursor: 'pointer', flexShrink: 0,
   display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
 }
@@ -125,7 +125,7 @@ function Chip({ onClick, ariaLabel, pad, pill, children }: {
   onClick: () => void; ariaLabel?: string; pad: string; pill?: React.CSSProperties; children: React.ReactNode
 }) {
   return (
-    <button onClick={onClick} aria-label={ariaLabel} style={{ ...actionBtnStyle, margin: '-6px 0' }}>
+    <button onClick={onClick} aria-label={ariaLabel} style={{ ...actionBtnStyle, margin: 0 }}>
       <span style={{ ...btnStyle, display: 'inline-block', padding: pad, whiteSpace: 'nowrap', ...pill }}>{children}</span>
     </button>
   )
@@ -181,6 +181,15 @@ export function PennyBar({
   const onSendRef = useRef(onSend)
   onSendRef.current = onSend
 
+  // Auto-send only while the caret sits at the end of the text with nothing selected, so a
+  // shopper editing the middle of "whole milk" is never sent mid-edit.
+  const caretAtEnd = () => {
+    const el = chatInputRef.current
+    // Not focused: nobody is editing, so the caret does not matter.
+    if (!el || document.activeElement !== el) return true
+    return el.selectionStart === el.selectionEnd && el.selectionEnd === el.value.length
+  }
+
   const clearAutoSubmit = useCallback(() => {
     if (autoSubmitTimer.current) {
       clearTimeout(autoSubmitTimer.current)
@@ -205,6 +214,7 @@ export function PennyBar({
       autoSubmitTimer.current = setTimeout(() => {
         autoSubmitTimer.current = null
         setAutoSubmitProgress(false)
+        if (!caretAtEnd()) return
         // Confirm the hands-free auto-add with a soft pulse synced to the ring
         // completing, so the "Penny added it for you" moment is felt, not silent.
         haptic.tap()
@@ -274,7 +284,7 @@ export function PennyBar({
           const pad = keyboardOpen ? '4px 10px' : '5px 12px'
           return (
             <div style={{ position: 'relative' }}>
-              <div style={{ display: 'flex', flexWrap: 'nowrap', overflowX: 'auto', gap: '6px', padding: keyboardOpen ? `4px 12px 6px ${indent(18)}px` : `4px 16px 10px ${indent(28)}px`, WebkitOverflowScrolling: 'touch' as any, scrollbarWidth: 'none' as any, msOverflowStyle: 'none' as any }}>
+              <div style={{ display: 'flex', flexWrap: 'nowrap', overflowX: 'auto', gap: '6px', padding: keyboardOpen ? `0 12px 2px ${indent(18)}px` : `0 16px 4px ${indent(28)}px`, WebkitOverflowScrolling: 'touch' as any, scrollbarWidth: 'none' as any, msOverflowStyle: 'none' as any }}>
                 {isAuto ? (
                   <>
                     <Chip onClick={() => { setShowAltsForAuto(false); onBrandPick(d.current_brand) }} pad={pad}>OK</Chip>
@@ -316,7 +326,7 @@ export function PennyBar({
                 aria-label={`Remove image ${idx + 1}`}
                 onClick={() => onRemoveImage(idx)}
                 style={{
-                  position: 'absolute', top: '-12px', right: '-12px',
+                  position: 'absolute', top: '-4px', right: '-4px',
                   width: '44px', height: '44px', background: 'transparent', border: 'none',
                   display: 'flex', alignItems: 'center', justifyContent: 'center',
                   cursor: 'pointer', padding: 0,
