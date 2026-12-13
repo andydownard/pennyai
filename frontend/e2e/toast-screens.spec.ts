@@ -6,7 +6,7 @@ import { login, signOutViaMenu } from './helpers'
  *
  * Errors and confirmations are raised through one toast. Home shows it in Penny's bar and
  * My Lists, Share & Earn, the Dashboard and Receipts draw it themselves. Profile, Settings,
- * Help and Savings drew nothing, so a failure there was invisible.
+ * Help and Balance (then Savings) drew nothing, so a failure there was invisible.
  *
  * A screen must show a toast once: a second copy on a screen that already draws its own is the
  * mistake the "once" tests below guard against.
@@ -56,11 +56,12 @@ test.describe('Toasts show on the screens that drew none', () => {
     })
   }
 
-  test('Savings: a message raised a moment earlier is still there when the screen opens', async ({ page }) => {
+  test('Balance: a message raised a moment earlier is still there when the screen opens', async ({ page }) => {
     await page.route('**/auth/logout', route => route.abort())
     await signOutViaMenu(page) // fails on Home; Penny's bar says so
     await page.getByRole('button', { name: /^View savings/ }).click()
     await expect(page).toHaveURL(/\/earnings$/)
+    await expect(page.getByText('Balance', { exact: true }).first()).toBeVisible() // the page title (was "Savings")
     await expect(page.getByRole('alert').filter({ hasText: SIGN_OUT_FAILED })).toBeVisible()
   })
 })
