@@ -11,10 +11,6 @@ vi.mock('../components/Footer', () => ({
   default: () => <footer data-testid="footer">Footer Mock</footer>,
 }))
 
-vi.mock('../components/FeedbackWidget', () => ({
-  default: () => <div data-testid="feedback-widget">Feedback Mock</div>,
-}))
-
 vi.mock('../components/Header', () => ({
   default: () => <header data-testid="header">Header Mock</header>,
 }))
@@ -58,9 +54,10 @@ describe('Layout component', () => {
       expect(screen.getByTestId('footer')).toBeInTheDocument()
     })
 
-    it('renders FeedbackWidget component', () => {
+    it('renders no feedback widget (it asked for a phone number)', () => {
       renderLayout()
-      expect(screen.getByTestId('feedback-widget')).toBeInTheDocument()
+      expect(screen.queryByLabelText('Product feedback')).not.toBeInTheDocument()
+      expect(document.querySelector('input[type="tel"]')).not.toBeInTheDocument()
     })
 
     it('renders child route content via Outlet', () => {
@@ -164,13 +161,6 @@ describe('Layout component', () => {
       const footer = screen.getByTestId('footer')
       expect(main.compareDocumentPosition(footer) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     })
-
-    it('FeedbackWidget is rendered after Footer', () => {
-      renderLayout()
-      const footer = screen.getByTestId('footer')
-      const widget = screen.getByTestId('feedback-widget')
-      expect(footer.compareDocumentPosition(widget) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
-    })
   })
 
   // ===== HASH VALIDATION =====
@@ -221,12 +211,11 @@ describe('Layout component', () => {
 
   // ===== COMPONENT INTEGRATION =====
   describe('component integration', () => {
-    it('renders all 4 layout components (Header, main, Footer, FeedbackWidget)', () => {
+    it('renders all 3 layout components (Header, main, Footer)', () => {
       renderLayout()
       expect(screen.getByTestId('header')).toBeInTheDocument()
       expect(document.querySelector('main')).toBeInTheDocument()
       expect(screen.getByTestId('footer')).toBeInTheDocument()
-      expect(screen.getByTestId('feedback-widget')).toBeInTheDocument()
     })
 
     it('main element contains the route content', () => {
@@ -240,12 +229,6 @@ describe('Layout component', () => {
       const main = document.querySelector('main')
       expect(main?.querySelector('[data-testid="header"]')).not.toBeInTheDocument()
       expect(main?.querySelector('[data-testid="footer"]')).not.toBeInTheDocument()
-    })
-
-    it('FeedbackWidget is not inside main', () => {
-      renderLayout()
-      const main = document.querySelector('main')
-      expect(main?.querySelector('[data-testid="feedback-widget"]')).not.toBeInTheDocument()
     })
   })
 

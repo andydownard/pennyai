@@ -508,7 +508,10 @@ END $f$ LANGUAGE plpgsql`); err != nil {
 	}
 }
 
-func TestRestore_FailedInsertPutsItemsBackInStash(t *testing.T) {
+// Release review #8: the restore and the emptying of the stash commit in one
+// transaction. When any item cannot be restored, nothing is restored and the
+// whole stash stays, so an interrupted undo can never lose items.
+func TestRestore_FailedInsertRestoresNothingAndKeepsWholeStash(t *testing.T) {
 	server := newTestServer(t)
 	cookie, uid := loginUser(t, server, "5557070023")
 	w7Seed(t, server, uid, "Milk", true)
@@ -520,14 +523,28 @@ func TestRestore_FailedInsertPutsItemsBackInStash(t *testing.T) {
 	rr := w7Restore(server, cookie)
 	var resp ParseResponse
 	json.Unmarshal(rr.Body.Bytes(), &resp)
-	if resp.Added != 1 {
-		t.Fatalf("added %d, want 1 (Milk)", resp.Added)
+	if resp.Added != 0 || resp.Message != parseFailedMessage {
+		t.Fatalf("resp = added %d, message %q; want 0 and the failure message", resp.Added, resp.Message)
 	}
-	if got := w7ListNames(t, server, uid); !w7Eq(got, []string{"Milk"}) {
-		t.Fatalf("list = %v, want [Milk]", got)
+	if got := w7ListNames(t, server, uid); len(got) != 0 {
+		t.Fatalf("list = %v, want empty: a partial restore must roll back", got)
 	}
-	if got := w7StashNames(t, server, uid); !w7Eq(got, []string{"Boom"}) {
-		t.Fatalf("stash = %v, want [Boom]: the item that failed must stay undoable", got)
+	if got := w7StashNames(t, server, uid); !w7Eq(got, []string{"Boom", "Milk"}) {
+		t.Fatalf("stash = %v, want [Boom Milk]: every item must stay undoable", got)
+	}
+
+	// Once the cause is gone, the same undo restores everything.
+	if _, err := server.db.Exec("DROP TRIGGER w7_fail_insert ON list_items"); err != nil {
+		t.Fatal(err)
+	}
+	rr = w7Restore(server, cookie)
+	resp = ParseResponse{}
+	json.Unmarshal(rr.Body.Bytes(), &resp)
+	if resp.Added != 2 {
+		t.Fatalf("retry added %d, want 2", resp.Added)
+	}
+	if got := w7StashNames(t, server, uid); len(got) != 0 {
+		t.Fatalf("stash after a full restore = %v, want empty", got)
 	}
 }
 
@@ -547,23 +564,6 @@ func TestRestore_EverythingFailsKeepsStashAndSaysListUnchanged(t *testing.T) {
 	}
 	if got := w7StashNames(t, server, uid); !w7Eq(got, []string{"Boom"}) {
 		t.Fatalf("stash = %v, want [Boom]", got)
-	}
-}
-
-func TestRestore_PutBackNeverOverwritesANewerStash(t *testing.T) {
-	server := newTestServer(t)
-	_, uid := loginUser(t, server, "5557070025")
-	w7FailInsertsNamed(t, server, "Boom")
-	// A newer clear stashed Eggs between the take and the failed insert.
-	if _, err := server.db.Exec(`UPDATE users SET last_cleared_items = '[{"name":"Eggs","quantity":1}]' WHERE id = ?`, uid); err != nil {
-		t.Fatal(err)
-	}
-	added, failed := restoreClearedItems(server.db, uid, []ParsedItem{{Name: "Boom", Quantity: 1}})
-	if len(added) != 0 || failed != 1 {
-		t.Fatalf("added %d failed %d", len(added), failed)
-	}
-	if got := w7StashNames(t, server, uid); !w7Eq(got, []string{"Eggs"}) {
-		t.Fatalf("stash = %v, want the newer [Eggs]", got)
 	}
 }
 

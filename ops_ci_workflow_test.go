@@ -17,6 +17,20 @@ func opsCIWorkflow(t *testing.T) string {
 	return opsRepoFile(t, ".github/workflows/ci.yml")
 }
 
+// Tests failed locally on Node 26 (FIX_LIST row 56). Both frontends pin Node 20 with an
+// .nvmrc, the same version CI uses.
+func TestNodeVersionIsPinnedTo20(t *testing.T) {
+	for _, dir := range []string{"frontend", "frontend-brand"} {
+		if got := strings.TrimSpace(opsRepoFile(t, dir+"/.nvmrc")); got != "20" {
+			t.Errorf("%s/.nvmrc = %q, want 20", dir, got)
+		}
+	}
+	wf := opsCIWorkflow(t)
+	if strings.Count(wf, "node-version:") != strings.Count(wf, "node-version: '20'") {
+		t.Error("a CI job uses a Node version other than 20, out of step with .nvmrc")
+	}
+}
+
 // The Pre-Merge Checklist makes `npx playwright test` a gate, so CI runs it, against a
 // PostgreSQL service, from the frontend directory, and keeps the results when it fails.
 func TestCIWorkflow_RunsPlaywright(t *testing.T) {

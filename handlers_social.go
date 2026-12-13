@@ -4,10 +4,13 @@ import (
 	"crypto/rand"
 	"database/sql"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
+	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // =============================================================================
@@ -262,6 +265,11 @@ func (s *Server) handleJoin(w http.ResponseWriter, r *http.Request) {
 		writeBadRequest(w, "Code is required")
 		return
 	}
+	// PostgreSQL text cannot hold a NUL byte; such a code can never match.
+	if strings.ContainsRune(req.Code, 0) || !utf8.ValidString(req.Code) {
+		writeBadRequest(w, "That invite code doesn't look right. Please check and try again.")
+		return
+	}
 
 	// Look up invite
 	var inviteID int
@@ -273,8 +281,12 @@ func (s *Server) handleJoin(w http.ResponseWriter, r *http.Request) {
 		"SELECT id, household_id, created_by, expires_at, used_by FROM invites WHERE code = ?",
 		req.Code,
 	).Scan(&inviteID, &householdID, &createdBy, &expiresAt, &usedBy)
-	if err != nil {
+	if errors.Is(err, sql.ErrNoRows) {
 		writeNotFound(w, "That invite code doesn't look right. Please check and try again.")
+		return
+	}
+	if err != nil {
+		dbError(w, err, "We couldn't check that invite code. Please try again.")
 		return
 	}
 

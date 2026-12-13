@@ -5,11 +5,14 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 )
 
-// BRN-10: the only brand login throttle was per client IP, which a caller can
-// rotate. Now ten failed attempts per account in fifteen minutes lock that
-// account (answer 429) whatever address the next attempt comes from.
+// BRN-10: failed brand logins are limited per account. Failures are counted
+// per (account, client IP) so a stranger's wrong guesses can never lock the
+// real owner out: ten failures from one address in fifteen minutes lock that
+// account for that address only, and the correct password from anywhere else
+// still works.
 
 func brn10Login(server *Server, email, password string, i int) int {
 	rr := doRequestFromIP(server.handleBrandLogin, "/brand/login",
@@ -18,31 +21,73 @@ func brn10Login(server *Server, email, password string, i int) int {
 	return rr.Code
 }
 
-func brn10ResetIPLimiter(t *testing.T) {
-	t.Helper()
-	clear := func() {
-		brandLoginIPLimiter.Range(func(k, _ any) bool { brandLoginIPLimiter.Delete(k); return true })
-	}
-	clear()
-	t.Cleanup(clear)
+func brn10ClearIPLimiter() {
+	brandLoginIPLimiter.Range(func(k, _ any) bool { brandLoginIPLimiter.Delete(k); return true })
 }
 
-func TestBrandLogin_PerAccountLimitSurvivesIPRotation(t *testing.T) {
+func brn10ResetIPLimiter(t *testing.T) {
+	t.Helper()
+	brn10ClearIPLimiter()
+	t.Cleanup(brn10ClearIPLimiter)
+}
+
+// brn10ClearBackoff forgets the account-wide backoff (see the backoff tests).
+func brn10ClearBackoff(server *Server) {
+	server.parseLimiter.Range(func(k, _ any) bool {
+		if s, ok := k.(string); ok && strings.HasPrefix(s, brandLoginBackoffPrefix) {
+			server.parseLimiter.Delete(k)
+		}
+		return true
+	})
+}
+
+// brn10LoginSameIP sends an attempt from addr, clearing the separate per-IP
+// limiter and the account backoff first so only the per-(account, IP) count
+// is exercised.
+func brn10LoginSameIP(server *Server, email, password, addr string) int {
+	brn10ClearIPLimiter()
+	brn10ClearBackoff(server)
+	rr := doRequestFromIP(server.handleBrandLogin, "/brand/login",
+		map[string]string{"email": email, "password": password}, addr)
+	return rr.Code
+}
+
+func TestBrandLogin_PerAccountLimitLocksFailingAddress(t *testing.T) {
 	brn10ResetIPLimiter(t)
 	server := newTestServer(t)
 	brandRegister(t, server, "victim@brand.com", "password1234", "Victim Co")
 
 	for i := 0; i < 10; i++ {
-		if code := brn10Login(server, "victim@brand.com", "wrong-guess", i); code != http.StatusUnauthorized {
+		if code := brn10LoginSameIP(server, "victim@brand.com", "wrong-guess", "10.1.1.1:1"); code != http.StatusUnauthorized {
 			t.Fatalf("wrong attempt %d: got %d, want 401", i, code)
 		}
 	}
-	if code := brn10Login(server, "victim@brand.com", "password1234", 100); code != http.StatusTooManyRequests {
-		t.Fatalf("11th attempt (correct password, new IP): got %d, want 429", code)
+	if code := brn10LoginSameIP(server, "victim@brand.com", "wrong-guess", "10.1.1.1:1"); code != http.StatusTooManyRequests {
+		t.Fatalf("11th attempt from same address: got %d, want 429", code)
 	}
 	// Case and spacing in the email do not escape the lock.
-	if code := brn10Login(server, "  VICTIM@brand.com ", "password1234", 101); code != http.StatusTooManyRequests {
+	if code := brn10LoginSameIP(server, "  VICTIM@brand.com ", "wrong-guess", "10.1.1.1:1"); code != http.StatusTooManyRequests {
 		t.Fatalf("re-cased email: got %d, want 429", code)
+	}
+}
+
+func TestBrandLogin_OthersFailuresNeverRefuseCorrectPassword(t *testing.T) {
+	brn10ResetIPLimiter(t)
+	clock := brn10InstallClock(t)
+	server := newTestServer(t)
+	brandRegister(t, server, "victim@brand.com", "password1234", "Victim Co")
+
+	// An attacker burns failures against the account from several addresses,
+	// as fast as the account backoff lets them.
+	for i := 0; i < 30; i++ {
+		brn10ClearIPLimiter()
+		brn10Login(server, "victim@brand.com", "wrong-guess", i%3)
+		clock.Advance(30 * time.Second)
+	}
+	// The owner, from their own address, still gets in (no hard lock).
+	brn10ClearIPLimiter()
+	if code := brn10Login(server, "victim@brand.com", "password1234", 77); code != http.StatusOK {
+		t.Fatalf("owner with correct password: got %d, want 200", code)
 	}
 }
 
@@ -50,11 +95,11 @@ func TestBrandLogin_UnknownEmailFailuresCount(t *testing.T) {
 	brn10ResetIPLimiter(t)
 	server := newTestServer(t)
 	for i := 0; i < 10; i++ {
-		if code := brn10Login(server, "nobody@brand.com", "whatever1", i); code != http.StatusUnauthorized {
+		if code := brn10LoginSameIP(server, "nobody@brand.com", "whatever1", "10.2.2.2:1"); code != http.StatusUnauthorized {
 			t.Fatalf("unknown email attempt %d: got %d, want 401", i, code)
 		}
 	}
-	if code := brn10Login(server, "nobody@brand.com", "whatever1", 50); code != http.StatusTooManyRequests {
+	if code := brn10LoginSameIP(server, "nobody@brand.com", "whatever1", "10.2.2.2:1"); code != http.StatusTooManyRequests {
 		t.Fatalf("11th unknown-email attempt: got %d, want 429", code)
 	}
 }
@@ -66,13 +111,13 @@ func TestBrandLogin_OtherAccountUnaffected(t *testing.T) {
 	brandRegister(t, server, "free@brand.com", "password5678", "Free Co")
 
 	for i := 0; i < 10; i++ {
-		brn10Login(server, "locked@brand.com", "wrong-guess", i)
+		brn10LoginSameIP(server, "locked@brand.com", "wrong-guess", "10.3.3.3:1")
 	}
-	if code := brn10Login(server, "locked@brand.com", "password1234", 20); code != http.StatusTooManyRequests {
+	if code := brn10LoginSameIP(server, "locked@brand.com", "password1234", "10.3.3.3:1"); code != http.StatusTooManyRequests {
 		t.Fatalf("locked account: got %d, want 429", code)
 	}
-	// Account B logs in from an address used against A.
-	if code := brn10Login(server, "free@brand.com", "password5678", 0); code != http.StatusOK {
+	// Account B logs in from the address used against A.
+	if code := brn10LoginSameIP(server, "free@brand.com", "password5678", "10.3.3.3:1"); code != http.StatusOK {
 		t.Fatalf("other account: got %d, want 200", code)
 	}
 }

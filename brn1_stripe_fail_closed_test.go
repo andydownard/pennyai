@@ -125,7 +125,7 @@ func TestBrandDeposit_NoStripeKey_NotTestMode_Refused(t *testing.T) {
 	cookie, id := brandRegister(t, server, "nokey@brand.com", "password1234", "NoKeyCo")
 
 	for i := 0; i < 2; i++ {
-		rr := doRequest(server.handleBrandDeposit, "POST", "/brand/deposit", map[string]int{"amount_cents": 10000}, []*http.Cookie{cookie})
+		rr := doRequest(server.handleBrandDeposit, "POST", "/brand/deposit", depositBody(10000), []*http.Cookie{cookie})
 		if rr.Code != http.StatusServiceUnavailable {
 			t.Errorf("attempt %d: got %d, want 503", i, rr.Code)
 		}
@@ -148,7 +148,7 @@ func TestBrandDeposit_TestModeFallback_Atomic(t *testing.T) {
 	_, otherID := brandRegister(t, server, "fallback-other@brand.com", "password1234", "FallbackOtherCo")
 
 	for i := 0; i < 2; i++ {
-		rr := doRequest(server.handleBrandDeposit, "POST", "/brand/deposit", map[string]int{"amount_cents": 6000}, []*http.Cookie{cookie})
+		rr := doRequest(server.handleBrandDeposit, "POST", "/brand/deposit", depositBody(6000), []*http.Cookie{cookie})
 		if rr.Code != http.StatusOK {
 			t.Fatalf("deposit %d: got %d: %s", i, rr.Code, rr.Body.String())
 		}
@@ -164,7 +164,7 @@ func TestBrandDeposit_TestModeFallback_Atomic(t *testing.T) {
 		t.Errorf("another brand was credited: %d", b)
 	}
 
-	rr := doRequest(server.handleBrandDeposit, "POST", "/brand/deposit", map[string]int{"amount_cents": 6000}, nil)
+	rr := doRequest(server.handleBrandDeposit, "POST", "/brand/deposit", depositBody(6000), nil)
 	if rr.Code != http.StatusUnauthorized {
 		t.Errorf("no session: got %d, want 401", rr.Code)
 	}
@@ -180,7 +180,7 @@ func TestBrandDeposit_TestModeFallback_NoBalanceRowStillCredits(t *testing.T) {
 		t.Fatalf("removing balance row: %v", err)
 	}
 
-	rr := doRequest(server.handleBrandDeposit, "POST", "/brand/deposit", map[string]int{"amount_cents": 6000}, []*http.Cookie{cookie})
+	rr := doRequest(server.handleBrandDeposit, "POST", "/brand/deposit", depositBody(6000), []*http.Cookie{cookie})
 	if rr.Code != http.StatusOK {
 		t.Fatalf("got %d, want 200: %s", rr.Code, rr.Body.String())
 	}
@@ -201,12 +201,12 @@ func TestBrandDeposit_RateLimitedPerBrand(t *testing.T) {
 	cookieB, idB := brandRegister(t, server, "rl-b@brand.com", "password1234", "RateB Co")
 
 	for i := 0; i < brandDepositMax; i++ {
-		rr := doRequest(server.handleBrandDeposit, "POST", "/brand/deposit", map[string]int{"amount_cents": 5000}, []*http.Cookie{cookieA})
+		rr := doRequest(server.handleBrandDeposit, "POST", "/brand/deposit", depositBody(5000), []*http.Cookie{cookieA})
 		if rr.Code != http.StatusOK {
 			t.Fatalf("attempt %d: got %d, want 200", i, rr.Code)
 		}
 	}
-	rr := doRequest(server.handleBrandDeposit, "POST", "/brand/deposit", map[string]int{"amount_cents": 5000}, []*http.Cookie{cookieA})
+	rr := doRequest(server.handleBrandDeposit, "POST", "/brand/deposit", depositBody(5000), []*http.Cookie{cookieA})
 	if rr.Code != http.StatusTooManyRequests {
 		t.Errorf("attempt over the limit: got %d, want 429", rr.Code)
 	}
@@ -217,7 +217,7 @@ func TestBrandDeposit_RateLimitedPerBrand(t *testing.T) {
 		t.Errorf("A ledger rows = %d, want %d", n, brandDepositMax)
 	}
 
-	rr = doRequest(server.handleBrandDeposit, "POST", "/brand/deposit", map[string]int{"amount_cents": 5000}, []*http.Cookie{cookieB})
+	rr = doRequest(server.handleBrandDeposit, "POST", "/brand/deposit", depositBody(5000), []*http.Cookie{cookieB})
 	if rr.Code != http.StatusOK {
 		t.Errorf("B shares A's limit: got %d, want 200", rr.Code)
 	}

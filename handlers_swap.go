@@ -66,6 +66,10 @@ func (s *Server) checkDealsForItems(userID string, addedItems []ListItem) *Pendi
 		return nil
 	}
 
+	// Offer only a deal with budget room for one full accept and, with
+	// BRAND_FUNDS_REQUIRED, brand funds for it.
+	fundedFilter := "AND " + s.dealOfferableSQL("brand_deals")
+
 	// Load active deals with price comparison & why data
 	rows, err := s.db.Query(`
 		SELECT id, competitor_product, offer_brand, offer_product, discount_cents,
@@ -86,6 +90,7 @@ func (s *Server) checkDealsForItems(userID string, addedItems []ListItem) *Pendi
 		WHERE status = 'active'
 		  AND (starts_at <= datetime('now') OR starts_at IS NULL)
 		  AND (ends_at IS NULL OR ends_at >= datetime('now'))
+		  ` + fundedFilter + `
 	`)
 	if err != nil {
 		log.Printf("[swaps] failed to load deals: %v", err)
@@ -147,7 +152,7 @@ func (s *Server) checkDealsForItems(userID string, addedItems []ListItem) *Pendi
 		d.BudgetRemaining = budgetTotal - budgetSpent - budgetReserved
 		need := 1
 		if d.DealType == "fully_free" {
-			need = d.MaxRebateCents + d.PlatformFeeCents
+			need = d.MaxRebateCents + swapAcceptFeeCents
 		}
 		if need < 1 {
 			need = 1
@@ -357,7 +362,6 @@ func (s *Server) checkDealsForItems(userID string, addedItems []ListItem) *Pendi
 	return nil
 }
 
-// parseUnitPriceCents extracts cents from a unit price string like "$0.10/oz" → 10.
 // allergenSynonyms maps a declared allergen (singular, lowercase) to the words
 // that reveal it in a deal's text. Deliberately broad: a false match only
 // withholds a swap, a miss can hurt someone (REB-11).
@@ -461,6 +465,7 @@ func fullyFreeBlocked(q dbExecer, userID string, dealID, requireVerifiedIdentity
 	return false
 }
 
+// parseUnitPriceCents extracts cents from a unit price string like "$0.10/oz" → 10.
 func parseUnitPriceCents(s string) int {
 	s = strings.TrimSpace(s)
 	s = strings.TrimPrefix(s, "$")
