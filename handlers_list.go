@@ -331,6 +331,87 @@ type listStateRequest struct {
 	Checked *bool `json:"checked"`
 	Urgent  *bool `json:"urgent"`
 	Claimed *bool `json:"claimed"`
+	// OpID and Version come from the offline queue (Build req 7). OpID makes a
+	// replay apply once; Version is the item version the shopper saw, and a
+	// change made since then by someone else wins (409 with the current item).
+	OpID    string `json:"op_id"`
+	Version *int   `json:"version"`
+}
+
+// maxOpIDLen bounds the client's operation id (a UUID is 36 characters).
+const maxOpIDLen = 64
+
+// checkOpsPerMinute caps check-off requests per user. A queue replaying a
+// whole trip after a dead zone stays well under it; a 429 stays queued.
+const checkOpsPerMinute = 240
+
+type checkOpOutcome int
+
+const (
+	checkOpApplied   checkOpOutcome = iota // the state changed
+	checkOpNoop                            // already in the wanted state
+	checkOpDuplicate                       // this operation id was applied before
+	checkOpConflict                        // changed by someone since the given version
+	checkOpMissing                         // not an item of the caller's household (now)
+)
+
+// applyCheckOp sets checked to target in one transaction: it records opID
+// (when given) so a replay is a no-op, rechecks that the item belongs to the
+// caller's household, refuses a stale version, and bumps the version. A
+// refused operation is not recorded.
+func (s *Server) applyCheckOp(userID string, id int, target bool, opID string, version *int, whereClause string, whereArgs []interface{}) (checkOpOutcome, error) {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+
+	if opID != "" {
+		res, err := tx.Exec(
+			"INSERT INTO list_item_ops (user_id, op_id, item_id) VALUES (?, ?, ?) ON CONFLICT DO NOTHING",
+			userID, opID, id,
+		)
+		if err != nil {
+			return 0, err
+		}
+		if n, err := res.RowsAffected(); err != nil {
+			return 0, err
+		} else if n == 0 {
+			return checkOpDuplicate, nil
+		}
+		// Keep the table small: a user's operations older than 30 days are
+		// past any queue's life.
+		if _, err := tx.Exec("DELETE FROM list_item_ops WHERE user_id = ? AND created_at < datetime('now', '-30 days')", userID); err != nil {
+			return 0, err
+		}
+	}
+
+	var checked, current int
+	err = tx.QueryRow(
+		"SELECT checked, version FROM list_items WHERE id = ? AND "+whereClause+" FOR UPDATE",
+		append([]interface{}{id}, whereArgs...)...,
+	).Scan(&checked, &current)
+	if err == sql.ErrNoRows {
+		return checkOpMissing, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	if (checked == 1) == target {
+		return checkOpNoop, tx.Commit()
+	}
+	if version != nil && *version != current {
+		return checkOpConflict, nil
+	}
+	if target {
+		_, err = tx.Exec("UPDATE list_items SET checked = 1, checked_by = ?, checked_at = CURRENT_TIMESTAMP, version = version + 1 WHERE id = ?", userID, id)
+	} else {
+		_, err = tx.Exec("UPDATE list_items SET checked = 0, checked_by = NULL, checked_at = NULL, version = version + 1 WHERE id = ?", id)
+	}
+	if err != nil {
+		return 0, err
+	}
+	return checkOpApplied, tx.Commit()
 }
 
 // readListStateRequest reads the optional body leniently: an empty, oversized
@@ -373,31 +454,6 @@ func (s *Server) setListItemFlag(column string, target bool, id int, whereClause
 	return n > 0, nil
 }
 
-// setListItemChecked atomically sets checked on a household item and records
-// who checked it. A check sets checked_by to actorID; an uncheck clears it.
-// The UPDATE fires only when the state changes, so a repeat check keeps the
-// first checker (and checked_at) and returns changed=false.
-func (s *Server) setListItemChecked(target bool, actorID string, id int, whereClause string, whereArgs []interface{}) (bool, error) {
-	var query string
-	var args []interface{}
-	if target {
-		query = "UPDATE list_items SET checked = 1, checked_by = ?, checked_at = CURRENT_TIMESTAMP WHERE id = ? AND checked <> 1 AND " + whereClause
-		args = append([]interface{}{actorID, id}, whereArgs...)
-	} else {
-		query = "UPDATE list_items SET checked = 0, checked_by = NULL, checked_at = NULL WHERE id = ? AND checked <> 0 AND " + whereClause
-		args = append([]interface{}{id}, whereArgs...)
-	}
-	res, err := s.db.Exec(query, args...)
-	if err != nil {
-		return false, err
-	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return false, err
-	}
-	return n > 0, nil
-}
-
 // handleListToggle handles PATCH /api/list/{id}/toggle
 // Optional body {"checked": true|false} sets the state; no body flips it.
 func (s *Server) handleListToggle(w http.ResponseWriter, r *http.Request, id int) {
@@ -406,21 +462,51 @@ func (s *Server) handleListToggle(w http.ResponseWriter, r *http.Request, id int
 		return
 	}
 	req := readListStateRequest(w, r)
+	if len(req.OpID) > maxOpIDLen {
+		writeBadRequest(w, "Invalid op_id")
+		return
+	}
+	if checkRateLimitBucket(&s.parseLimiter, "list-toggle:"+session.UserID, time.Minute, checkOpsPerMinute) {
+		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "Too many changes at once. Please wait a moment."})
+		return
+	}
 
+	// The household is read on every request, so a replay from someone who
+	// has since left the household finds nothing (404).
 	whereClause, whereArgs := householdItemsWhereClause(s.db, session.UserID)
 	changed := true
 	var err error
 	if req.Checked == nil {
 		toggleArgs := append([]interface{}{id}, whereArgs...)
 		_, err = s.db.Exec(
-			"UPDATE list_items SET checked = 1 - checked, "+
+			"UPDATE list_items SET checked = 1 - checked, version = version + 1, "+
 				"checked_by = CASE WHEN checked = 0 THEN ? ELSE NULL END, "+
 				"checked_at = CASE WHEN checked = 0 THEN CURRENT_TIMESTAMP ELSE NULL END "+
 				"WHERE id = ? AND "+whereClause,
 			append([]interface{}{session.UserID}, toggleArgs...)...,
 		)
 	} else {
-		changed, err = s.setListItemChecked(*req.Checked, session.UserID, id, whereClause, whereArgs)
+		var outcome checkOpOutcome
+		outcome, err = s.applyCheckOp(session.UserID, id, *req.Checked, req.OpID, req.Version, whereClause, whereArgs)
+		if err == nil {
+			switch outcome {
+			case checkOpMissing:
+				writeNotFound(w, "Item not found")
+				return
+			case checkOpConflict:
+				current, gerr := getItemByID(s.db, id, session.UserID)
+				if gerr != nil {
+					writeNotFound(w, "Item not found")
+					return
+				}
+				writeJSON(w, http.StatusConflict, map[string]interface{}{
+					"error": "This item changed on another phone.",
+					"item":  current,
+				})
+				return
+			}
+			changed = outcome == checkOpApplied
+		}
 	}
 	if err != nil {
 		dbError(w, err, "We couldn't save your item right now. Please try again.")

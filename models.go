@@ -95,6 +95,9 @@ type ListItem struct {
 	// when the checker is no longer in the owner's household.
 	CheckedByID   *string `json:"checked_by_id"`
 	CheckedByName *string `json:"checked_by_name"`
+	// Version counts changes to Checked. The offline queue sends it back so
+	// the server can refuse a replay made against an older state.
+	Version int `json:"version"`
 }
 
 // SkippedItem represents a parsed item that was not added. Reason indicates why:

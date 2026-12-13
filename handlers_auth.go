@@ -1,6 +1,7 @@
 package main
 
 import (
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -228,11 +229,15 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 	// Include login_count and name for onboarding flow
 	var loginCount int
 	var userName string
+	var householdID sql.NullInt64
 	s.db.QueryRow(
-		"SELECT login_count, name FROM users WHERE id = ?",
+		"SELECT login_count, name, household_id FROM users WHERE id = ?",
 		session.UserID,
-	).Scan(&loginCount, &userName)
+	).Scan(&loginCount, &userName, &householdID)
 	resp["login_count"] = loginCount
+	// The client keeps its offline check-off queue per account and household
+	// and drops it when either changes.
+	resp["household_id"] = householdID.Int64
 	if userName != "" {
 		resp["name"] = userName
 	}
@@ -255,7 +260,7 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 }
 
 // listItemColumns is the shared SELECT column list for list_items queries.
-const listItemColumns = "li.id, li.name, li.brand, li.department, li.quantity, li.size, li.notes, li.source, li.checked, li.urgent, li.created_at, COALESCE(u.name,''), li.claimed_by, COALESCE(cu.name,''), li.swap_savings_cents, li.emoji, ckb.id, ckb.name"
+const listItemColumns = "li.id, li.name, li.brand, li.department, li.quantity, li.size, li.notes, li.source, li.checked, li.urgent, li.created_at, COALESCE(u.name,''), li.claimed_by, COALESCE(cu.name,''), li.swap_savings_cents, li.emoji, ckb.id, ckb.name, li.version"
 
 // listItemJoins is the shared FROM/JOIN clause for list_items queries.
 const listItemJoins = "list_items li JOIN users u ON u.id = li.user_id LEFT JOIN users cu ON cu.id = li.claimed_by" +

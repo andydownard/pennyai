@@ -318,7 +318,7 @@ func (s *Server) buildSlowPathResponse(session Session, text string, hhIDs []str
 			for _, existing := range currentItems {
 				if strings.EqualFold(existing.Name, p.Name) && !existing.Checked {
 					chkArgs := append([]interface{}{session.UserID, existing.ID}, whereArgs...)
-					if _, err := s.db.Exec("UPDATE list_items SET checked = 1, checked_by = ?, checked_at = CURRENT_TIMESTAMP WHERE id = ? AND checked = 0 AND "+whereClause, chkArgs...); err != nil {
+					if _, err := s.db.Exec("UPDATE list_items SET checked = 1, checked_by = ?, checked_at = CURRENT_TIMESTAMP, version = version + 1 WHERE id = ? AND checked = 0 AND "+whereClause, chkArgs...); err != nil {
 						log.Printf("[parse] check item error: %v", err)
 					}
 					existing.Checked = true
@@ -335,7 +335,7 @@ func (s *Server) buildSlowPathResponse(session Session, text string, hhIDs []str
 			for _, existing := range currentItems {
 				if strings.EqualFold(existing.Name, p.Name) && existing.Checked {
 					unchkArgs := append([]interface{}{existing.ID}, whereArgs...)
-					if _, err := s.db.Exec("UPDATE list_items SET checked = 0, checked_by = NULL, checked_at = NULL WHERE id = ? AND checked = 1 AND "+whereClause, unchkArgs...); err != nil {
+					if _, err := s.db.Exec("UPDATE list_items SET checked = 0, checked_by = NULL, checked_at = NULL, version = version + 1 WHERE id = ? AND checked = 1 AND "+whereClause, unchkArgs...); err != nil {
 						log.Printf("[parse] uncheck item error: %v", err)
 					}
 					existing.Checked = false

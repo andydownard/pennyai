@@ -178,8 +178,26 @@ func initDB(db *sql.DB) error {
 		// Set on check, cleared on uncheck; no backfill.
 		{"checked_by", "TEXT DEFAULT NULL"},
 		{"checked_at", "TIMESTAMPTZ DEFAULT NULL"},
+		// Bumped on every change to checked. The offline queue sends the
+		// version it last saw, so a stale replay is refused (Build req 7).
+		{"version", "INTEGER NOT NULL DEFAULT 0"},
 	} {
 		addColumnIfNotExists(db, "list_items", c.col, c.def)
+	}
+
+	// Check-off operations the offline queue has delivered, by the client's
+	// operation id, so a replayed operation is applied once (Build req 7).
+	_, err = db.Exec(`
+		CREATE TABLE IF NOT EXISTS list_item_ops (
+			user_id    TEXT NOT NULL,
+			op_id      TEXT NOT NULL,
+			item_id    INTEGER NOT NULL,
+			created_at TIMESTAMPTZ DEFAULT NOW(),
+			PRIMARY KEY (user_id, op_id)
+		)
+	`)
+	if err != nil {
+		return fmt.Errorf("creating list_item_ops table: %w", err)
 	}
 
 	// =========================================================================
