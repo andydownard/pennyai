@@ -79,6 +79,7 @@ Clerk sign-in is on only when `CLERK_ENABLED=1`; otherwise `POST /auth/clerk/exc
 - HttpOnly cookies. SameSite=Lax. Secure on Railway.
 - Sessions expire 30 days after creation; `last_used` is updated on use.
 - Session is per app, per device — user must sign into each separately.
+- **Sign-out leaves nothing for the next person on a shared device (FIX_LIST row 25, 2026-12-13).** Once `POST /auth/logout` succeeds, the app removes what the browser kept for that person (`frontend/src/auth/userLocalState.ts`: onboarding flags, dismissed prompts, prompt counters, the first-swap flag, per-store chimes) and resets the PostHog identity, then the waiting invites, then the Rally sign-out, then loads `/login` afresh so nothing held in memory survives (the admin menu, the list, cached test variants). The device's install-sheet answer, a signed-out visitor's links and the Rally exchange guard stay. If the logout request fails, nothing is removed and the person stays signed in.
 
 ---
 

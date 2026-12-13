@@ -11,6 +11,7 @@
 
 import { useState, useRef, useEffect, useCallback } from 'react'
 import { clerkSignOut, setClerkExchangeHandler, setClerkResolving } from '../auth/clerkToken'
+import { forgetSignedInUser } from '../auth/userLocalState'
 import { clearPendingInvites } from '../auth/pendingLinks'
 
 /** GET /auth/me for a signed-in user. */
@@ -182,9 +183,12 @@ export function useAuthState(options: UseAuthStateOptions) {
   // session — without that, the next "Continue with Rally" on a shared device
   // would sign the same person straight back in. Only then the login screen.
   //
-  // Once the Groflo session has ended, the household invites a visitor left waiting
-  // are forgotten, so the next person to sign in on a shared device is not offered
-  // them. That is done before the Rally sign-out, which may leave the page.
+  // Once the Groflo session has ended, what this browser kept for the person
+  // (userLocalState.ts) and the household invites a visitor left waiting are
+  // forgotten, so the next person to sign in on a shared device inherits
+  // neither. That is done before the Rally sign-out, which may leave the page.
+  // Last, /login is loaded afresh, so nothing held in memory survives either:
+  // not the admin menu, the list, or cached test variants (FIX_LIST row 25).
   //
   // Nothing here can loop: ClerkSessionExchange exchanges automatically once
   // per Clerk session, and that session is either gone or already spent.
@@ -202,10 +206,12 @@ export function useAuthState(options: UseAuthStateOptions) {
         showToastRef.current("Couldn't sign out — check your connection and try again", 'error')
         return
       }
+      forgetSignedInUser()
       clearPendingInvites()
       await clerkSignOut()
       setError('')
       setScreenRef.current('login', true)
+      window.location.replace('/login')
     } finally {
       loggingOutRef.current = false
     }

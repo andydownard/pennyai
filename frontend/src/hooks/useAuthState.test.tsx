@@ -74,6 +74,23 @@ describe('useAuthState', () => {
   })
 
   describe('sign-out', () => {
+    // Sign-out ends with a fresh load of /login; jsdom cannot navigate, so the
+    // load is recorded instead.
+    const realLocation = window.location
+    let replace = vi.fn()
+    beforeEach(() => {
+      replace = vi.fn()
+      Object.defineProperty(window, 'location', {
+        value: { href: 'http://localhost/list', origin: 'http://localhost', pathname: '/list', replace },
+        writable: true,
+        configurable: true,
+      })
+      localStorage.clear()
+    })
+    afterEach(() => {
+      Object.defineProperty(window, 'location', { value: realLocation, writable: true, configurable: true })
+    })
+
     it('ends the Groflo session, then the Rally session, then shows login', async () => {
       const order: string[] = []
       const { result, setScreen } = setup()
@@ -168,6 +185,43 @@ describe('useAuthState', () => {
       expect(posts('/auth/clerk/exchange')).toBe(1)
       expect(onSignedIn).toHaveBeenCalledTimes(1)
       expect(setScreen).toHaveBeenLastCalledWith('login', true)
+    })
+
+    // FIX_LIST row 25: the next person on a shared phone starts clean.
+    it('forgets the last person\'s local state before Rally sign-out, then loads /login afresh', async () => {
+      const order: string[] = []
+      localStorage.setItem('ob_name', '1')
+      localStorage.setItem('nps_dismissed_at', '1700000000000')
+      localStorage.setItem('groflo_install_dismissed', '1')
+      setClerkSignOut(async () => { order.push(localStorage.getItem('ob_name') === null ? 'rally-after-forget' : 'rally-before-forget') })
+      replace.mockImplementation((url: string) => { order.push(`load:${url}`) })
+      const { result } = setup()
+
+      await act(async () => { await result.current.handleLogout() })
+
+      // The fresh load drops what the last person left in memory: the admin
+      // menu, their list, cached test variants.
+      expect(order).toEqual(['rally-after-forget', 'load:/login'])
+      expect(localStorage.getItem('nps_dismissed_at')).toBeNull()
+      expect(localStorage.getItem('groflo_install_dismissed')).toBe('1')
+    })
+
+    it('still loads /login afresh when Rally sign-out fails', async () => {
+      setClerkSignOut(async () => { throw new Error('network') })
+      const { result } = setup()
+      await act(async () => { await result.current.handleLogout() })
+      expect(replace).toHaveBeenCalledWith('/login')
+    })
+
+    it('keeps the local state and the page when the Groflo session could not be ended', async () => {
+      failLogout = true
+      localStorage.setItem('ob_name', '1')
+      const { result } = setup()
+
+      await act(async () => { await result.current.handleLogout() })
+
+      expect(localStorage.getItem('ob_name')).toBe('1')
+      expect(replace).not.toHaveBeenCalled()
     })
   })
 
