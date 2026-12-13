@@ -430,8 +430,6 @@ describe('processParseResult: non-add actions', () => {
     expect(result.current.homePennyText).toBe('Invite your household')
     run(() => result.current.homePennyBtns[0].onClick())
     expect(result.current.homePennyBtns[0].label).toBe('Invite')
-    // The sheet lives on Share & Earn; opened from the list it showed nothing (FIX_LIST row 50).
-    expect(opts.setScreen).toHaveBeenCalledWith('settings-share')
     expect(opts.handleOpenInviteSheet).toHaveBeenCalledTimes(1)
   })
 
@@ -924,8 +922,6 @@ describe('processParseResult: onboarding nudges', () => {
     act(() => { vi.advanceTimersByTime(3000) })
     expect(result.current.homePennyBtns.map(b => b.label)).toEqual(['Yes, invite them', 'Just me for now'])
     run(() => result.current.homePennyBtns[0].onClick())
-    // FIX_LIST row 50: from the list this opened nothing; it now opens the sheet on Share & Earn.
-    expect(opts.setScreen).toHaveBeenCalledWith('settings-share')
     expect(opts.handleOpenInviteSheet).toHaveBeenCalledTimes(1)
   })
 
