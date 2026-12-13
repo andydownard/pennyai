@@ -1027,8 +1027,7 @@ This is a **P1** initiative — should be planned as a dedicated sprint (or spre
 - **Horizontal scaling** — Single instance is fine for current scale. (Its old second reason, SQLite, is gone: PostgreSQL since 2026-04-13.)
 - **Recipe parsing / meal planning** — Adjacent feature, not core to grocery list MVP.
 - **Store price comparison** — **ADR:** For Swap MVP, savings are shown as "estimated savings based on national average price. Your store's price may vary." We accept this risk for v0. Store-specific pricing is Phase 3+ via Kroger/Walmart API integration. Focus group consensus (6/6) was that national average pricing = trust collapse, but launching with a disclosure is acceptable for proving the swap mechanism.
-- **Push notifications** — SMS/email channels cover this. Revisit with native apps (Future).
-  - **Updated 2026-12-13:** owner decision: household web push only, two nudges, opt-in and off by default (FIX_LIST build requirement 8). Push beyond those two nudges stays out of scope, and SMS is gone (owner decision 2026-10-07).
+- **Push notifications** — Reopened 2026-12-13 (owner decision): household web push shipped with two opt-in nudges only (DEPLOYMENT.md "Household nudges"). Anything beyond those two, including marketing pushes, stays out of scope. Revisit native push with native apps (Future).
 
 ### Moved here on 2026-12-13
 
