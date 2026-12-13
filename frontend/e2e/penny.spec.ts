@@ -37,6 +37,18 @@ test.describe('Penny settings screen', () => {
     await expect(page.getByRole('switch', { name: 'Show sponsored deals' })).toHaveAttribute('aria-checked', after, { timeout: 10_000 })
   })
 
+  // Regression: QA pass 2026-12-13. With Learn from my choices on, the slider was faded out and
+  // squeezed to no height, but it still took keyboard focus and was read aloud.
+  test('the savings slider is out of reach while Penny learns, and back when she does not', async ({ page }) => {
+    await page.goto('/settings')
+    const learn = page.getByRole('switch', { name: 'Learn from my choices' })
+    await expect(learn).toHaveAttribute('aria-checked', 'true', { timeout: 10_000 })
+    const slider = page.getByRole('slider', { name: 'Convenience versus savings preference' })
+    await expect(slider).toHaveCount(0)
+    await learn.click()
+    await expect(slider).toBeVisible()
+  })
+
   test('toggling autotune updates toggle state', async ({ page }) => {
     await page.goto('/penny')
     await expect(page.getByText('Learn from my choices')).toBeVisible({ timeout: 10_000 })

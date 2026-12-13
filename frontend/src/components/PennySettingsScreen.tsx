@@ -153,7 +153,9 @@ export function PennySettings({
             maxHeight: pennyAutotune ? 0 : '200px',
             opacity: pennyAutotune ? 0 : 1,
             overflow: pennyAutotune ? 'hidden' : 'visible',
-            transition: 'max-height 0.3s ease, opacity 0.25s ease',
+            // Hidden, not only faded: a collapsed slider takes no focus and is not read aloud.
+            visibility: pennyAutotune ? 'hidden' : 'visible',
+            transition: 'max-height 0.3s ease, opacity 0.25s ease, visibility 0.25s',
             pointerEvents: pennyAutotune ? 'none' : 'auto',
           }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: '12px' }}>
