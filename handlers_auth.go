@@ -172,17 +172,24 @@ func (s *Server) handleAPIConfig(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// handleLogout handles POST /auth/logout
+// handleLogout handles POST /auth/logout. An optional JSON body
+// {"endpoint": "..."} names this browser's household nudges subscription.
 func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 	if !requireMethod(w, r, http.MethodPost) {
 		return
 	}
 
 	if cookie, err := r.Cookie("session"); err == nil {
-		// A signed-out phone gets no household nudges. If the devices cannot
-		// be removed, keep the session and fail, so sign-out can be tried again.
+		// The phone that signs out gets no household nudges; the person's other
+		// devices keep theirs. A missing or unreadable body names no device.
+		// If the device cannot be removed, keep the session and fail, so
+		// sign-out can be tried again.
+		var req struct {
+			Endpoint string `json:"endpoint"`
+		}
+		_ = json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req)
 		if session, ok := s.sessions.GetSession(cookie.Value); ok {
-			if err := s.forgetNudgeDevices(session.UserID); err != nil {
+			if err := s.forgetNudgeDevice(session.UserID, req.Endpoint); err != nil {
 				dbError(w, err, "Couldn't sign out. Try again.")
 				return
 			}

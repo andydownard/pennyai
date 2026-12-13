@@ -2,7 +2,7 @@
 
 import { describe, it, expect, vi, afterEach } from 'vitest'
 import { createHash } from 'node:crypto'
-import { deviceHash, forgetThisDevice, keyBytes, sameKey } from './householdPush'
+import { deviceHash, forgetThisDevice, keyBytes, sameKey, thisDeviceEndpoint } from './householdPush'
 
 const KEY = 'BEl62iUYgUivxIkv69yViEuiBIa-Ib9-SkvMeAtA3LFgDzkrxZJjSgSnfckjBJuBkr3qBUYIHBQFLXYp5Nksh8U'
 
@@ -31,6 +31,18 @@ describe('deviceHash', () => {
   it('is the SHA-256 of the endpoint, hex, as the server computes it', async () => {
     const endpoint = 'https://fcm.googleapis.com/fcm/send/abc'
     expect(await deviceHash(endpoint)).toBe(createHash('sha256').update(endpoint).digest('hex'))
+  })
+})
+
+describe('thisDeviceEndpoint (sign-out)', () => {
+  it("is this browser's push endpoint, or empty when it has none", async () => {
+    expect(await thisDeviceEndpoint()).toBe('')
+    Object.defineProperty(navigator, 'serviceWorker', {
+      configurable: true,
+      value: { getRegistration: () => Promise.resolve({ pushManager: { getSubscription: () => Promise.resolve({ endpoint: 'https://fcm.googleapis.com/fcm/send/x' }) } }) },
+    })
+    Object.assign(window, { PushManager: function PushManager() {}, Notification: { permission: 'granted' } })
+    expect(await thisDeviceEndpoint()).toBe('https://fcm.googleapis.com/fcm/send/x')
   })
 })
 

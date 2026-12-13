@@ -110,7 +110,7 @@ FIX_LIST build requirement 8; owner decision: household only, opt-in, off by def
 
 | Table | Columns | Purpose |
 |---|---|---|
-| `push_subscriptions` | `endpoint TEXT PK`, `user_id TEXT REFERENCES users ON DELETE CASCADE`, `p256dh`, `auth`, `registered_at` | One row per device with the switch on. Deleted when the switch is turned off, on sign-out (all of that user's devices), and when the push service answers 404 or 410. At most 10 per user; a new one replaces the oldest. |
+| `push_subscriptions` | `endpoint TEXT PK`, `user_id TEXT REFERENCES users ON DELETE CASCADE`, `p256dh`, `auth`, `registered_at` | One row per device with the switch on. Deleted when the switch is turned off, when that device signs out, and when the push service answers 404 or 410. At most 10 per user; a new one replaces the oldest. |
 | `household_nudges` | PK `(kind, sender_id, recipient_id)`, `sent_at` | When a nudge of each kind from one member last reached another. The dedupe: `claimNudge` writes it in the same statement that checks both still share the household and the recipient still has a device. |
 
 API:
@@ -118,7 +118,7 @@ API:
 - **`GET /api/household/nudges?device=`** → `{public_key, on}`: the VAPID public key, and whether the caller has a device whose endpoint has this SHA-256 (hex). The endpoint itself never travels in a URL. **`PUT`** with the browser's `PushSubscription.toJSON()` registers this device (idempotent). The endpoint must be https on a known push service (FCM, Mozilla, Apple, Windows), with a path and no fragment, else 400; keys are stored unpadded. An endpoint registered to another account answers 409, and the app then makes a fresh subscription: a device never changes hands. **`DELETE`** `{endpoint}` removes it (idempotent; another user's device is never touched). PUT and DELETE have separate allowances of 20 per user per hour, so turning on never blocks turning off. All three answer 404 while push is off.
 - **`POST /api/household/at-store`** with a JSON body `{}` sends the at-store nudge. The JSON body means another site cannot fire it with a plain form post. 200 always, including while push is off; 20 per user per hour.
 - **Store Mode hook (PR 164):** when Store Mode opens it should send, once and fire-and-forget, next to its `PUT /api/household/store`: `fetchAction('/api/household/at-store', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })`. The server does the deduping.
-- **Sign-out** (`POST /auth/logout`) removes all of the user's devices before it ends the session; if that fails it answers 500 and keeps the session, and the app says it could not sign out. After a sign-out the app also drops this browser's push subscription.
+- **Sign-out** (`POST /auth/logout`, optional JSON body `{endpoint}`) removes the caller's device with that endpoint, the browser signing out, before it ends the session; the person's other devices keep their nudges (owner decision 2026-12-13). No body removes no device. If the removal fails it answers 500 and keeps the session, and the app says it could not sign out. After a sign-out the app also drops this browser's push subscription.
 
 **Turning it on.** Set all three variables on the `pennyai` service (see Required Environment Variables). Unset means fully off: no job, no sends, the endpoints above answer 404 (at-store answers 200 and does nothing), and the switch is hidden. A partial or invalid set logs one boot warning ("Household nudges are off: ...") and stays off. Generate the key pair once, on your own machine:
 

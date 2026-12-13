@@ -31,17 +31,23 @@ export async function deviceHash(endpoint: string): Promise<string> {
   return Array.from(new Uint8Array(sum), b => b.toString(16).padStart(2, '0')).join('')
 }
 
-/**
- * Sign-out: this browser drops its push subscription, so it takes no household
- * nudges for anyone (the server also removes the user's devices). Never throws.
- */
-export async function forgetThisDevice(): Promise<void> {
-  if (!pushSupported()) return
+/** This browser's push subscription, if it has one. Never throws, never waits for a worker. */
+async function thisSubscription(): Promise<PushSubscription | null> {
+  if (!pushSupported()) return null
   try {
     const reg = await navigator.serviceWorker.getRegistration()
-    const sub = await reg?.pushManager.getSubscription()
-    await sub?.unsubscribe()
+    return (await reg?.pushManager.getSubscription()) ?? null
   } catch {
-    /* nothing to undo */
+    return null
   }
+}
+
+/** Sign-out: this browser's push endpoint ('' when none), so the server removes this device only. */
+export async function thisDeviceEndpoint(): Promise<string> {
+  return (await thisSubscription())?.endpoint ?? ''
+}
+
+/** Sign-out: this browser drops its push subscription, so it takes no household nudges for anyone. Never throws. */
+export async function forgetThisDevice(): Promise<void> {
+  await (await thisSubscription())?.unsubscribe().catch(() => false)
 }

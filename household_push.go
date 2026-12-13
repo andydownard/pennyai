@@ -14,8 +14,8 @@ package main
 //
 // A device is one browser's push subscription (push_subscriptions). The
 // Household nudges switch registers this device or removes it; signing out
-// removes all of the user's devices, and a push service answering 404 or 410
-// removes that one. Before each send, claimNudge records it in
+// removes the device that signed out, and a push service answering 404 or
+// 410 removes that one. Before each send, claimNudge records it in
 // household_nudges in the same statement that checks the sender and the
 // recipient still share a household and the recipient still has a device:
 // one send per event per recipient, held in the database, so a retry, a
@@ -301,10 +301,15 @@ func (s *Server) nudgeDevices(userID string) []pushDevice {
 	return out
 }
 
-// forgetNudgeDevices removes every device userID registered. Sign-out calls
-// it, so a signed-out phone gets no household nudges.
-func (s *Server) forgetNudgeDevices(userID string) error {
-	_, err := s.db.Exec("DELETE FROM push_subscriptions WHERE user_id = ?", userID)
+// forgetNudgeDevice removes the device of userID with this endpoint, if any.
+// Sign-out calls it with the endpoint the signing-out browser registered, so
+// that phone gets no household nudges and the person's other devices keep
+// theirs (owner decision 2026-12-13).
+func (s *Server) forgetNudgeDevice(userID, endpoint string) error {
+	if endpoint == "" {
+		return nil
+	}
+	_, err := s.db.Exec("DELETE FROM push_subscriptions WHERE user_id = ? AND endpoint = ?", userID, endpoint)
 	return err
 }
 

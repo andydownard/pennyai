@@ -452,13 +452,14 @@ func TestNudges_SignOutFailsClosedWhenDevicesCannotBeRemoved(t *testing.T) {
 	server := newTestServer(t)
 	hnEnable(t, server)
 	alex, _ := loginPhonelessUser(t, server, "Alex")
-	hnOptIn(t, server, alex, hnDevice(t, "alex-phone"))
+	phone := hnDevice(t, "alex-phone")
+	hnOptIn(t, server, alex, phone)
 	failDBAfterSignIn(t, server)
 
-	rr := doRequest(server.handleLogout, http.MethodPost, "/auth/logout", nil, []*http.Cookie{alex})
+	rr := doRequest(server.handleLogout, http.MethodPost, "/auth/logout", map[string]string{"endpoint": hnEndpoint(phone)}, []*http.Cookie{alex})
 	wantDBFaultStatus(t, rr, http.StatusInternalServerError)
 	if _, ok := server.sessions.GetSession(alex.Value); !ok {
-		t.Error("the session was ended though the devices were not removed")
+		t.Error("the session was ended though the device was not removed")
 	}
 }
 
@@ -520,27 +521,62 @@ func TestNudges_OptOut_CannotRemoveSomeoneElsesDevice(t *testing.T) {
 	}
 }
 
-func TestNudges_SignOutRemovesTheUsersDevices(t *testing.T) {
+// Sign-out removes the device that signed out (the endpoint it sends), and
+// only that one: the same person's other devices keep their nudges.
+func TestNudges_SignOutRemovesOnlyThisDevice(t *testing.T) {
 	server := newTestServer(t)
 	rec := hnEnable(t, server)
 	alex, alexID, bea, beaID := hnPair(t, server)
-	hnOptIn(t, server, alex, hnDevice(t, "alex-phone"))
-	hnOptIn(t, server, bea, hnDevice(t, "bea-phone"))
-	hnOptIn(t, server, bea, hnDevice(t, "bea-laptop"))
+	beaPhone, beaLaptop := hnDevice(t, "bea-phone"), hnDevice(t, "bea-laptop")
+	alexPhone := hnDevice(t, "alex-phone")
+	hnOptIn(t, server, alex, alexPhone)
+	hnOptIn(t, server, bea, beaPhone)
+	hnOptIn(t, server, bea, beaLaptop)
 
-	rr := doRequest(server.handleLogout, http.MethodPost, "/auth/logout", nil, []*http.Cookie{bea})
+	rr := doRequest(server.handleLogout, http.MethodPost, "/auth/logout", map[string]string{"endpoint": hnEndpoint(beaPhone)}, []*http.Cookie{bea})
 	if rr.Code != http.StatusOK {
-		t.Fatalf("logout: %d", rr.Code)
+		t.Fatalf("logout: %d %s", rr.Code, rr.Body.String())
 	}
-	if n := hnDeviceCount(t, server, beaID); n != 0 {
-		t.Errorf("Bea's devices after sign-out: %d, want 0", n)
+	if _, ok := server.sessions.GetSession(bea.Value); ok {
+		t.Error("the session survived sign-out")
+	}
+	if n := hnDeviceCount(t, server, beaID); n != 1 {
+		t.Errorf("Bea's devices after signing out on her phone: %d, want 1 (the laptop)", n)
 	}
 	if n := hnDeviceCount(t, server, alexID); n != 1 {
 		t.Errorf("Alex's devices after Bea signed out: %d, want 1", n)
 	}
 	hnAtStore(server, alex)
-	if got := rec.all(); len(got) != 0 {
-		t.Errorf("a signed-out member got a nudge: %v", got)
+	got := rec.all()
+	if len(got) != 1 || got[0].Endpoint != hnEndpoint(beaLaptop) {
+		t.Errorf("after Bea signed out on her phone, want one nudge to her laptop, got %v", got)
+	}
+}
+
+// A sign-out that names no device, or names someone else's, removes nothing
+// and still signs out.
+func TestNudges_SignOutRemovesOnlyTheCallersOwnDevice(t *testing.T) {
+	server := newTestServer(t)
+	hnEnable(t, server)
+	alex, alexID, bea, beaID := hnPair(t, server)
+	alexPhone := hnDevice(t, "alex-phone")
+	hnOptIn(t, server, alex, alexPhone)
+	hnOptIn(t, server, bea, hnDevice(t, "bea-phone"))
+
+	if rr := doRequest(server.handleLogout, http.MethodPost, "/auth/logout", map[string]string{"endpoint": hnEndpoint(alexPhone)}, []*http.Cookie{bea}); rr.Code != http.StatusOK {
+		t.Fatalf("logout naming Alex's device: %d", rr.Code)
+	}
+	if n := hnDeviceCount(t, server, alexID); n != 1 {
+		t.Errorf("Bea's sign-out removed Alex's device")
+	}
+	if rr := doRequest(server.handleLogout, http.MethodPost, "/auth/logout", nil, []*http.Cookie{alex}); rr.Code != http.StatusOK {
+		t.Fatalf("logout with no body: %d", rr.Code)
+	}
+	if _, ok := server.sessions.GetSession(alex.Value); ok {
+		t.Error("a sign-out with no body did not end the session")
+	}
+	if hnDeviceCount(t, server, alexID) != 1 || hnDeviceCount(t, server, beaID) != 1 {
+		t.Error("a sign-out that named no device removed one")
 	}
 }
 

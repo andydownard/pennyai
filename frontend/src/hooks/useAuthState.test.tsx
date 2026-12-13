@@ -132,17 +132,21 @@ describe('useAuthState', () => {
       expect(showToast).toHaveBeenCalledWith(expect.stringMatching(/sign out/i), 'error')
     })
 
-    it('once signed out, this browser takes no household nudges', async () => {
+    it('signing out removes only this browser from household nudges', async () => {
       const order: string[] = []
+      const endpoint = 'https://fcm.googleapis.com/fcm/send/this-phone'
       const unsubscribe = vi.fn(async () => { order.push(posts('/auth/logout') === 1 ? 'unsubscribe-after-logout' : 'unsubscribe-too-early'); return true })
       Object.defineProperty(navigator, 'serviceWorker', {
         configurable: true,
-        value: { getRegistration: async () => ({ pushManager: { getSubscription: async () => ({ unsubscribe }) } }) },
+        value: { getRegistration: async () => ({ pushManager: { getSubscription: async () => ({ endpoint, unsubscribe }) } }) },
       })
       Object.assign(window, { PushManager: function PushManager() {}, Notification: { permission: 'granted' } })
       try {
         const { result } = setup()
         await act(async () => { await result.current.handleLogout() })
+        // The server is told which device signed out, and the browser drops it.
+        const logout = fetchMock.mock.calls.find(([url]) => String(url) === '/auth/logout')
+        expect(JSON.parse(String(logout?.[1]?.body))).toEqual({ endpoint })
         expect(order).toEqual(['unsubscribe-after-logout'])
       } finally {
         Reflect.deleteProperty(navigator, 'serviceWorker')
