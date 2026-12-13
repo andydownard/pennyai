@@ -182,17 +182,6 @@ func TestAssignLines_MostSpecificFirstAndOneReviewLinePerSwap(t *testing.T) {
 	}
 }
 
-func TestFFOutcomeTerminal(t *testing.T) {
-	for o, want := range map[ffOutcome]bool{
-		ffVerified: true, ffEnded: true, ffNotPending: true, ffNotFullyFree: true, ffNotFound: true, ffNotOwner: true,
-		ffNoProof: false, ffBudgetRefused: false,
-	} {
-		if got := ffOutcomeTerminal(o); got != want {
-			t.Errorf("ffOutcomeTerminal(%d) = %v, want %v", o, got, want)
-		}
-	}
-}
-
 // --- DB fixtures --------------------------------------------------------------
 
 type receiptFixture struct {
@@ -519,7 +508,7 @@ func TestSettle_NewClaimSettlesOncePendingRebate(t *testing.T) {
 
 	f.server.verifySwapPurchases(f.userID, receiptID)
 	f.server.verifySwapPurchases(f.userID, receiptID)
-	f.server.settleUnsettledClaims("")
+	f.server.retryProvenSettlements()
 
 	if s, a := f.rebate(t, rebateID); s != "verified" || a != 400 {
 		t.Fatalf("rebate = %s/%d, want verified/400", s, a)
@@ -527,8 +516,8 @@ func TestSettle_NewClaimSettlesOncePendingRebate(t *testing.T) {
 	if got := f.spent(t, dealID); got != 550 {
 		t.Fatalf("spent = %d, want 550 (debited once)", got)
 	}
-	if n := f.count(t, "SELECT COUNT(*) FROM swap_claims WHERE swap_event_id = ? AND needs_settle = 0 AND settled_at IS NOT NULL", eventID); n != 1 {
-		t.Fatal("claim not marked settled")
+	if n := f.count(t, "SELECT COUNT(*) FROM swap_claims WHERE swap_event_id = ? AND line_proof = 1", eventID); n != 1 {
+		t.Fatal("claim not marked as line proof")
 	}
 }
 
@@ -540,12 +529,12 @@ func TestSettle_StrandedNewClaimIsRetriedOnce(t *testing.T) {
 	receiptID := f.receipt(t, "", todayUTC())
 	lineID := f.line(t, receiptID, "OATLY OAT MILK", 400)
 	// The claim was written by the verified-line path, then the process died.
-	if _, err := f.server.db.Exec(`INSERT INTO swap_claims (receipt_id, swap_event_id, deal_id, user_id, status, verified_at, line_item_id, needs_settle)
+	if _, err := f.server.db.Exec(`INSERT INTO swap_claims (receipt_id, swap_event_id, deal_id, user_id, status, verified_at, line_item_id, line_proof)
 		VALUES (?, ?, ?, ?, 'verified', NOW(), ?, 1)`, receiptID, eventID, dealID, f.userID, lineID); err != nil {
 		t.Fatalf("insert claim: %v", err)
 	}
-	f.server.settleUnsettledClaims("")
-	f.server.settleUnsettledClaims("")
+	f.server.retryProvenSettlements()
+	f.server.retryProvenSettlements()
 	if s, a := f.rebate(t, rebateID); s != "verified" || a != 400 {
 		t.Fatalf("rebate = %s/%d, want verified/400", s, a)
 	}
@@ -567,7 +556,7 @@ func TestSettle_SweepNeverSettlesLegacyClaims(t *testing.T) {
 		VALUES (?, ?, ?, ?, 'verified', NOW(), ?)`, receiptID, eventID, dealID, f.userID, lineID); err != nil {
 		t.Fatalf("insert legacy claim: %v", err)
 	}
-	f.server.settleUnsettledClaims("")
+	f.server.retryProvenSettlements()
 	if s, _ := f.rebate(t, rebateID); s != "pending_purchase" {
 		t.Fatalf("legacy claim settled the rebate: %s", s)
 	}
@@ -589,11 +578,11 @@ func TestSettle_RejectedLineNeverDebits(t *testing.T) {
 	lineID := f.line(t, receiptID, "OATLY OAT MILK", 400)
 	f.server.db.Exec("UPDATE receipt_line_items SET matched_name = 'Oat Milk' WHERE id = ?", lineID)
 	// A claim written but not yet settled, as after a crash.
-	f.server.db.Exec(`INSERT INTO swap_claims (receipt_id, swap_event_id, deal_id, user_id, status, verified_at, line_item_id, needs_settle)
+	f.server.db.Exec(`INSERT INTO swap_claims (receipt_id, swap_event_id, deal_id, user_id, status, verified_at, line_item_id, line_proof)
 		VALUES (?, ?, ?, ?, 'verified', NOW(), ?, 1)`, receiptID, eventID, dealID, f.userID, lineID)
 
 	f.confirm(t, receiptID, lineID, false)
-	f.server.settleUnsettledClaims("")
+	f.server.retryProvenSettlements()
 
 	if s, _ := f.rebate(t, rebateID); s != "pending_purchase" {
 		t.Fatalf("rebate = %s after its line was rejected, want pending_purchase", s)
@@ -642,8 +631,8 @@ func TestSettle_BudgetRefusedWhileHoldLiveStaysWork(t *testing.T) {
 	if s, _ := f.rebate(t, rebateID); s != "pending_purchase" {
 		t.Fatalf("rebate = %s, want pending_purchase", s)
 	}
-	if n := f.count(t, "SELECT COUNT(*) FROM swap_claims WHERE swap_event_id = ? AND needs_settle = 1", eventID); n != 1 {
-		t.Fatal("a refused settlement was marked done")
+	if n := f.count(t, "SELECT COUNT(*) FROM swap_claims WHERE swap_event_id = ? AND status = 'verified'", eventID); n != 1 {
+		t.Fatal("the claim was lost after a refused settlement")
 	}
 	if got := f.spent(t, dealID); got != 0 {
 		t.Fatalf("spent = %d after a refusal", got)

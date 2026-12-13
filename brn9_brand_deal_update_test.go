@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -17,7 +18,7 @@ const (
 	brn9MsgStatus      = "Status must be active or paused."
 	brn9MsgMixed       = "Change status and content in separate requests."
 	brn9MsgDiscountCap = "Discount cannot exceed $100.00."
-	brn9MsgBudgetLow   = "Budget must be at least the discount."
+	brn9MsgBudgetLow   = "Budget must be at least the discount plus the $1.50 fee."
 	brn9MsgBudgetCap   = "Budget cannot exceed $1,000,000.00."
 	brn9MsgPauseResume = "Deal cannot be paused or resumed from its current status."
 	brn9MsgClosed      = "Deal can no longer be edited."
@@ -55,7 +56,12 @@ func brn9Load(t *testing.T, server *Server, dealID int) brn9Row {
 
 func brn9Brand(t *testing.T, server *Server, name string) *http.Cookie {
 	t.Helper()
-	cookie, _ := brandRegister(t, server, strings.ToLower(name)+"@brand.com", "password123", name)
+	cookie, brandID := brandRegister(t, server, strings.ToLower(name)+"@brand.com", "password123", name)
+	// Funded, so its deals are offered and accepted (the ledger pauses
+	// swaps a brand cannot pay the fee and rebate for).
+	if err := server.creditTestDeposit(strconv.Itoa(brandID), 100000); err != nil {
+		t.Fatalf("fund %s: %v", name, err)
+	}
 	return cookie
 }
 
@@ -151,18 +157,18 @@ func TestUpdateDeal_MergedMoneyValidation(t *testing.T) {
 	cookie := brn9Brand(t, server, "MergeCo")
 	dealID := createTestDeal(t, server, cookie) // discount 150, budget 10000
 
-	// Budget-only edit below the stored discount.
-	if code, body := brn9Put(server, cookie, dealID, map[string]interface{}{"daily_budget_cents": 149}); code != http.StatusBadRequest || body["error"] != brn9MsgBudgetLow {
-		t.Errorf("budget 149 under stored discount 150: got %d %v, want 400 %q", code, body, brn9MsgBudgetLow)
+	// Budget-only edit below the stored discount plus the $1.50 fee.
+	if code, body := brn9Put(server, cookie, dealID, map[string]interface{}{"daily_budget_cents": 299}); code != http.StatusBadRequest || body["error"] != brn9MsgBudgetLow {
+		t.Errorf("budget 299 under stored discount 150 + fee 150: got %d %v, want 400 %q", code, body, brn9MsgBudgetLow)
 	}
-	// Discount-only edit above the stored budget.
-	if code, _ := brn9Put(server, cookie, dealID, map[string]interface{}{"daily_budget_cents": 200}); code != http.StatusOK {
-		t.Fatalf("budget 200: got %d, want 200", code)
+	// Discount-only edit above the stored budget less the fee.
+	if code, _ := brn9Put(server, cookie, dealID, map[string]interface{}{"daily_budget_cents": 350}); code != http.StatusOK {
+		t.Fatalf("budget 350: got %d, want 200", code)
 	}
 	if code, body := brn9Put(server, cookie, dealID, map[string]interface{}{"discount_cents": 300}); code != http.StatusBadRequest || body["error"] != brn9MsgBudgetLow {
-		t.Errorf("discount 300 over stored budget 200: got %d %v, want 400 %q", code, body, brn9MsgBudgetLow)
+		t.Errorf("discount 300 + fee over stored budget 350: got %d %v, want 400 %q", code, body, brn9MsgBudgetLow)
 	}
-	if r := brn9Load(t, server, dealID); r.discount != 150 || r.budget != 200 || r.status != "active" {
+	if r := brn9Load(t, server, dealID); r.discount != 150 || r.budget != 350 || r.status != "active" {
 		t.Errorf("row after refused discount: %+v", r)
 	}
 
@@ -173,6 +179,22 @@ func TestUpdateDeal_MergedMoneyValidation(t *testing.T) {
 	}
 	if code, body := brn9Put(server, cookie, dealID, map[string]interface{}{"status": "active"}); code != http.StatusOK {
 		t.Errorf("resume with invalid stored money: got %d %v, want 200", code, body)
+	}
+}
+
+// A legacy deal stored with total_budget_cents = 0 has an unlimited budget,
+// so a discount-only edit is not "over the budget".
+func TestUpdateDeal_DiscountOnlyOnUnlimitedLegacyBudget(t *testing.T) {
+	server := newTestServer(t)
+	cookie := brn9Brand(t, server, "LegacyCo")
+	dealID := createTestDeal(t, server, cookie)
+	server.db.Exec("UPDATE brand_deals SET total_budget_cents = 0 WHERE id = ?", dealID)
+
+	if code, body := brn9Put(server, cookie, dealID, map[string]interface{}{"discount_cents": 300}); code != http.StatusOK {
+		t.Fatalf("discount edit on unlimited budget: got %d %v, want 200", code, body)
+	}
+	if r := brn9Load(t, server, dealID); r.discount != 300 || r.budget != 0 {
+		t.Errorf("row %+v, want discount 300 with budget still 0 (unlimited)", r)
 	}
 }
 
@@ -628,11 +650,11 @@ func TestCreateDeal_RejectsNegativeOrMissingBudgetAndLowPlatformFee(t *testing.T
 		t.Errorf("refused creates stored %d deals", n)
 	}
 
-	// The brand cannot lower Groflo's fully free platform fee below $1.00.
+	// The fee is Groflo's $1.50 on every deal (owner decision); a brand cannot change it.
 	for _, c := range []struct {
 		fee  interface{}
 		want int
-	}{{1, 100}, {99, 100}, {250, 250}, {nil, 100}} {
+	}{{1, 150}, {99, 150}, {250, 150}, {nil, 150}} {
 		b := base()
 		b["deal_type"] = "fully_free"
 		b["max_rebate_cents"] = 500

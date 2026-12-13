@@ -25,6 +25,7 @@ func dueDigestBrand(t *testing.T, server *Server, email string) int {
 	if _, err := server.db.Exec("UPDATE brand_users SET last_digest_at = datetime('now', '-8 days') WHERE id = ?", id); err != nil {
 		t.Fatalf("backdate last_digest_at: %v", err)
 	}
+	markBrandVerified(t, server, id)
 	return id
 }
 
@@ -79,6 +80,7 @@ func TestBrandDigest_BrandNewApprovedAccountNotMailedEvenConcurrently(t *testing
 	server.config.SendGridAPIKey = "test-key"
 	sent := countSendGrid(t)
 	cookie, id := brandRegister(t, server, "brandnew@brand.com", "password1234", "BrandNew Co")
+	markBrandVerified(t, server, id) // only the fresh last_digest_at may block it
 	createTestDeal(t, server, cookie)
 
 	hammer(t, 3, func(int) { server.sendPendingBrandDigests() })
@@ -121,7 +123,7 @@ func TestBrandDeposit_StalledStripeTimesOut(t *testing.T) {
 	})
 
 	start := time.Now()
-	rr := doRequest(server.handleBrandDeposit, "POST", "/brand/deposit", map[string]int{"amount_cents": 10000}, []*http.Cookie{cookie})
+	rr := doRequest(server.handleBrandDeposit, "POST", "/brand/deposit", depositBody(10000), []*http.Cookie{cookie})
 	elapsed := time.Since(start)
 
 	if elapsed > 2*time.Second {

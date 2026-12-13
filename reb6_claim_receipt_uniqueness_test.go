@@ -180,7 +180,9 @@ func TestREB6_SwapsVerifiedNotOverwritten(t *testing.T) {
 		t.Fatalf("verify A: got %d, want 1", got)
 	}
 	dealB := reb6Deal(t, server, "Siete", "Grain Free Tortilla Chips")
-	reb6Accepted(t, server, userID, dealB)
+	evB := reb6Accepted(t, server, userID, dealB)
+	// A receipt proves only swaps accepted before it arrived.
+	server.db.Exec("UPDATE swap_events SET created_at = NOW() - INTERVAL '1 hour' WHERE id = ?", evB)
 	if got := server.verifySwapPurchases(userID, int(receiptID)); got != 1 {
 		t.Fatalf("verify B: got %d, want 1", got)
 	}
@@ -522,7 +524,7 @@ func TestG32_FullyFreeConcurrentAcceptsReserveBudgetAndVerifyPays(t *testing.T) 
 		cookies = append(cookies, []*http.Cookie{{Name: "session", Value: tok}})
 	}
 	// Budget covers exactly one rebate: 500 rebate + 100 fee.
-	dealID := createFullyFreeDeal(t, server, "Acme", "Acme Organic Milk", "milk", 500, 600)
+	dealID := createFullyFreeDeal(t, server, "Acme", "Acme Organic Milk", "milk", 500, 650)
 	for i, u := range users {
 		server.db.Exec("INSERT INTO list_items (id, user_id, name, department) VALUES (?, ?, 'Milk', 'Dairy')", i+1, u)
 		seedSwapOffer(t, server, u, dealID, i+1)
@@ -553,8 +555,8 @@ func TestG32_FullyFreeConcurrentAcceptsReserveBudgetAndVerifyPays(t *testing.T) 
 	var spent, reserved, rebates int
 	server.db.QueryRow("SELECT budget_spent_cents, budget_reserved_cents FROM brand_deals WHERE id = ?", dealID).Scan(&spent, &reserved)
 	server.db.QueryRow("SELECT COUNT(*) FROM swap_rebates WHERE deal_id = ?", dealID).Scan(&rebates)
-	if spent != 0 || reserved != 600 || rebates != 1 {
-		t.Fatalf("after accepts: spent %d reserved %d rebates %d, want 0, 600, 1", spent, reserved, rebates)
+	if spent != 150 || reserved != 500 || rebates != 1 {
+		t.Fatalf("after accepts: spent %d reserved %d rebates %d, want 150, 500, 1", spent, reserved, rebates)
 	}
 
 	var rebateID int
@@ -566,7 +568,7 @@ func TestG32_FullyFreeConcurrentAcceptsReserveBudgetAndVerifyPays(t *testing.T) 
 		t.Fatalf("winner's verify: got %d %s, want 200", rr.Code, rr.Body.String())
 	}
 	server.db.QueryRow("SELECT budget_spent_cents, budget_reserved_cents FROM brand_deals WHERE id = ?", dealID).Scan(&spent, &reserved)
-	if spent != 600 || reserved != 0 {
-		t.Errorf("after verify: spent %d reserved %d, want 600 and 0 (never past the budget)", spent, reserved)
+	if spent != 650 || reserved != 0 {
+		t.Errorf("after verify: spent %d reserved %d, want 650 and 0 (never past the budget)", spent, reserved)
 	}
 }

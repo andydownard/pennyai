@@ -37,7 +37,8 @@ func containsPhrase(lower, phrase string) bool {
 
 // inflectionOf reports whether word is base or one of its common English
 // inflections: base+s, +es, +ed, +ing, and for a base ending in e, +d and the
-// e-dropped +ing ("make" -> "making", "remove" -> "removed"). No other suffix
+// e-dropped +ing ("make" -> "making", "remove" -> "removed"), and for a base
+// ending consonant-vowel-consonant the doubled +ed / +ing ("dropped"). No other suffix
 // counts, so "cookies" and "cooker" are not forms of "cook".
 func inflectionOf(word, base string) bool {
 	if word == base {
@@ -51,11 +52,24 @@ func inflectionOf(word, base string) bool {
 		case "d":
 			return strings.HasSuffix(base, "e")
 		}
+		// A base ending consonant-vowel-consonant doubles that consonant
+		// before +ed / +ing ("dropped", "cancelling", British double l).
+		if n := len(base); n >= 3 && len(rest) > 1 && rest[0] == base[n-1] &&
+			(rest[1:] == "ed" || rest[1:] == "ing") &&
+			isConsonant(base[n-3]) && !isConsonant(base[n-2]) &&
+			isConsonant(base[n-1]) && !strings.ContainsRune("wxy", rune(base[n-1])) {
+			return true
+		}
 	}
 	if stem, ok := strings.CutSuffix(base, "e"); ok && stem != "" {
 		return word == stem+"ing"
 	}
 	return false
+}
+
+// isConsonant reports whether b is an ASCII letter other than a, e, i, o, u.
+func isConsonant(b byte) bool {
+	return b >= 'a' && b <= 'z' && !strings.ContainsRune("aeiou", rune(b))
 }
 
 // phraseWords splits s on whitespace and trims punctuation and symbols from both
@@ -417,19 +431,19 @@ func (s *Server) buildSlowPathResponse(session Session, text string, hhIDs []str
 	case "clear":
 		resp.Action = "clear"
 	case "restore":
-		if stashed, err := takeClearedStash(s.db, session.UserID); err == nil && len(stashed) > 0 {
-			added, failed := restoreClearedItems(s.db, session.UserID, stashed)
+		added, found, err := restoreClearedStash(s.db, session.UserID)
+		switch {
+		case err != nil:
+			// Nothing was restored and the stash is intact, so Undo can be
+			// tried again.
+			log.Printf("[parse] restore stash error for user %s: %v", session.UserID, err)
+			resp.Message = parseFailedMessage
+		case !found:
+			resp.Message = "I don't have anything to restore right now."
+		default:
 			resp.Items = added
 			resp.Added = len(added)
 			resp.Message = cmd.Message
-			if failed > 0 && len(added) == 0 {
-				resp.Message = parseFailedMessage
-			}
-		} else {
-			if err != nil {
-				log.Printf("[parse] restore stash error for user %s: %v", session.UserID, err)
-			}
-			resp.Message = "I don't have anything to restore right now."
 		}
 	case "share":
 		resp.Action = "share"

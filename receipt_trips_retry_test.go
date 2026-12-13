@@ -38,41 +38,6 @@ func TestReceiptScan_CurrentDeviceTripIsKept(t *testing.T) {
 	<-enhanced
 }
 
-// PR 160 review: a claim refused again and again counts its attempts and
-// goes behind newer work, which still settles.
-func TestSettle_RefusedClaimCountsAttemptsAndYieldsToNewerWork(t *testing.T) {
-	f := newReceiptFixture(t)
-	dealID := f.deal(t, "Oatly", "Oat Milk", "", "fully_free", 1000)
-	f.server.db.Exec("UPDATE brand_deals SET total_budget_cents = 200, budget_reserved_cents = 100 WHERE id = ?", dealID)
-	eventID := f.accept(t, f.userID, dealID)
-	rebateID := f.pendingRebate(t, f.userID, eventID, dealID)
-	f.server.db.Exec("UPDATE swap_rebates SET reserved_cents = 100, reserved_until = NOW() + INTERVAL '1 hour' WHERE id = ?", rebateID)
-	receiptID := f.receipt(t, "", todayUTC())
-	f.line(t, receiptID, "OATLY OAT MILK", 400)
-	f.server.verifySwapPurchases(f.userID, receiptID)
-	f.server.settleUnsettledClaims("")
-	if n := f.count(t, "SELECT settle_attempts FROM swap_claims WHERE swap_event_id = ?", eventID); n < 2 {
-		t.Fatalf("settle_attempts = %d after two refusals, want >= 2", n)
-	}
-
-	other := f.deal(t, "Hellmanns", "Light Mayo", "", "fully_free", 1000)
-	otherEvent := f.accept(t, f.userID, other)
-	otherRebate := f.pendingRebate(t, f.userID, otherEvent, other)
-	r2 := f.receipt(t, "", todayUTC())
-	l2 := f.line(t, r2, "HELLMANNS LIGHT MAYO", 300)
-	if _, err := f.server.db.Exec(`INSERT INTO swap_claims (receipt_id, swap_event_id, deal_id, user_id, status, verified_at, line_item_id, needs_settle)
-		VALUES (?, ?, ?, ?, 'verified', NOW(), ?, 1)`, r2, otherEvent, other, f.userID, l2); err != nil {
-		t.Fatalf("insert claim: %v", err)
-	}
-	f.server.settleUnsettledClaims("")
-	if s, a := f.rebate(t, otherRebate); s != "verified" || a != 300 {
-		t.Fatalf("newer rebate = %s/%d, want verified/300", s, a)
-	}
-	if s, _ := f.rebate(t, rebateID); s != "pending_purchase" {
-		t.Fatalf("refused rebate = %s, want pending_purchase", s)
-	}
-}
-
 // Release review: no proof (the claim's line cannot price it right now) is
 // not terminal; the claim stays work and is never stamped settled.
 func TestSettle_NoProofIsNotSettled(t *testing.T) {
@@ -83,11 +48,11 @@ func TestSettle_NoProofIsNotSettled(t *testing.T) {
 	receiptID := f.receipt(t, "", todayUTC())
 	// A claim whose line carries no price: settlement finds no proof.
 	lineID := f.line(t, receiptID, "OATLY OAT MILK", 0)
-	f.server.db.Exec(`INSERT INTO swap_claims (receipt_id, swap_event_id, deal_id, user_id, status, verified_at, line_item_id, needs_settle)
+	f.server.db.Exec(`INSERT INTO swap_claims (receipt_id, swap_event_id, deal_id, user_id, status, verified_at, line_item_id, line_proof)
 		VALUES (?, ?, ?, ?, 'verified', NOW(), ?, 1)`, receiptID, eventID, dealID, f.userID, lineID)
-	f.server.settleUnsettledClaims("")
-	if n := f.count(t, "SELECT COUNT(*) FROM swap_claims WHERE swap_event_id = ? AND needs_settle = 1 AND settled_at IS NULL", eventID); n != 1 {
-		t.Fatal("a claim with no proof was stamped settled")
+	f.server.retryProvenSettlements()
+	if n := f.count(t, "SELECT COUNT(*) FROM swap_rebates WHERE swap_event_id = ? AND status = 'pending_purchase'", eventID); n != 1 {
+		t.Fatal("a rebate without proof left pending_purchase")
 	}
 	if got := f.spent(t, dealID); got != 0 {
 		t.Fatalf("spent = %d without proof", got)

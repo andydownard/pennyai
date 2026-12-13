@@ -52,7 +52,7 @@ func seedVerifiedReceiptClaim(t *testing.T, server *Server, userID string, rebat
 	// The claim names its own line: settlement prices the rebate from it
 	// alone (ProvenLine).
 	if _, err := server.db.Exec(
-		`INSERT INTO swap_claims (receipt_id, swap_event_id, deal_id, user_id, status, verified_at, payout_held_until, line_item_id, needs_settle)
+		`INSERT INTO swap_claims (receipt_id, swap_event_id, deal_id, user_id, status, verified_at, payout_held_until, line_item_id, line_proof)
 		 VALUES (?, ?, ?, ?, 'verified', CURRENT_TIMESTAMP, ?, ?, 1)`,
 		receiptID, swapEventID, dealID, userID,
 		time.Now().Add(30*24*time.Hour).UTC().Format("2006-01-02 15:04:05"), lineID,

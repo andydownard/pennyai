@@ -188,36 +188,6 @@ func TestProvenLine_StillNames(t *testing.T) {
 	}
 }
 
-// settleUnsettledClaims with a user settles only that user's work.
-func TestSettleUnsettledClaims_ScopedToUser(t *testing.T) {
-	f := newReceiptFixture(t)
-	other := f.withUser(t)
-	mine := f.deal(t, "Oatly", "Oat Milk", "", "fully_free", 1000)
-	theirs := f.deal(t, "Siete", "Tortilla Chips", "", "fully_free", 1000)
-	myEvent := f.accept(t, f.userID, mine)
-	theirEvent := f.accept(t, other.userID, theirs)
-	myRebate := f.pendingRebate(t, f.userID, myEvent, mine)
-	theirRebate := f.pendingRebate(t, other.userID, theirEvent, theirs)
-	r1 := f.receipt(t, "", todayUTC())
-	l1 := f.line(t, r1, "OATLY OAT MILK", 400)
-	r2 := other.receipt(t, "", todayUTC())
-	l2 := other.line(t, r2, "SIETE TORTILLA CHIPS", 300)
-	for _, c := range []struct {
-		receipt, event, deal, line int
-		user                       string
-	}{{r1, myEvent, mine, l1, f.userID}, {r2, theirEvent, theirs, l2, other.userID}} {
-		f.server.db.Exec(`INSERT INTO swap_claims (receipt_id, swap_event_id, deal_id, user_id, status, verified_at, line_item_id, needs_settle)
-			VALUES (?, ?, ?, ?, 'verified', NOW(), ?, 1)`, c.receipt, c.event, c.deal, c.user, c.line)
-	}
-	f.server.settleUnsettledClaims(f.userID)
-	if s, _ := f.rebate(t, myRebate); s != "verified" {
-		t.Fatalf("my rebate = %s, want verified", s)
-	}
-	if s, _ := f.rebate(t, theirRebate); s != "pending_purchase" {
-		t.Fatalf("another user's rebate = %s, want untouched", s)
-	}
-}
-
 // A sku_swap claim has nothing to settle and is marked done at once.
 func TestSettle_NonFullyFreeClaimIsDoneImmediately(t *testing.T) {
 	f := newReceiptFixture(t)
@@ -228,8 +198,8 @@ func TestSettle_NonFullyFreeClaimIsDoneImmediately(t *testing.T) {
 	if n := f.server.verifySwapPurchases(f.userID, receiptID); n != 1 {
 		t.Fatalf("verified %d, want 1", n)
 	}
-	if n := f.count(t, "SELECT COUNT(*) FROM swap_claims WHERE swap_event_id = ? AND needs_settle = 0 AND settled_at IS NOT NULL", eventID); n != 1 {
-		t.Fatal("a claim with nothing to settle is still marked as work")
+	if n := f.count(t, "SELECT COUNT(*) FROM swap_claims WHERE swap_event_id = ? AND status = 'verified' AND line_proof = 1", eventID); n != 1 {
+		t.Fatal("the sku_swap claim is missing")
 	}
 	if got := f.spent(t, dealID); got != 0 {
 		t.Fatalf("sku_swap claim moved %d cents", got)
@@ -278,15 +248,6 @@ func TestClaimableSwaps_LegacyReceiptIsScannerOnly(t *testing.T) {
 	// Someone else's receipt id proves nothing for the caller.
 	if _, err := claimableSwaps(f.server.db, receiptID, mate.userID); err == nil {
 		t.Fatal("a housemate read claimable swaps from another user's receipt")
-	}
-}
-
-// With no pending fully_free rebate, settlement is finished at once.
-func TestVerifyFullyFreeRebatesForEvent_NothingToDoIsDone(t *testing.T) {
-	f := newReceiptFixture(t)
-	eventID := f.accept(t, f.userID, f.deal(t, "Oatly", "Oat Milk", "", "sku_swap", 0))
-	if !f.server.verifyFullyFreeRebatesForEvent(f.userID, eventID) {
-		t.Fatal("no rebate to verify was reported as unfinished")
 	}
 }
 

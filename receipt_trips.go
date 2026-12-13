@@ -69,16 +69,12 @@ func initReceiptTripSchema(db dbExecer) error {
 	createIndexIfNotExists(db, `CREATE UNIQUE INDEX IF NOT EXISTS idx_receipts_household_hash_uniq
 		ON receipts(household_id, image_hash) WHERE household_id IS NOT NULL`)
 
-	// Settlement work (review item 6). Only a claim written by the
-	// verified-line path (verifySwapPurchases) has needs_settle = 1; it is the
-	// durable retry work and is cleared, with settled_at, once settlement
-	// reaches a terminal outcome. Claims written before this column have 0 and
-	// are never settled by a sweep: they stay pending for admin review.
-	addColumnIfNotExists(db, "swap_claims", "settled_at", "TIMESTAMPTZ DEFAULT NULL")
-	addColumnIfNotExists(db, "swap_claims", "needs_settle", "INTEGER NOT NULL DEFAULT 0")
-	addColumnIfNotExists(db, "swap_claims", "settle_attempts", "INTEGER NOT NULL DEFAULT 0")
-	createIndexIfNotExists(db, `CREATE INDEX IF NOT EXISTS idx_swap_claims_needs_settle
-		ON swap_claims(id) WHERE needs_settle = 1`)
+	// line_proof marks a claim written by the verified-line matcher
+	// (recordVerifiedClaim). Only those price a rebate (ProvenLine); a claim
+	// written before has 0 and never moves money on its own (release review
+	// item 1 of PR 160). Settlement and its retries are the ledger's
+	// (onSwapPurchaseProven, retryProvenSettlements).
+	addColumnIfNotExists(db, "swap_claims", "line_proof", "INTEGER NOT NULL DEFAULT 0")
 
 	// Check-item review: which acceptance a line was flagged for, and whether
 	// the shopper said yes.
@@ -653,7 +649,7 @@ func (p ProvenLine) stillNames(offerBrand, offerProduct string) bool {
 
 // provenLineForAcceptance returns the proven line for swapEventID, or false
 // when there is none. Only a claim written by the verified-line path counts
-// (needs_settle = 1 while it waits, settled_at once settled), and only while
+// (line_proof = 1), and only while
 // its line is positive-priced and not rejected by the shopper. A claim saved
 // before that path existed proves nothing here: it stays pending for admin
 // review instead of debiting a brand from proof nobody rechecked.
@@ -662,7 +658,7 @@ func provenLineForAcceptance(db dbExecer, swapEventID int) (ProvenLine, bool, er
 	err := db.QueryRow(`SELECT sc.id, sc.swap_event_id, sc.deal_id, sc.receipt_id, rli.id, sc.user_id, rli.price_cents,
 		       rli.raw_text, rli.shopper_confirmed = 1
 		FROM swap_claims sc JOIN receipt_line_items rli ON rli.id = sc.line_item_id AND rli.receipt_id = sc.receipt_id
-		WHERE sc.swap_event_id = ? AND sc.status = 'verified' AND (sc.needs_settle = 1 OR sc.settled_at IS NOT NULL)
+		WHERE sc.swap_event_id = ? AND sc.status = 'verified' AND sc.line_proof = 1
 		  AND rli.price_cents > 0 AND rli.confidence <> 'rejected'`, swapEventID).
 		Scan(&p.ClaimID, &p.SwapEventID, &p.DealID, &p.ReceiptID, &p.LineItemID, &p.UserID, &p.PriceCents, &p.RawText, &p.Confirmed)
 	if err == sql.ErrNoRows {
@@ -672,58 +668,6 @@ func provenLineForAcceptance(db dbExecer, swapEventID int) (ProvenLine, bool, er
 		return ProvenLine{}, false, err
 	}
 	return p, true, nil
-}
-
-// --- Settlement retry (review item 6) ----------------------------------------
-
-// settleUnsettledClaims settles every claim that still needs it (userID ""
-// means every user): claims written by verifySwapPurchases with
-// needs_settle = 1. The flag is set in the claim's own INSERT, so a crash
-// between the claim and its settlement leaves durable work that the next
-// receipt, confirm or sweep picks up. Only a terminal outcome clears it.
-// Settlement is idempotent (it acts only on a pending_purchase rebate under a
-// row lock), so a retry never pays twice.
-func (s *Server) settleUnsettledClaims(userID string) {
-	q := "SELECT id, user_id, swap_event_id FROM swap_claims WHERE status = 'verified' AND needs_settle = 1"
-	args := []interface{}{}
-	if userID != "" {
-		q += " AND user_id = ?"
-		args = append(args, userID)
-	}
-	// Fewest attempts first, so a claim refused again and again (its hold
-	// still live) never keeps newer claims from being reached.
-	rows, err := s.db.Query(q+" ORDER BY settle_attempts, id LIMIT 500", args...)
-	if err != nil {
-		log.Printf("[receipt] unsettled claim lookup failed: %v", err)
-		return
-	}
-	type work struct {
-		claimID, eventID int
-		userID           string
-	}
-	var todo []work
-	for rows.Next() {
-		var w work
-		if err := rows.Scan(&w.claimID, &w.userID, &w.eventID); err != nil {
-			log.Printf("[receipt] unsettled claim scan failed: %v", err)
-			continue // not settled; the next pass reads it again
-		}
-		todo = append(todo, w)
-	}
-	if err := rows.Err(); err != nil {
-		log.Printf("[receipt] unsettled claim iteration failed: %v", err)
-	}
-	rows.Close()
-	for _, w := range todo {
-		if !s.verifyFullyFreeRebatesForEvent(w.userID, w.eventID) {
-			// Left unsettled; the next pass tries again, after newer work.
-			s.db.Exec("UPDATE swap_claims SET settle_attempts = settle_attempts + 1 WHERE id = ? AND needs_settle = 1", w.claimID)
-			continue
-		}
-		if _, err := s.db.Exec("UPDATE swap_claims SET needs_settle = 0, settled_at = NOW() WHERE id = ? AND needs_settle = 1", w.claimID); err != nil {
-			log.Printf("[receipt] marking claim %d settled failed: %v", w.claimID, err)
-		}
-	}
 }
 
 // --- Photo captures (row 31) --------------------------------------------------

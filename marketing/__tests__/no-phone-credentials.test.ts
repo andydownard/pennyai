@@ -56,7 +56,7 @@ const hasOldNumber = (line: string) =>
 describe('the scan itself', () => {
   it('reaches the files that once held the allowlist', () => {
     const names = files.map(rel)
-    expect(names).toContain(path.join('src', 'components', 'FeedbackWidget.tsx'))
+    expect(names).toContain(path.join('src', 'components', 'Layout.tsx'))
     expect(names).toContain(path.join('netlify', 'functions', 'feedback.mts'))
     expect(names.some((n) => n.includes('__tests__'))).toBe(false)
   })
