@@ -7,7 +7,7 @@ export default function Terms() {
       <div className="section-inner" style={{ maxWidth: 720, padding: '8rem 2rem 4rem' }}>
         <img src="/logo.svg" alt="Groflo" style={{ height: 24, marginBottom: '1.5rem' }} />
         <h1>Terms of Service</h1>
-        <p className="legal-updated">Effective: December 2, 2026</p>
+        <p className="legal-updated">Effective: December 13, 2026</p>
 
         <p>
           These terms cover your use of <strong>Groflo</strong>, the shared shopping list service operated by Groflo, Inc., and your conversations with <strong>Penny</strong>, our AI assistant. Read them. By using Groflo you accept them.

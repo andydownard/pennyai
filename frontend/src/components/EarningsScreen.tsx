@@ -186,7 +186,7 @@ export function EarningsScreen({ onViewReceipts, onGoToList, onEarningsLoaded }:
           ))}
         </div>
         <div style={{ ...text.caption, padding: '8px 4px 0' }}>
-          Paid monthly by Venmo. Coming money can change if a trip is cancelled.
+          Paid is money we have sent you. Coming money can change if a trip is cancelled.
         </div>
       </div>
 
@@ -261,7 +261,7 @@ export function EarningsScreen({ onViewReceipts, onGoToList, onEarningsLoaded }:
                     </div>
                   )}
                   {formatDate(tx.created_at) && (
-                    <div style={{ fontFamily: FONT, fontSize: '0.6875rem', color: 'var(--text-secondary)', marginTop: '4px' }}>
+                    <div style={{ fontFamily: FONT, fontSize: '0.8125rem', color: 'var(--text-secondary)', marginTop: '4px' }}>
                       {formatDate(tx.created_at)}
                     </div>
                   )}

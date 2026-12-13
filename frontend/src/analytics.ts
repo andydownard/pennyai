@@ -7,9 +7,21 @@ function loadPosthog() {
   return posthogPromise
 }
 
+// The only event fields PostHog ever receives (the privacy policy lists them). Money
+// amounts, brands and deal IDs are dropped here, whatever a caller passes.
+const ALLOWED_PROPS = new Set([
+  'count', 'items', 'method', 'outcome', 'source', 'in_household', 'status',
+  'signed_in', 'month', 'prompt_count', 'learnings_count',
+])
+
+export function analyticsProps(properties: Record<string, unknown>): Record<string, unknown> {
+  return Object.fromEntries(Object.entries(properties).filter(([k]) => ALLOWED_PROPS.has(k)))
+}
+
 export function track(event: string, properties?: Record<string, unknown>) {
+  const props = properties && analyticsProps(properties)
   loadPosthog().then(posthog => {
-    if (posthog.__loaded) posthog.capture(event, properties)
+    if (posthog.__loaded) posthog.capture(event, props)
   }).catch(() => { /* analytics should never break the app */ })
 }
 

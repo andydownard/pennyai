@@ -272,7 +272,7 @@ export function ReceiptScreen({ onSnapReceipt, hasAcceptedSwaps = true }: Receip
                   }}>
                     {item.raw_text}
                     {item.quantity > 1 && (
-                      <span style={{ fontFamily: FONT, fontSize: '0.6875rem', color: 'var(--text-secondary)' }}>
+                      <span style={{ fontFamily: FONT, fontSize: '0.8125rem', color: 'var(--text-secondary)' }}>
                         x{item.quantity}
                       </span>
                     )}
@@ -421,7 +421,7 @@ export function ReceiptScreen({ onSnapReceipt, hasAcceptedSwaps = true }: Receip
                     <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="var(--success)" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round">
                       <polyline points="20 6 9 17 4 12"/>
                     </svg>
-                    <span style={{ fontFamily: FONT, fontSize: '0.6875rem', fontWeight: 600, color: 'var(--success)' }}>
+                    <span style={{ fontFamily: FONT, fontSize: '0.8125rem', fontWeight: 600, color: 'var(--success)' }}>
                       {receipt.swaps_verified} verified
                     </span>
                   </div>

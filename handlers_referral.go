@@ -255,7 +255,7 @@ func claimReferralCreditTx(tx dbExecer, referrerID, referredID string) (bool, er
 	// claims B's code while B claims A's) then queue here instead of
 	// deadlocking, and the loser's bind below takes a fresh snapshot that
 	// sees the winner's referred_by, so it is not credited.
-	if _, err := tx.Exec("SELECT id FROM users WHERE id IN (?, ?) ORDER BY id FOR UPDATE", referrerID, referredID); err != nil {
+	if err := lockUsersInOrder(tx, referrerID, referredID); err != nil {
 		return false, err
 	}
 	bind, err := tx.Exec(

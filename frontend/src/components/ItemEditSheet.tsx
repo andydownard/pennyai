@@ -3,7 +3,7 @@ import { BrandLogo } from './BrandLogo'
 import { FloatingLabelField } from './FloatingLabelField'
 import { SectionHeader } from './ActionSheet'
 import { type ListItem } from './ItemRow'
-import { DEPARTMENTS, FONT, FONT_SM, FONT_BASE, FONT_2XL, layout, buttons, text } from '../styles'
+import { DEPARTMENTS, FONT, FONT_SM, FONT_MD, FONT_2XL, layout, buttons, text } from '../styles'
 import { type ItemModification } from '../types'
 
 interface EditForm {
@@ -38,7 +38,7 @@ interface ItemEditSheetProps {
     sheetButton: React.CSSProperties
     sheetDeleteBtn: React.CSSProperties
   }
-  ToggleSwitch: React.ComponentType<{ value: boolean; onChange: () => void; label?: string }>
+  ToggleSwitch: React.ComponentType<{ value: boolean; onChange: () => void; label: string }>
   QuantityControl: React.ComponentType<{ value: number; onChange: (v: number) => void }>
 }
 
@@ -47,7 +47,7 @@ const quietRow: React.CSSProperties = {
   minHeight: '48px', borderBottom: '1px solid var(--border)',
 }
 const quietSelect: React.CSSProperties = {
-  border: 0, background: 'transparent', fontFamily: FONT, fontSize: FONT_BASE,
+  border: 0, background: 'transparent', fontFamily: FONT, fontSize: FONT_MD,
   color: 'var(--text-secondary)', textAlign: 'right', textAlignLast: 'right',
   minHeight: '44px', padding: '0 4px', cursor: 'pointer',
 }
@@ -197,6 +197,7 @@ export function ItemEditSheet({
             <ToggleSwitch
               value={item.claimed_by_id === currentUserId}
               onChange={() => onClaim(item.id)}
+              label="I'll get it"
             />
           )}
         </div>
