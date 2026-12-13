@@ -8,7 +8,7 @@ import { SavingsBadge } from './SavingsBadge'
 describe('SavingsBadge', () => {
   it('shows the available amount alone', () => {
     render(<SavingsBadge availableCents={400} onOpen={() => {}} />)
-    const b = screen.getByRole('button', { name: 'View savings, $4.00 available' })
+    const b = screen.getByRole('button', { name: 'View balance, $4.00 available' })
     expect(b).toHaveTextContent(/^\$4\.00$/)
   })
   it('shows $0.00 when nothing is available', () => {
@@ -23,9 +23,9 @@ describe('SavingsBadge', () => {
   // Review #3: a balance that did not load is never shown as $0.00.
   it('shows a not-loaded state, not $0.00, when the balance failed to load', () => {
     render(<SavingsBadge availableCents={null} onOpen={() => {}} />)
-    const b = screen.getByRole('button', { name: 'View savings, balance not loaded' })
+    const b = screen.getByRole('button', { name: 'View balance, not loaded' })
     expect(b.textContent).not.toMatch(/\$0\.00/)
-    expect(b).toHaveTextContent('Savings')
+    expect(b).toHaveTextContent('Balance')
   })
   it('opens Savings on tap', () => {
     const onOpen = vi.fn()

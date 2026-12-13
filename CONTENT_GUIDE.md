@@ -133,7 +133,6 @@ SMS and in-app. Include who did what and when, so recipient knows immediately.
 | Jargon | Say instead |
 |---|---|
 | cart | list |
-| receipt | trip |
 | coupon, promotion | deal, swap |
 | grocery store | store |
 | user, account, member | you, household |

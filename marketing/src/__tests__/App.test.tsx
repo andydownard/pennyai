@@ -12,10 +12,6 @@ vi.mock('../components/Footer', () => ({
   default: () => <footer data-testid="footer">Footer</footer>,
 }))
 
-vi.mock('../components/FeedbackWidget', () => ({
-  default: () => <div data-testid="feedback-widget">Feedback</div>,
-}))
-
 vi.mock('../pages/Home', () => ({
   default: () => <div data-testid="page-home">Home Page</div>,
 }))
@@ -69,22 +65,16 @@ describe('App routing', () => {
       expect(screen.getByTestId('footer')).toBeInTheDocument()
     })
 
-    it('renders FeedbackWidget on every page', () => {
-      renderApp('/')
-      expect(screen.getByTestId('feedback-widget')).toBeInTheDocument()
-    })
-
     it('renders main element wrapping page content', () => {
       renderApp('/')
       const main = document.querySelector('main')
       expect(main).toBeInTheDocument()
     })
 
-    it('renders layout with Header, Footer, and FeedbackWidget on /for-brands', async () => {
+    it('renders layout with Header and Footer on /for-brands', async () => {
       renderApp('/for-brands')
       expect(await screen.findByTestId('header')).toBeInTheDocument()
       expect(screen.getByTestId('footer')).toBeInTheDocument()
-      expect(screen.getByTestId('feedback-widget')).toBeInTheDocument()
     })
   })
 

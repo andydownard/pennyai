@@ -220,3 +220,20 @@ func TestSwapUX_ListSwapsUsesUnitRules(t *testing.T) {
 		t.Errorf("receipt_by %q: %v", swaps[0].ReceiptBy, err)
 	}
 }
+
+// One rule for the brand-funds hold and the shown deadline (no copied logic).
+func TestSwapUX_ReceiptWindowSharedByHoldAndDeadline(t *testing.T) {
+	if got := swapReceiptWindow("fully_free", 3); got != fullyFreeReservationTTL {
+		t.Errorf("fully_free window: %v", got)
+	}
+	if got := swapReceiptWindow("sku_swap", 3); got != 3*24*time.Hour {
+		t.Errorf("grace window: %v", got)
+	}
+	if got := swapReceiptWindow("bogo", 0); got != 7*24*time.Hour {
+		t.Errorf("default window: %v", got)
+	}
+	now := time.Date(2026, 12, 13, 0, 0, 0, 0, time.UTC)
+	if got := swapReceiptBy(now, "sku_swap", 3, ""); !got.Equal(now.Add(swapReceiptWindow("sku_swap", 3))) {
+		t.Errorf("deadline %v does not follow the window", got)
+	}
+}

@@ -66,6 +66,10 @@ func (s *Server) checkDealsForItems(userID string, addedItems []ListItem) *Pendi
 		return nil
 	}
 
+	// Offer only a deal with budget room for one full accept and, with
+	// BRAND_FUNDS_REQUIRED, brand funds for it.
+	fundedFilter := "AND " + s.dealOfferableSQL("brand_deals")
+
 	// Load active deals with price comparison & why data
 	rows, err := s.db.Query(`
 		SELECT id, competitor_product, offer_brand, offer_product, discount_cents,
@@ -86,6 +90,7 @@ func (s *Server) checkDealsForItems(userID string, addedItems []ListItem) *Pendi
 		WHERE status = 'active'
 		  AND (starts_at <= datetime('now') OR starts_at IS NULL)
 		  AND (ends_at IS NULL OR ends_at >= datetime('now'))
+		  ` + fundedFilter + `
 	`)
 	if err != nil {
 		log.Printf("[swaps] failed to load deals: %v", err)
@@ -147,7 +152,7 @@ func (s *Server) checkDealsForItems(userID string, addedItems []ListItem) *Pendi
 		d.BudgetRemaining = budgetTotal - budgetSpent - budgetReserved
 		need := 1
 		if d.DealType == "fully_free" {
-			need = d.MaxRebateCents + d.PlatformFeeCents
+			need = d.MaxRebateCents + swapAcceptFeeCents
 		}
 		if need < 1 {
 			need = 1
@@ -436,17 +441,24 @@ func parseUnitPrice(s string) (float64, string) {
 	return f * 100 / factor, dim
 }
 
-// swapReceiptBy is the deadline a swap offer shows for adding the receipt:
-// the fully_free reservation window, else the deal's receipt grace days (7
-// when unset), and never after the deal ends.
-func swapReceiptBy(now time.Time, dealType string, graceDays int, endsAt string) time.Time {
-	by := now.Add(fullyFreeReservationTTL)
-	if dealType != "fully_free" {
-		if graceDays <= 0 {
-			graceDays = 7
-		}
-		by = now.AddDate(0, 0, graceDays)
+// swapReceiptWindow is how long a shopper has to add the receipt after an
+// accept: the fully_free reservation window, else the deal's receipt grace
+// days (7 when unset). The brand-funds hold (ledgerHoldAtAccept) and the
+// deadline Penny shows both use it, so they never disagree.
+func swapReceiptWindow(dealType string, graceDays int) time.Duration {
+	if dealType == "fully_free" {
+		return fullyFreeReservationTTL
 	}
+	if graceDays <= 0 {
+		graceDays = 7
+	}
+	return time.Duration(graceDays) * 24 * time.Hour
+}
+
+// swapReceiptBy is the deadline shown for adding the receipt: now plus
+// swapReceiptWindow, and never after the deal ends.
+func swapReceiptBy(now time.Time, dealType string, graceDays int, endsAt string) time.Time {
+	by := now.Add(swapReceiptWindow(dealType, graceDays))
 	if endsAt != "" {
 		if end, err := parseDBTime(endsAt); err == nil && end.Before(by) {
 			by = end
@@ -455,7 +467,6 @@ func swapReceiptBy(now time.Time, dealType string, graceDays int, endsAt string)
 	return by
 }
 
-// parseUnitPriceCents extracts cents from a unit price string like "$0.10/oz" → 10.
 // allergenSynonyms maps a declared allergen (singular, lowercase) to the words
 // that reveal it in a deal's text. Deliberately broad: a false match only
 // withholds a swap, a miss can hurt someone (REB-11).
@@ -559,18 +570,6 @@ func fullyFreeBlocked(q dbExecer, userID string, dealID, requireVerifiedIdentity
 	return false
 }
 
-func parseUnitPriceCents(s string) int {
-	s = strings.TrimSpace(s)
-	s = strings.TrimPrefix(s, "$")
-	if idx := strings.Index(s, "/"); idx > 0 {
-		s = s[:idx]
-	}
-	f, err := strconv.ParseFloat(s, 64)
-	if err != nil {
-		return 0
-	}
-	return int(f*100 + 0.5) // round to avoid float truncation (e.g., 0.29*100=28.99)
-}
 
 // parseKeyBenefits parses a JSON array of strings, returning nil on empty/invalid.
 func parseKeyBenefits(jsonStr string) []string {

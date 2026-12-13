@@ -3,10 +3,14 @@ import react from '@vitejs/plugin-react'
 
 export default defineConfig({
   plugins: [react()],
+  // Served at {APP_BASE_URL}/brand/ by the Go server (registerBrandPortal).
+  base: '/brand/',
   server: {
     port: 5174,
     proxy: {
-      '/brand': 'http://localhost:8080',
+      // Only the brand API goes to Go; the portal's own pages under /brand/
+      // are served by Vite.
+      '^/brand/(register|login|logout|me|verify|unsubscribe|dashboard|deals|category-intel|deal-performance|optimize|pricing-tiers|transactions|deposit|export|stripe-webhook|competitive-intel|category-alerts|category-report|subscription|feedback|logo)': 'http://localhost:8080',
       '/api': 'http://localhost:8080',
     },
   },

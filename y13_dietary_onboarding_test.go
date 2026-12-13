@@ -486,9 +486,10 @@ func y13BreakRead(t *testing.T, server *Server, uid string) {
 	}
 }
 
-// Review blocking 2: a read error is a 500, never an empty profile, and the
-// PATCH writes nothing.
-func TestPreferences_ReadErrorIs500AndWritesNothing(t *testing.T) {
+// Review blocking 2: a read error is a 500, never an empty profile. The PATCH
+// no longer reads the profile (release review #3: it merges in one SQL
+// statement), so a field it does not send is never overwritten.
+func TestPreferences_ReadErrorIs500AndPatchKeepsUnsentFields(t *testing.T) {
 	server := newTestServer(t)
 	cookie, uid := loginUser(t, server, "5551730031")
 	cookies := []*http.Cookie{cookie}
@@ -498,12 +499,12 @@ func TestPreferences_ReadErrorIs500AndWritesNothing(t *testing.T) {
 	if rr := doRequest(server.handleDietaryPreferences, "GET", "/api/preferences", nil, cookies); rr.Code != http.StatusInternalServerError {
 		t.Errorf("GET on a read error: got %d, want 500", rr.Code)
 	}
-	if code, _ := y13Patch(server, cookies, map[string]interface{}{"allergens": []string{"soy"}}); code != http.StatusInternalServerError {
-		t.Errorf("PATCH on a read error: got %d, want 500", code)
+	if code, _ := y13Patch(server, cookies, map[string]interface{}{"allergens": []string{"peanut", "soy"}}); code != http.StatusOK {
+		t.Errorf("PATCH: got %d, want 200", code)
 	}
 	var allergens, diets string
 	server.db.QueryRow("SELECT allergens::text, diets::text FROM user_dietary_profiles WHERE user_id = ?", uid).Scan(&allergens, &diets)
-	if allergens != `["peanut"]` || diets != `["vegan"]` {
-		t.Errorf("profile changed on a read error: allergens %s diets %s", allergens, diets)
+	if allergens != `["peanut", "soy"]` || diets != `["vegan"]` {
+		t.Errorf("after PATCH: allergens %s diets %s, want the new allergens and the unsent diets kept", allergens, diets)
 	}
 }

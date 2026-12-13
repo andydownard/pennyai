@@ -11,12 +11,12 @@ export function SavingsBadge({ availableCents, onOpen }: {
   availableCents: number | null
   onOpen: () => void
 }) {
-  const amount = availableCents === null ? 'Savings' : `$${(availableCents / 100).toFixed(2)}`
+  const amount = availableCents === null ? 'Balance' : `$${(availableCents / 100).toFixed(2)}`
   return (
     <button
       type="button"
       onClick={onOpen}
-      aria-label={availableCents === null ? 'View savings, balance not loaded' : `View savings, ${amount} available`}
+      aria-label={availableCents === null ? 'View balance, not loaded' : `View balance, ${amount} available`}
       style={{
         ...layout.column,
         marginLeft: 'auto',

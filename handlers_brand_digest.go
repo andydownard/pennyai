@@ -1,10 +1,14 @@
 package main
 
 import (
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"html"
 	"log"
 	"net/http"
+	"net/url"
 	"time"
 )
 
@@ -22,6 +26,7 @@ type brandDigestData struct {
 	BalanceCents      int
 	ActiveDeals       int
 	DashboardURL      string
+	UnsubscribeURL    string
 }
 
 // runBrandDigestLoop starts a background goroutine that checks hourly
@@ -43,7 +48,7 @@ func (s *Server) sendPendingBrandDigests() {
 	cutoff := time.Now().Add(-7 * 24 * time.Hour).Format("2006-01-02 15:04:05")
 	rows, err := s.db.Query(`
 		SELECT id, email, company_name FROM brand_users
-		WHERE digest_opt_out = 0
+		WHERE digest_opt_out = 0 AND verified = 1
 		AND (last_digest_at IS NULL OR last_digest_at < ?)
 		AND EXISTS (SELECT 1 FROM brand_deals bd WHERE bd.brand_user_id = brand_users.id AND bd.review_status = 'approved')
 	`, cutoff)
@@ -108,12 +113,7 @@ func (s *Server) sendBrandDigest(brandUserID string, email, companyName string) 
 		acceptRate = totalAccepted * 100 / totalOffered
 	}
 
-	var spentCents int
-	s.db.QueryRow(`
-		SELECT COALESCE(SUM(bd.discount_cents), 0) FROM swap_events se
-		JOIN brand_deals bd ON bd.id = se.deal_id
-		WHERE bd.brand_user_id = ? AND se.action = 'accepted' AND se.created_at >= ? AND se.created_at < ?
-	`, brandUserID, weekStart, weekEnd).Scan(&spentCents)
+	spentCents := s.brandLedgerSpendCents(brandUserID, weekStart, weekEnd)
 
 	var verifiedPurchases, pendingClaims int
 	s.db.QueryRow(`
@@ -136,10 +136,7 @@ func (s *Server) sendBrandDigest(brandUserID string, email, companyName string) 
 	s.db.QueryRow(`SELECT COUNT(*) FROM brand_deals WHERE brand_user_id = ? AND status = 'active'`,
 		brandUserID).Scan(&activeDeals)
 
-	dashURL := "https://brands.groflo.io"
-	if s.config.WebhookBaseURL == "" {
-		dashURL = "http://localhost:" + s.config.Port
-	}
+	dashURL := s.brandPortalURL()
 
 	data := brandDigestData{
 		CompanyName:        companyName,
@@ -156,14 +153,15 @@ func (s *Server) sendBrandDigest(brandUserID string, email, companyName string) 
 		DashboardURL:       dashURL,
 	}
 
-	body := buildBrandDigestHTML(data)
 	subject := fmt.Sprintf("Your Groflo Weekly Recap — %s", data.WeekLabel)
 
 	// SAFETY: Update dedup flag BEFORE sending email. Missing one weekly digest
 	// is recoverable; duplicate email is trust-eroding (per CLAUDE.md hard rule).
 	// The approved-deal test sits in the same statement as the claim, so
 	// eligibility and the once-a-week guard are one atomic step.
-	res, err := s.db.Exec(`UPDATE brand_users SET last_digest_at = datetime('now') WHERE id = ? AND (last_digest_at IS NULL OR last_digest_at < ?)
+	// Only a verified address that has not opted out is mailed.
+	res, err := s.db.Exec(`UPDATE brand_users SET last_digest_at = datetime('now') WHERE id = ? AND verified = 1 AND digest_opt_out = 0
+		AND COALESCE(verify_token, '') <> '' AND (last_digest_at IS NULL OR last_digest_at < ?)
 		AND EXISTS (SELECT 1 FROM brand_deals bd WHERE bd.brand_user_id = brand_users.id AND bd.review_status = 'approved')`,
 		brandUserID, time.Now().Add(-7*24*time.Hour).Format("2006-01-02 15:04:05"))
 	if err != nil {
@@ -173,7 +171,19 @@ func (s *Server) sendBrandDigest(brandUserID string, email, companyName string) 
 		return nil // Already sent by another process
 	}
 
-	if err := s.sendTransactionalEmail(email, subject, body); err != nil {
+	// The unsubscribe link is signed with this account's own verify token,
+	// which the claim above proved is set.
+	var verifyToken string
+	if err := s.db.QueryRow("SELECT COALESCE(verify_token, '') FROM brand_users WHERE id = ?", brandUserID).Scan(&verifyToken); err != nil || verifyToken == "" {
+		return fmt.Errorf("read verify_token: %v", err)
+	}
+	data.UnsubscribeURL = brandUnsubscribeURL(s.config.AppBaseURL, brandUserID, verifyToken)
+	body := buildBrandDigestHTML(data)
+	headers := map[string]string{
+		"List-Unsubscribe":      "<" + data.UnsubscribeURL + ">",
+		"List-Unsubscribe-Post": "List-Unsubscribe=One-Click",
+	}
+	if err := s.sendTransactionalEmailWithHeaders(email, subject, "", body, headers); err != nil {
 		log.Printf("[brand-digest] email failed for brand_user %s (dedup flag set, will retry next week): %v", brandUserID, err)
 		return err
 	}
@@ -183,8 +193,8 @@ func (s *Server) sendBrandDigest(brandUserID string, email, companyName string) 
 
 // buildBrandDigestHTML generates the HTML email body for the weekly brand digest.
 func buildBrandDigestHTML(d brandDigestData) string {
-	spent := fmt.Sprintf("$%d.%02d", d.SpentCentsThisWeek/100, d.SpentCentsThisWeek%100)
-	balance := fmt.Sprintf("$%d.%02d", d.BalanceCents/100, d.BalanceCents%100)
+	spent := signedDollars(d.SpentCentsThisWeek)
+	balance := signedDollars(d.BalanceCents)
 
 	return fmt.Sprintf(`<!DOCTYPE html>
 <html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head>
@@ -260,7 +270,7 @@ func buildBrandDigestHTML(d brandDigestData) string {
 
   <div style="font-size:12px;color:#bbb;text-align:center;line-height:1.5;">
     You're receiving this because you have an active brand account on Groflo.<br>
-    <a href="%s/brand/unsubscribe" style="color:#888;">Unsubscribe</a> from weekly recaps.
+    <a href="%s" style="color:#888;">Unsubscribe</a> from weekly recaps.
   </div>
 </td></tr>
 </table>
@@ -270,7 +280,7 @@ func buildBrandDigestHTML(d brandDigestData) string {
 		d.AcceptRate, d.VerifiedPurchases,
 		spent, balance,
 		d.ActiveDeals, d.PendingClaims,
-		d.DashboardURL, d.DashboardURL,
+		d.DashboardURL, escapeHTML(d.UnsubscribeURL),
 	)
 }
 
@@ -279,27 +289,79 @@ func escapeHTML(s string) string {
 	return html.EscapeString(s)
 }
 
-// handleBrandUnsubscribe handles GET/POST /brand/unsubscribe — opt-out of weekly digests.
+// brandUnsubscribeMax caps signed unsubscribe requests per IP per hour.
+const brandUnsubscribeMax = 30
+
+// brandUnsubscribeSig signs a brand id for the recap's unsubscribe link. The
+// key is the account's own verify token, a random secret that only the
+// server and that mailbox have ever seen, so no new secret is needed.
+func brandUnsubscribeSig(brandUserID, verifyToken string) string {
+	mac := hmac.New(sha256.New, []byte(verifyToken))
+	mac.Write([]byte("brand-recap-unsubscribe:" + brandUserID))
+	return hex.EncodeToString(mac.Sum(nil))
+}
+
+// brandUnsubscribeURL is the signed one-click unsubscribe link for a recap.
+func brandUnsubscribeURL(baseURL, brandUserID, verifyToken string) string {
+	q := url.Values{"b": {brandUserID}, "s": {brandUnsubscribeSig(brandUserID, verifyToken)}}
+	return baseURL + "/brand/unsubscribe?" + q.Encode()
+}
+
+// signedUnsubscribeBrand returns the brand id a signed unsubscribe link names,
+// or "" when the signature does not match that account.
+func (s *Server) signedUnsubscribeBrand(r *http.Request) string {
+	id, sig := r.URL.Query().Get("b"), r.URL.Query().Get("s")
+	if id == "" || sig == "" {
+		return ""
+	}
+	var verifyToken string
+	if err := s.db.QueryRow("SELECT COALESCE(verify_token, '') FROM brand_users WHERE id = ?", id).Scan(&verifyToken); err != nil || verifyToken == "" {
+		return ""
+	}
+	if !hmac.Equal([]byte(sig), []byte(brandUnsubscribeSig(id, verifyToken))) {
+		return ""
+	}
+	return id
+}
+
+// handleBrandUnsubscribe handles GET/POST /brand/unsubscribe, the opt-out from
+// weekly recaps. The recap's signed link (?b=&s=) needs no login; without one
+// a brand session is used. GET only shows the button, so a mail scanner that
+// opens the link changes nothing; POST (the button, or a mail client's
+// List-Unsubscribe-Post one-click) opts out, and repeating it is harmless.
 func (s *Server) handleBrandUnsubscribe(w http.ResponseWriter, r *http.Request) {
-	// Check brand session without automatic 401 JSON response
+	if r.Method != http.MethodGet && r.Method != http.MethodPost {
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
 	var brandUserID string
-	if cookie, err := r.Cookie("brand_session"); err == nil {
+	if r.URL.Query().Has("b") || r.URL.Query().Has("s") {
+		// Public link: throttle per IP before any lookup.
+		if checkRateLimitBucket(&s.parseLimiter, "brand-unsubscribe:"+getClientIP(r), time.Hour, brandUnsubscribeMax) {
+			writeBrandPage(w, http.StatusTooManyRequests, "Too many tries", "Wait a while, then use the link again.")
+			return
+		}
+		if brandUserID = s.signedUnsubscribeBrand(r); brandUserID == "" {
+			writeBrandPage(w, http.StatusBadRequest, "This link does not work", "Use the Unsubscribe link in your newest weekly recap email.")
+			return
+		}
+	} else if cookie, err := r.Cookie("brand_session"); err == nil {
 		if bs, ok := s.getBrandSession(cookie.Value); ok {
 			brandUserID = bs.BrandUserID
 		}
 	}
 
 	if brandUserID == "" {
-		w.Header().Set("Content-Type", "text/html")
-		w.Write([]byte(`<html><body style="font-family:sans-serif;text-align:center;padding:60px 20px;">
-		<h2>Unsubscribe from Groflo Weekly Recaps</h2>
-		<p>Please <a href="/brand/login">log in</a> to manage your email preferences.</p>
-		</body></html>`))
+		writeBrandPage(w, http.StatusOK, "Unsubscribe from Groflo Weekly Recaps", "Use the Unsubscribe link at the bottom of your weekly recap email, or sign in to the brand portal.")
 		return
 	}
 
 	if r.Method == http.MethodPost {
-		s.db.Exec("UPDATE brand_users SET digest_opt_out = 1 WHERE id = ?", brandUserID)
+		if _, err := s.db.Exec("UPDATE brand_users SET digest_opt_out = 1 WHERE id = ?", brandUserID); err != nil {
+			log.Printf("[brand-digest] unsubscribe failed for brand_user %s: %v", brandUserID, err)
+			writeBrandPage(w, http.StatusInternalServerError, "Something went wrong", "Try the link again in a minute.")
+			return
+		}
 		w.Header().Set("Content-Type", "text/html")
 		w.Write([]byte(`<html><body style="font-family:sans-serif;text-align:center;padding:60px 20px;">
 		<h2 style="color:#35644F;">Unsubscribed</h2>
@@ -315,4 +377,25 @@ func (s *Server) handleBrandUnsubscribe(w http.ResponseWriter, r *http.Request) 
 	<p>You'll stop receiving weekly performance summaries.</p>
 	<form method="POST"><button type="submit" style="background:#35644F;color:#fff;border:none;padding:12px 32px;border-radius:8px;font-size:15px;cursor:pointer;">Unsubscribe</button></form>
 	</body></html>`))
+}
+
+// signedDollars formats cents as dollars with a leading minus for a negative
+// amount: -150 is "-$1.50", never "$-1.-50".
+func signedDollars(cents int) string {
+	sign := ""
+	if cents < 0 {
+		sign = "-"
+		cents = -cents
+	}
+	return fmt.Sprintf("%s$%d.%02d", sign, cents/100, cents%100)
+}
+
+// brandLedgerSpendCents is what the ledger charged the brand in [start, end):
+// swap fees plus rebates paid. Holds are not spent; released holds came back.
+func (s *Server) brandLedgerSpendCents(brandUserID, start, end string) int {
+	var cents int
+	s.db.QueryRow(`SELECT COALESCE(SUM(amount_cents), 0) FROM brand_transactions
+		WHERE brand_user_id = ? AND type IN ('swap_fee', 'rebate_paid') AND created_at >= ? AND created_at < ?`,
+		brandUserID, start, end).Scan(&cents)
+	return cents
 }

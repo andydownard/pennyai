@@ -94,8 +94,9 @@ func TestBrandPortal_Me(t *testing.T) {
 	if body["company_name"] != "MyCo Inc" {
 		t.Errorf("company_name: got %v, want MyCo Inc", body["company_name"])
 	}
-	if body["verified"] != true {
-		t.Errorf("verified: got %v, want true", body["verified"])
+	// A new account is unverified until the emailed link is opened (FIX_LIST 19).
+	if body["verified"] != false {
+		t.Errorf("verified: got %v, want false", body["verified"])
 	}
 	// balance_cents should be 0 for a new user
 	if body["balance_cents"].(float64) != 0 {
@@ -357,7 +358,7 @@ func TestBrandPortal_Deposit(t *testing.T) {
 	// Deposit $100 (10000 cents)
 	rr := doRequest(server.handleBrandDeposit, "POST", "/brand/deposit", map[string]interface{}{
 		"amount_cents": 10000,
-		"stripe_token": "tok_test_abc123",
+		"idempotency_key": "tok_test_abc123",
 	}, []*http.Cookie{cookie})
 	if rr.Code != http.StatusOK {
 		t.Fatalf("Deposit: expected 200, got %d: %s", rr.Code, rr.Body.String())
@@ -378,7 +379,7 @@ func TestBrandPortal_Deposit(t *testing.T) {
 	// Deposit another $50 (5000 cents) and verify cumulative
 	doRequest(server.handleBrandDeposit, "POST", "/brand/deposit", map[string]interface{}{
 		"amount_cents": 5000,
-		"stripe_token": "tok_test_def456",
+		"idempotency_key": "tok_test_def456",
 	}, []*http.Cookie{cookie})
 
 	rr = doRequest(server.handleBrandMe, "GET", "/brand/me", nil, []*http.Cookie{cookie})
@@ -396,7 +397,7 @@ func TestBrandPortal_DepositMinimum(t *testing.T) {
 	// Try to deposit $49.99 (4999 cents) - below $50 minimum
 	rr := doRequest(server.handleBrandDeposit, "POST", "/brand/deposit", map[string]interface{}{
 		"amount_cents": 4999,
-		"stripe_token": "tok_test_small",
+		"idempotency_key": "tok_test_small",
 	}, []*http.Cookie{cookie})
 	if rr.Code != http.StatusBadRequest {
 		t.Errorf("Deposit below minimum: expected 400, got %d: %s", rr.Code, rr.Body.String())
@@ -417,7 +418,7 @@ func TestBrandPortal_DepositMinimum(t *testing.T) {
 	// Deposit exactly $50 (5000 cents) should succeed
 	rr = doRequest(server.handleBrandDeposit, "POST", "/brand/deposit", map[string]interface{}{
 		"amount_cents": 5000,
-		"stripe_token": "tok_test_exact",
+		"idempotency_key": "tok_test_exact",
 	}, []*http.Cookie{cookie})
 	if rr.Code != http.StatusOK {
 		t.Errorf("Deposit at minimum: expected 200, got %d", rr.Code)
@@ -1175,6 +1176,7 @@ func TestBrandDigest_RecentDigestSkipped(t *testing.T) {
 
 	// An approved brand whose last digest went out 2 days ago.
 	cookie, id := brandRegister(t, server, "brand@test.com", "password1234", "Test Brand")
+	markBrandVerified(t, server, id)
 	createTestDeal(t, server, cookie)
 	server.db.Exec("UPDATE brand_users SET last_digest_at = datetime('now', '-2 days') WHERE id = ?", id)
 
@@ -1207,8 +1209,10 @@ func TestBrandUnsubscribe_RequiresLogin(t *testing.T) {
 	if rr.Code != http.StatusOK {
 		t.Errorf("Status: got %d, want 200 (login prompt)", rr.Code)
 	}
-	if !strings.Contains(rr.Body.String(), "log in") {
-		t.Error("Should contain login prompt")
+	// It points to the recap's signed link or a portal sign-in, never to the
+	// POST-only JSON login API it used to link (FIX_LIST 19).
+	if !strings.Contains(rr.Body.String(), "sign in") || strings.Contains(rr.Body.String(), `href="/brand/login"`) {
+		t.Errorf("Should explain how to unsubscribe without linking the login API: %s", rr.Body.String())
 	}
 }
 
@@ -3473,7 +3477,7 @@ func TestBrandFeedback_MethodNotAllowed(t *testing.T) {
 // Rules require source: "pennyai" on all charges. The Checkout Session set only
 // brand_user_id, so attribution was broken for every real deposit.
 func TestBrandPortal_DepositCheckoutFormCarriesSourceMetadata(t *testing.T) {
-	form := buildDepositCheckoutForm("42", 25000, "https://brands.groflo.io")
+	form := buildDepositCheckoutForm("42", 25000, "https://brands.groflo.io", 0)
 
 	if got := form.Get("payment_intent_data[metadata][source]"); got != "pennyai" {
 		t.Errorf("payment_intent_data[metadata][source] = %q, want \"pennyai\"", got)
