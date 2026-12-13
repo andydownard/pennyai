@@ -417,19 +417,19 @@ func (s *Server) buildSlowPathResponse(session Session, text string, hhIDs []str
 	case "clear":
 		resp.Action = "clear"
 	case "restore":
-		if stashed, err := takeClearedStash(s.db, session.UserID); err == nil && len(stashed) > 0 {
-			added, failed := restoreClearedItems(s.db, session.UserID, stashed)
+		added, found, err := restoreClearedStash(s.db, session.UserID)
+		switch {
+		case err != nil:
+			// Nothing was restored and the stash is intact, so Undo can be
+			// tried again.
+			log.Printf("[parse] restore stash error for user %s: %v", session.UserID, err)
+			resp.Message = parseFailedMessage
+		case !found:
+			resp.Message = "I don't have anything to restore right now."
+		default:
 			resp.Items = added
 			resp.Added = len(added)
 			resp.Message = cmd.Message
-			if failed > 0 && len(added) == 0 {
-				resp.Message = parseFailedMessage
-			}
-		} else {
-			if err != nil {
-				log.Printf("[parse] restore stash error for user %s: %v", session.UserID, err)
-			}
-			resp.Message = "I don't have anything to restore right now."
 		}
 	case "share":
 		resp.Action = "share"
