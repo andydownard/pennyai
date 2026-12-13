@@ -1,5 +1,6 @@
 import { useState, useEffect } from 'react'
 import { FONT } from '../../styles'
+import { fetchAPI, fetchAction } from '../../api'
 import { inputStyle } from './types'
 
 // Payouts that are on their way. There is no Venmo API, so one admin at a
@@ -38,23 +39,26 @@ const TAKEOVER: { value: string; label: string }[] = [
   { value: 'claimer_confirmed_not_sent', label: 'The other admin confirmed it was not sent' },
 ]
 
-async function errorText(res: Response, fallback: string): Promise<string> {
-  const body = await res.json().catch(() => null) as { error?: unknown } | null
-  return typeof body?.error === 'string' && body.error ? body.error : fallback
-}
-
-export function OpenPayouts({ refreshKey, showToast }: {
+export function OpenPayouts({ refreshKey, showToast, onChanged }: {
   refreshKey: number
   showToast: (msg: string, type?: 'success' | 'error') => void
+  /** Reloads both payout lists (pending and Sending). */
+  onChanged?: () => void
 }) {
   const [payouts, setPayouts] = useState<OpenPayout[]>([])
+  const [loadFailed, setLoadFailed] = useState(false)
   const [refs, setRefs] = useState<Record<number, string>>({})
   const [reasons, setReasons] = useState<Record<number, string>>({})
   const [takeovers, setTakeovers] = useState<Record<number, string>>({})
   const [busy, setBusy] = useState<number | null>(null)
 
-  const load = () => fetch('/api/admin/payouts/open').then(r => (r.ok ? r.json() : [])).then(setPayouts).catch(() => {})
-  useEffect(() => { load() }, [refreshKey])
+  // A failed load says so and offers Retry: an empty list must never hide
+  // payouts that are on their way.
+  const load = async () => {
+    const data = await fetchAPI<OpenPayout[]>('/api/admin/payouts/open')
+    if (Array.isArray(data)) { setPayouts(data); setLoadFailed(false) } else setLoadFailed(true)
+  }
+  useEffect(() => { load() }, [refreshKey]) // eslint-disable-line react-hooks/exhaustive-deps
 
   const run = async (p: OpenPayout, action: 'claim' | 'sent' | 'failed') => {
     if (busy !== null) return
@@ -67,15 +71,22 @@ export function OpenPayouts({ refreshKey, showToast }: {
     setBusy(p.id)
     try {
       const body = action === 'sent' ? { transfer_ref: ref } : action === 'failed' ? { reason } : (takeover ? { takeover_reason: takeover } : {})
-      const res = await fetch(`/api/admin/payouts/${p.id}/${action}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
-      if (!res.ok) {
-        showToast(await errorText(res, 'Failed to update payout'), 'error')
+      const res = await fetchAction(`/api/admin/payouts/${p.id}/${action}`,
+        { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }, { readBody: true })
+      if (res.status === 0) {
+        // No answer: it may or may not have been recorded. Reload before anything else.
+        showToast('No answer from the server. Check this payout in the reloaded list before you try again.', 'error')
         await load()
+        return
+      }
+      if (!res.ok) {
+        showToast(res.error || 'Failed to update payout', 'error')
+        onChanged ? onChanged() : await load()
         return
       }
       if (action === 'claim') {
         // The server's recipient and amount are the ones to send, whatever this list showed.
-        const got = await res.json().catch(() => ({})) as { venmo_username?: string; amount_cents?: number }
+        const got = (res.data || {}) as { venmo_username?: string; amount_cents?: number }
         const to = got.venmo_username || p.venmo_username
         const cents = typeof got.amount_cents === 'number' ? got.amount_cents : p.amount_cents
         setPayouts(prev => prev.map(x => (x.id === p.id ? { ...x, claim: 'mine', venmo_username: to, amount_cents: cents } : x)))
@@ -86,12 +97,22 @@ export function OpenPayouts({ refreshKey, showToast }: {
         showToast(action === 'sent'
           ? `Marked ${amount} paid for ${p.name || 'user'}`
           : `Payout failed. ${amount} is back in ${p.name || 'the user'}'s balance`)
+        // A failed payout puts the user back in the pending list.
+        if (action === 'failed') onChanged?.()
       }
     } finally {
       setBusy(null)
     }
   }
 
+  if (loadFailed) {
+    return (
+      <div role="alert" style={{ display: 'flex', alignItems: 'center', gap: '12px', marginTop: '28px', fontFamily: FONT, fontSize: '14px', color: 'var(--error)' }}>
+        Couldn't load the Sending list.
+        <button onClick={() => load()} style={{ fontSize: '12px', padding: '6px 12px', minHeight: '32px', borderRadius: '6px', border: '1px solid var(--brand)', backgroundColor: 'var(--surface)', cursor: 'pointer', fontFamily: FONT, color: 'var(--brand)', fontWeight: 600 }}>Retry</button>
+      </div>
+    )
+  }
   if (payouts.length === 0) return null
   const btn = (color: string): React.CSSProperties => ({
     fontSize: '12px', padding: '6px 12px', minHeight: '32px', borderRadius: '6px', border: `1px solid ${color}`,

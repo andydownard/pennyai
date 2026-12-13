@@ -201,6 +201,7 @@ Before setting `SHOPPER_CASHOUT_ENABLED=1`:
 1. As an admin, open `GET /api/admin/payouts/legacy`. It lists two groups to reconcile:
    - `issued`: rows the old one-step Mark Paid marked issued. They have no payout, and nothing says whether the money was actually sent. For each row, check Venmo. If it was paid, set `status='paid', paid_at=issued_at`. If it was not paid, set `status='pending'` (a pending rebate with a verified receipt) or `status='verified'` (fully_free), with `issued_at=NULL` and `issued_by=''`.
    - `verified`: fully_free rebates verified before the brand ledger. They are grandfathered and keep the old payable rules. Check each row's receipt proof. A row without proof should be set to `status='ended'`.
+   - `pending` and `pending_purchase`: rebates of brand-owned or retired demo deals accepted before the ledger. Once a receipt proves them, they become payable with no funding check. For each one, confirm that the brand funded it. If it did not, set `ledger_required=TRUE`, which makes the rebate wait for a `rebate_paid` ledger entry.
 2. Confirm that no admin has an unrecorded manual Venmo transfer outstanding.
 3. Set `SHOPPER_CASHOUT_ENABLED=1`. Rollback: unset it. Payouts already started stay in the admin's Sending list.
 

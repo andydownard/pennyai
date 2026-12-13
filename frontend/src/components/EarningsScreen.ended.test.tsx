@@ -5,7 +5,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { render, screen, within, fireEvent } from '@testing-library/react'
 
-vi.mock('../api', () => ({ fetchAPI: vi.fn(), fetchAction: vi.fn() }))
+vi.mock('../api', async (importOriginal) => ({ ...(await importOriginal<typeof import('../api')>()), fetchAPI: vi.fn(), fetchAction: vi.fn() }))
 vi.mock('./BrandLogo', () => ({ BrandLogo: () => null }))
 vi.mock('./PennyAvatar', () => ({ PennyAvatar: () => null }))
 

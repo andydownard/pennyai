@@ -6,7 +6,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { render, screen, fireEvent, waitFor, within } from '@testing-library/react'
 
-vi.mock('../api', () => ({ fetchAPI: vi.fn(), fetchAction: vi.fn() }))
+vi.mock('../api', async (importOriginal) => ({ ...(await importOriginal<typeof import('../api')>()), fetchAPI: vi.fn(), fetchAction: vi.fn() }))
 vi.mock('./BrandLogo', () => ({ BrandLogo: () => null }))
 vi.mock('./PennyAvatar', () => ({ PennyAvatar: () => null }))
 
@@ -22,7 +22,7 @@ const tx = (id: number, state: string, cents: number, extra: Record<string, unkn
 
 const base = {
   total_cents: 0, available_cents: 0, coming_cents: 0, needs_receipt_cents: 0, sending_cents: 0, paid_cents: 0,
-  pending_cents: 0, venmo_username: '', last_payout: null, celebrate: null, cashout_enabled: true,
+  pending_cents: 0, venmo_username: '', last_payout: null, celebrate: null, cashout_enabled: true, failed_payouts: [],
 }
 
 function load(payload: Record<string, unknown>, props: Record<string, unknown> = {}) {
@@ -104,10 +104,16 @@ describe('EarningsScreen (Balance)', () => {
     expect(await within(dialog).findByText('Not a phone number.')).toBeInTheDocument()
   })
 
-  it('after a failed payout, offers to fix the username', async () => {
+  it('shows every failed payout, even when a newer one is still sending, and offers to fix the username', async () => {
     load({ transactions: [tx(1, 'available', 400)], available_cents: 400, venmo_username: 'alex-morgn',
-      last_payout: { payout_id: 3, status: 'failed', amount_cents: 400, venmo_username: 'alex-morgn' } })
-    expect(await screen.findByText("Venmo couldn't send to @alex-morgn.")).toBeInTheDocument()
+      last_payout: { payout_id: 5, status: 'sending', amount_cents: 100, venmo_username: 'alex-morgn' },
+      failed_payouts: [
+        { payout_id: 3, status: 'failed', amount_cents: 250, venmo_username: 'alex-morgn' },
+        { payout_id: 4, status: 'failed', amount_cents: 150, venmo_username: 'alex-morgn' },
+      ] })
+    expect(await screen.findByText("Venmo couldn't send $2.50 to @alex-morgn.")).toBeInTheDocument()
+    expect(screen.getByText("Venmo couldn't send $1.50 to @alex-morgn.")).toBeInTheDocument()
+    expect(screen.getByText('Your $4.00 is back in your balance. Fix the username and we send it again.')).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Fix Venmo username' }))
     expect(screen.getByRole('dialog', { name: 'Where should we send it?' })).toBeInTheDocument()
     expect(screen.getByLabelText('Your Venmo username')).toHaveValue('alex-morgn')
@@ -161,6 +167,26 @@ describe('EarningsScreen (Balance)', () => {
     expect(within(dialog).getByText('It is in your balance. Cash out opens soon.')).toBeInTheDocument()
     expect(within(dialog).queryByRole('button', { name: /Send|Cash out/ })).not.toBeInTheDocument()
     expect(fetchAction).not.toHaveBeenCalled()
+  })
+
+  it('"Change" saves a new username without cashing out, even while cash out is closed', async () => {
+    load({ transactions: [tx(1, 'available', 400)], available_cents: 400, venmo_username: 'alexm', cashout_enabled: false })
+    fireEvent.click(await screen.findByRole('button', { name: 'Change Venmo username' }))
+    const dialog = screen.getByRole('dialog', { name: 'Where should we send it?' })
+    expect(within(dialog).getByLabelText('Your Venmo username')).toHaveValue('alexm')
+    fireEvent.change(within(dialog).getByLabelText('Your Venmo username'), { target: { value: 'alex-new' } })
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(fetchAction).toHaveBeenCalledWith('/api/earnings/venmo', expect.objectContaining({ method: 'PUT', body: JSON.stringify({ venmo_username: 'alex-new' }) })))
+    expect(vi.mocked(fetchAction).mock.calls.some(c => c[0] === '/api/earnings/cashout')).toBe(false)
+  })
+
+  it('a rebate waiting on the brand promises no date', async () => {
+    load({ transactions: [tx(1, 'waiting_funding', 300)], coming_cents: 300 })
+    expect(await screen.findByText('Checked · Waiting on the brand')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: /eggs 1, \$3.00, Coming/ }))
+    const dialog = screen.getByRole('dialog')
+    expect(within(dialog).getByText(/waiting on the brand's payment, so there is no date yet/)).toBeInTheDocument()
+    expect(within(dialog).getByText('No action needed.')).toBeInTheDocument()
   })
 
   it('offers a retry when the balance cannot load', async () => {

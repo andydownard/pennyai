@@ -1,17 +1,11 @@
 import { useState, useRef } from 'react'
 import { FONT } from '../../styles'
+import { fetchAction, newAttemptKey } from '../../api'
 import { AdminData, AnalyticsData, Deal, Payout, EMPTY_FORM, metricCard, inputStyle, labelStyle } from './types'
 
 // GET /api/admin/payouts also returns the ids of the rebates behind each total.
 // It also returns the shopper's saved Venmo username, which Start payout sends back.
 type PayoutRow = Payout & { rebate_ids?: number[]; venmo_username?: string }
-
-// attemptKey names one Start payout attempt for the server's idempotency check.
-function attemptKey(): string {
-  const c = globalThis.crypto as Crypto | undefined
-  if (c?.randomUUID) return c.randomUUID()
-  return `k-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`
-}
 
 // saveError is the server's own refusal text (for example the budget floor),
 // shown as given, or the generic line when the body carries none.
@@ -29,11 +23,13 @@ interface OverviewTabProps {
   onPayoutsChange: (updater: (prev: Payout[]) => Payout[]) => void
   onDeepDive: (dealId: number) => void
   showToast: (msg: string, type?: 'success' | 'error') => void
+  /** Reloads both payout lists (pending and Sending). */
+  onRefreshPayouts?: () => void
 }
 
 export function OverviewTab({
   adminData, analyticsData, deals, payouts,
-  onDealsChange, onPayoutsChange, onDeepDive, showToast,
+  onDealsChange, onPayoutsChange, onDeepDive, showToast, onRefreshPayouts,
 }: OverviewTabProps) {
   const [showDealForm, setShowDealForm] = useState(false)
   const [paying, setPaying] = useState<Set<number>>(new Set())
@@ -140,22 +136,25 @@ export function OverviewTab({
                   if (paying.has(p.user_id)) return
                   setPaying(prev => new Set(prev).add(p.user_id))
                   try {
-                    if (!startKeys.current.has(p.user_id)) startKeys.current.set(p.user_id, attemptKey())
+                    if (!startKeys.current.has(p.user_id)) startKeys.current.set(p.user_id, newAttemptKey())
                     // Send the exact rebates and total shown, so the server issues only those (409 if they changed).
                     // Also the Venmo username shown, so the server refuses if it changed since.
                     const body = { user_id: p.user_id, venmo_username: (p as PayoutRow).venmo_username || '', idempotency_key: startKeys.current.get(p.user_id), rebate_ids: (p as PayoutRow).rebate_ids, expected_total_cents: p.total_cents }
-                    const res = await fetch('/api/admin/payouts/start', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+                    const res = await fetchAction('/api/admin/payouts/start', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+                    if (res.status === 0) {
+                      // No answer: keep the key, so trying again cannot start a second payout.
+                      showToast('No answer from the server. Try Start payout again.', 'error')
+                      return
+                    }
                     startKeys.current.delete(p.user_id) // the server answered: this attempt is over
                     if (res.ok) {
                       onPayoutsChange(prev => prev.filter(x => x.user_id !== p.user_id))
                       // Not paid, and not to be sent yet: an admin claims it in Sending first.
                       showToast(`Started a $${(p.total_cents / 100).toFixed(2)} payout for ${p.name || 'user'}. Claim it in Sending before you send anything in Venmo.`)
                     } else {
-                      const err = await res.json().catch(() => null) as { error?: unknown } | null
-                      showToast(typeof err?.error === 'string' && err.error ? err.error : 'Failed to start payout', 'error')
+                      showToast(res.error || 'Failed to start payout', 'error')
+                      if (res.status === 409) onRefreshPayouts?.()
                     }
-                  } catch {
-                    showToast('Network error. Try Start payout again.', 'error')
                   } finally {
                     setPaying(prev => { const n = new Set(prev); n.delete(p.user_id); return n })
                   }

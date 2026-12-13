@@ -2,7 +2,7 @@ import { useState, useEffect, useRef } from 'react'
 import { PennyAvatar } from './PennyAvatar'
 import { BrandLogo } from './BrandLogo'
 import { StatusBadge } from './StatusBadge'
-import { fetchAPI, fetchAction } from '../api'
+import { fetchAPI, fetchAction, newAttemptKey } from '../api'
 import { FONT, FONT_BASE, FONT_LG, FONT_2XL, Z_MODAL, buttons, layout, text } from '../styles'
 
 // The Balance page. The server owns every number and every state: Coming
@@ -11,7 +11,7 @@ import { FONT, FONT_BASE, FONT_LG, FONT_2XL, Z_MODAL, buttons, layout, text } fr
 // after an admin confirmed the Venmo transfer. The first Cash out asks for the
 // Venmo username; later ones use the saved one.
 
-type RebateState = 'needs_receipt' | 'checked' | 'available' | 'sending' | 'paid' | 'ended'
+type RebateState = 'needs_receipt' | 'checked' | 'waiting_funding' | 'available' | 'sending' | 'paid' | 'ended'
 
 interface EarningTransaction {
   id: number
@@ -47,6 +47,7 @@ interface EarningsData {
   paid_cents: number
   venmo_username: string
   last_payout: PayoutSummary | null
+  failed_payouts: PayoutSummary[]
   celebrate: PayoutSummary | null
   cashout_enabled: boolean
 }
@@ -80,13 +81,6 @@ const formatDay = (value: string | undefined) => {
   return d ? d.toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' }) : ''
 }
 
-// newAttemptKey names one Cash out attempt for the server's idempotency check.
-function newAttemptKey(): string {
-  const c = globalThis.crypto as Crypto | undefined
-  if (c?.randomUUID) return c.randomUUID()
-  return `k-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`
-}
-
 const money = (cents: number) => `$${(cents / 100).toFixed(2)}`
 
 // The row caption for a rebate whose swap ended before the receipt came in
@@ -107,6 +101,7 @@ function stateOf(tx: EarningTransaction): RebateState {
 
 const BADGE: Record<RebateState, { label: string; variant: 'neutral' | 'info' | 'success' }> = {
   needs_receipt: { label: 'Coming', variant: 'neutral' },
+  waiting_funding: { label: 'Coming', variant: 'neutral' },
   checked: { label: 'Coming', variant: 'neutral' },
   available: { label: 'Available', variant: 'info' },
   sending: { label: 'Sending', variant: 'neutral' },
@@ -140,6 +135,8 @@ export function EarningsScreen({ onViewReceipts, onGoToList, onEarningsLoaded }:
   const [loading, setLoading] = useState(true)
   const [detailId, setDetailId] = useState<number | null>(null)
   const [venmoOpen, setVenmoOpen] = useState(false)
+  // The sheet only saves the username ("Change"), without cashing out.
+  const [changeOnly, setChangeOnly] = useState(false)
   const [draft, setDraft] = useState('')
   const [sending, setSending] = useState(false)
   const [error, setError] = useState('')
@@ -166,6 +163,7 @@ export function EarningsScreen({ onViewReceipts, onGoToList, onEarningsLoaded }:
         venmo_username: (r.venmo_username as string) || '',
         cashout_enabled: r.cashout_enabled === true,
         last_payout: (r.last_payout as PayoutSummary) || null,
+        failed_payouts: Array.isArray(r.failed_payouts) ? (r.failed_payouts as PayoutSummary[]) : [],
         celebrate: (r.celebrate as PayoutSummary) || null,
       })
       onEarningsLoaded?.(totalCents)
@@ -196,13 +194,31 @@ export function EarningsScreen({ onViewReceipts, onGoToList, onEarningsLoaded }:
 
   const handle = data?.venmo_username || ''
   const available = data?.available_cents || 0
-  const lastFailed = data?.last_payout?.status === 'failed' && available > 0
+  // Every failed payout to the username still saved, not just the latest.
+  const failedPayouts = data?.failed_payouts || []
+  const lastFailed = failedPayouts.length > 0 && available > 0
 
-  const openVenmo = () => {
+  const openVenmo = (onlyChange = false) => {
     setDraft(handle)
     setError('')
     setDetailId(null)
+    setChangeOnly(onlyChange)
     setVenmoOpen(true)
+  }
+
+  // "Change": saves the username only. The server also redirects a payout no
+  // admin has claimed yet.
+  const saveVenmo = async (username: string) => {
+    if (sending) return
+    setSending(true)
+    setError('')
+    const res = await fetchAction('/api/earnings/venmo', {
+      method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ venmo_username: username }),
+    })
+    setSending(false)
+    if (!res.ok) { setError(res.error || 'Something went wrong. Try again.'); return }
+    setVenmoOpen(false)
+    await loadEarnings()
   }
 
   // One request: the server saves the username (when given) and assigns only
@@ -233,7 +249,7 @@ export function EarningsScreen({ onViewReceipts, onGoToList, onEarningsLoaded }:
     if (res.status === 400) {
       // No saved username, or the one typed is not a Venmo username.
       setError(username !== undefined ? res.error || 'Check the username.' : '')
-      if (!venmoOpen) { setDraft(handle); setVenmoOpen(true) }
+      if (!venmoOpen) openVenmo()
       return
     }
     setError(res.error || 'Something went wrong. Try again.')
@@ -304,7 +320,7 @@ export function EarningsScreen({ onViewReceipts, onGoToList, onEarningsLoaded }:
   const cashOpen = data.cashout_enabled
   const cashCaption = available > 0 && !cashOpen ? 'Cash out opens soon.'
     : lastFailed
-    ? `Your ${money(data.last_payout!.amount_cents)} is back in your balance. Fix the username and we send it again.`
+    ? `Your ${money(failedPayouts.reduce((sum, f) => sum + f.amount_cents, 0))} is back in your balance. Fix the username and we send it again.`
     : sendingCents > 0 && available === 0 ? 'It shows as Paid once Venmo confirms.'
     : available > 0 ? (handle ? `Goes to @${handle} on Venmo.` : 'Goes to your Venmo.')
     : 'Nothing to cash out right now.'
@@ -320,6 +336,7 @@ export function EarningsScreen({ onViewReceipts, onGoToList, onEarningsLoaded }:
     switch (stateOf(t)) {
       case 'needs_receipt': return t.receipt_due ? `Needs a receipt by ${formatDay(t.receipt_due)}` : 'Needs a receipt'
       case 'checked': return t.available_on ? `Checked · Available ${formatDay(t.available_on)}` : 'Checked'
+      case 'waiting_funding': return 'Checked · Waiting on the brand'
       case 'available': return 'Ready to send'
       case 'sending': return t.sent_to ? `Sending to @${t.sent_to}` : 'Sending'
       case 'paid': return [formatDay(t.paid_at), t.sent_to ? `Sent to @${t.sent_to}` : 'Sent'].filter(Boolean).join(' · ')
@@ -348,11 +365,11 @@ export function EarningsScreen({ onViewReceipts, onGoToList, onEarningsLoaded }:
         <div data-total style={{ fontFamily: FONT, fontSize: FONT_2XL, fontWeight: 600, color: 'var(--brand)', margin: '4px 0 16px', fontVariantNumeric: 'tabular-nums' }}>
           {money(available)}
         </div>
-        {lastFailed && (
-          <div role="alert" style={{ ...text.label, color: 'var(--error)', marginBottom: '12px' }}>
-            Venmo couldn't send to @{data.last_payout!.venmo_username}.
+        {lastFailed && failedPayouts.map(f => (
+          <div key={f.payout_id} role="alert" style={{ ...text.label, color: 'var(--error)', marginBottom: '12px' }}>
+            Venmo couldn't send {money(f.amount_cents)} to @{f.venmo_username}.
           </div>
-        )}
+        ))}
         {available > 0 && cashOpen && (
           <button onClick={cashTap} disabled={sending} style={{ ...primaryBtn, opacity: sending ? 0.6 : 1 }}>
             {sending ? 'Sending...' : cashLabel}
@@ -367,7 +384,15 @@ export function EarningsScreen({ onViewReceipts, onGoToList, onEarningsLoaded }:
           </div>
         )}
         {error && !venmoOpen && <div role="alert" style={{ ...text.caption, color: 'var(--error)', marginTop: '10px' }}>{error}</div>}
-        <div style={{ ...text.caption, marginTop: '10px' }}>{cashCaption}</div>
+        <div style={{ ...text.caption, marginTop: '10px' }}>
+          {cashCaption}
+          {handle && !lastFailed && (
+            <button onClick={() => openVenmo(true)} aria-label="Change Venmo username"
+              style={{ ...buttons.reset, ...text.caption, color: 'var(--brand)', fontWeight: 600, marginLeft: '6px', minHeight: '44px', padding: '0 4px' }}>
+              Change
+            </button>
+          )}
+        </div>
       </div>
 
       {data.coming_cents > 0 && (
@@ -492,11 +517,11 @@ export function EarningsScreen({ onViewReceipts, onGoToList, onEarningsLoaded }:
             </div>
             {error && <div role="alert" style={{ ...text.caption, color: 'var(--error)', marginTop: '8px' }}>{error}</div>}
             <button
-              onClick={() => { if (draft.trim()) cashOut(draft) }}
+              onClick={() => { if (draft.trim()) (changeOnly ? saveVenmo(draft) : cashOut(draft)) }}
               disabled={!draft.trim() || sending}
               style={{ ...primaryBtn, marginTop: '16px', opacity: !draft.trim() || sending ? 0.5 : 1 }}
             >
-              {sending ? 'Sending...' : `Send ${money(available)}`}
+              {changeOnly ? (sending ? 'Saving...' : 'Save') : sending ? 'Sending...' : `Send ${money(available)}`}
             </button>
             <div style={{ ...text.caption, textAlign: 'center', marginTop: '10px' }}>We save it once and only use it to pay you.</div>
           </div>
@@ -531,6 +556,8 @@ function DetailNext({ tx, state, cashLabel, cashOpen, onCash, onAddReceipt, onUp
               </button>}
         </>
       )
+    case 'waiting_funding':
+      return <><div style={text.body}>Penny checked your receipt. We are waiting on the brand's payment, so there is no date yet.</div>{none}</>
     case 'checked':
       return <><div style={text.body}>Penny checked your receipt.{tx.available_on ? ` It moves to your balance on ${formatDay(tx.available_on)}.` : ''}</div>{none}</>
     case 'available':

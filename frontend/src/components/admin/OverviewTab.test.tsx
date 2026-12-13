@@ -34,10 +34,10 @@ function setup(over: Partial<React.ComponentProps<typeof OverviewTab>> = {}) {
   return props
 }
 
-function stubFetch(handler: (url: string, init?: RequestInit) => { ok: boolean; body?: unknown }) {
+function stubFetch(handler: (url: string, init?: RequestInit) => { ok: boolean; body?: unknown; status?: number }) {
   const f = vi.fn((url: string, init?: RequestInit) => {
     const r = handler(url, init)
-    return Promise.resolve({ ok: r.ok, json: () => Promise.resolve(r.body) } as Response)
+    return Promise.resolve({ ok: r.ok, status: r.status ?? (r.ok ? 200 : 500), json: () => Promise.resolve(r.body) } as Response)
   })
   vi.stubGlobal('fetch', f)
   return f
@@ -145,18 +145,33 @@ describe('OverviewTab', () => {
       const btn = screen.getByRole('button', { name: 'Start payout' })
       fireEvent.click(btn)
       fireEvent.click(btn)
-      expect(f).toHaveBeenCalledTimes(1)
+      await waitFor(() => expect(f).toHaveBeenCalledTimes(1))
       expect(screen.getByRole('button', { name: 'Starting…' })).toBeDisabled()
-      release({ ok: true } as Response)
+      release({ ok: true, status: 200, json: () => Promise.resolve({}) } as Response)
       await waitFor(() => expect(screen.queryByRole('button', { name: 'Starting…' })).toBeNull())
     })
 
-    it('a failed Start payout toasts an error and keeps the row', async () => {
-      stubFetch(() => ({ ok: false }))
+    it('a refused Start payout toasts the server text, keeps the row and reloads both lists on 409', async () => {
+      stubFetch(() => ({ ok: false, status: 409, body: { error: 'Payout list changed. Reload and try again.' } }))
+      const onRefreshPayouts = vi.fn()
+      const p = setup({ payouts: [payout()], onRefreshPayouts })
+      fireEvent.click(screen.getByRole('button', { name: 'Start payout' }))
+      await waitFor(() => expect(p.showToast).toHaveBeenCalledWith('Payout list changed. Reload and try again.', 'error'))
+      expect(onRefreshPayouts).toHaveBeenCalledTimes(1)
+      expect(p.onPayoutsChange).not.toHaveBeenCalled()
+    })
+
+    it('after no answer, Start payout says so and retries with the same key', async () => {
+      let calls = 0
+      const f = vi.fn(() => (++calls === 1 ? Promise.reject(new TypeError('offline')) : Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve({}) } as Response)))
+      vi.stubGlobal('fetch', f)
       const p = setup({ payouts: [payout()] })
       fireEvent.click(screen.getByRole('button', { name: 'Start payout' }))
-      await waitFor(() => expect(p.showToast).toHaveBeenCalledWith('Failed to start payout', 'error'))
-      expect(p.onPayoutsChange).not.toHaveBeenCalled()
+      await waitFor(() => expect(p.showToast).toHaveBeenCalledWith('No answer from the server. Try Start payout again.', 'error'))
+      fireEvent.click(await screen.findByRole('button', { name: 'Start payout' }))
+      await waitFor(() => expect(p.onPayoutsChange).toHaveBeenCalledTimes(1))
+      const key = (i: number) => JSON.parse((f.mock.calls[i] as unknown as [string, RequestInit])[1].body as string).idempotency_key
+      expect(key(1)).toBe(key(0))
     })
   })
 

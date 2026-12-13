@@ -108,4 +108,55 @@ describe('OpenPayouts', () => {
     await waitFor(() => expect(toast).toHaveBeenCalledWith('This payout is already paid.', 'error'))
     expect(f).toHaveBeenCalledWith('/api/admin/payouts/5/failed', expect.objectContaining({ body: JSON.stringify({ reason: 'username_not_found' }) }))
   })
+  it('a failed load says so and Retry loads again, instead of an empty list', async () => {
+    let calls = 0
+    const f = vi.fn(() => Promise.resolve((++calls === 1
+      ? { ok: false, status: 500, json: () => Promise.resolve({ error: 'boom' }) }
+      : { ok: true, status: 200, json: () => Promise.resolve([open()]) }) as Response))
+    vi.stubGlobal('fetch', f)
+    render(<OpenPayouts refreshKey={0} showToast={vi.fn()} />)
+    expect(await screen.findByText("Couldn't load the Sending list.")).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+    expect(await screen.findByText('Pat · $4.00 to @alexm')).toBeInTheDocument()
+  })
+
+  it('no answer to Mark sent says so and reloads the list', async () => {
+    let openLoads = 0
+    const f = vi.fn((url: string) => {
+      if (url === '/api/admin/payouts/open') { openLoads++; return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve([open({ claim: 'mine' })]) } as Response) }
+      return Promise.reject(new TypeError('offline'))
+    })
+    vi.stubGlobal('fetch', f)
+    const toast = vi.fn()
+    render(<OpenPayouts refreshKey={0} showToast={toast} />)
+    fireEvent.change(await screen.findByLabelText('Venmo transaction id for payout 5'), { target: { value: '3141592653589793238' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Mark sent' }))
+    await waitFor(() => expect(toast).toHaveBeenCalledWith('No answer from the server. Check this payout in the reloaded list before you try again.', 'error'))
+    await waitFor(() => expect(openLoads).toBe(2))
+  })
+
+  it('reloads both lists after Mark failed and after a refusal', async () => {
+    stub({
+      ...openList(open({ claim: 'mine', id: 5 })),
+      '/api/admin/payouts/5/failed': () => ({ ok: true, status: 200, json: () => Promise.resolve({ success: true }) }),
+    })
+    const onChanged = vi.fn()
+    render(<OpenPayouts refreshKey={0} showToast={vi.fn()} onChanged={onChanged} />)
+    fireEvent.change(await screen.findByLabelText('Why payout 5 failed'), { target: { value: 'returned' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Mark failed' }))
+    await waitFor(() => expect(onChanged).toHaveBeenCalledTimes(1))
+
+    vi.unstubAllGlobals()
+    stub({
+      ...openList(open({ claim: 'mine', id: 6 })),
+      '/api/admin/payouts/6/sent': () => ({ ok: false, status: 409, json: () => Promise.resolve({ error: 'Another admin is sending this payout.' }) }),
+    })
+    const onChanged2 = vi.fn()
+    const toast = vi.fn()
+    render(<OpenPayouts refreshKey={1} showToast={toast} onChanged={onChanged2} />)
+    fireEvent.change(await screen.findByLabelText('Venmo transaction id for payout 6'), { target: { value: '3141592653589793238' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Mark sent' }))
+    await waitFor(() => expect(toast).toHaveBeenCalledWith('Another admin is sending this payout.', 'error'))
+    expect(onChanged2).toHaveBeenCalledTimes(1)
+  })
 })
