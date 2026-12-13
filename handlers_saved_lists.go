@@ -346,6 +346,13 @@ func (s *Server) handleSavedListLoad(w http.ResponseWriter, r *http.Request, id 
 	// If mode=overwrite, clear household's active list — only after the saved
 	// items were read, so a failed read never empties the list.
 	if r.URL.Query().Get("mode") == "overwrite" {
+		// Save the trip first (build requirement 5): accepted swaps outlive
+		// the list they were on.
+		if _, err := snapshotTrip(s.db, session.UserID); err != nil {
+			log.Printf("Error saving trip before overwrite: %v", err)
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to clear list"})
+			return
+		}
 		whereClause, whereArgs := householdItemsWhereClause(s.db, session.UserID)
 		if _, err := s.db.Exec("DELETE FROM list_items WHERE "+whereClause, whereArgs...); err != nil {
 			log.Printf("Error clearing list for overwrite: %v", err)

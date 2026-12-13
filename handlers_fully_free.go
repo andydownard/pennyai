@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"log"
 	"net/http"
-	"strings"
 	"time"
 )
 
@@ -197,8 +196,8 @@ func (s *Server) verifyFullyFreeRebate(userID string, rebateID int) (ffVerifyRes
 		return ffVerifyResult{outcome: ffNotFullyFree}, nil
 	}
 
-	// Server proof of purchase (REB-5): the cheapest qualifying line on a
-	// receipt this user scanned that produced a verified claim for this event.
+	// Server proof of purchase (REB-5): the line on this event's own verified
+	// claim (ProvenLine), priced alone.
 	receiptPrice, found, err := s.fullyFreeReceiptPrice(userID, swapEventID, offerBrand, offerProduct)
 	if err != nil {
 		return ffVerifyResult{}, fmt.Errorf("load receipt proof: %w", err)
@@ -332,47 +331,18 @@ func (s *Server) endFullyFreeRebate(tx *PGTx, rebateID int, userID string, dealI
 	return ffVerifyResult{outcome: ffEnded}, nil
 }
 
-// fullyFreeReceiptPrice returns the smallest price on a receipt line that proves
-// userID bought the deal's product: the receipt produced a verified swap claim
-// for swapEventID owned by userID, and the line's server-extracted matched_name
-// contains the offer product or brand (the predicate verifySwapPurchases uses).
-// Empty needles never match, so a deal with a blank brand cannot match any line.
+// fullyFreeReceiptPrice returns the price of the one receipt line that proves
+// userID bought the product for swapEventID: the line on the acceptance's own
+// verified claim (provenLineForAcceptance). Each claim has its own
+// positive-priced line, so two claims on one receipt can never both be priced
+// from the same line (release review item 1). offerBrand and offerProduct are
+// kept for the signature; the match was decided when the claim was written.
 func (s *Server) fullyFreeReceiptPrice(userID string, swapEventID int, offerBrand, offerProduct string) (int, bool, error) {
-	rows, err := s.db.Query(
-		`SELECT rli.matched_name, rli.price_cents
-		 FROM swap_claims sc
-		 JOIN receipts r ON r.id = sc.receipt_id AND r.user_id = sc.user_id
-		 JOIN receipt_line_items rli ON rli.receipt_id = sc.receipt_id
-		 WHERE sc.swap_event_id = ? AND sc.user_id = ? AND sc.status = 'verified'
-		   AND rli.confidence IN ('high', 'medium') AND rli.matched_name != '' AND rli.price_cents > 0`,
-		swapEventID, userID,
-	)
-	if err != nil {
+	p, found, err := provenLineForAcceptance(s.db, swapEventID)
+	if err != nil || !found || p.UserID != userID {
 		return 0, false, err
 	}
-	defer rows.Close()
-
-	productLower := strings.ToLower(strings.TrimSpace(offerProduct))
-	brandLower := strings.ToLower(strings.TrimSpace(offerBrand))
-	best, found := 0, false
-	for rows.Next() {
-		var name string
-		var price int
-		if err := rows.Scan(&name, &price); err != nil {
-			return 0, false, err
-		}
-		nameLower := strings.ToLower(name)
-		if (productLower != "" && strings.Contains(nameLower, productLower)) ||
-			(brandLower != "" && strings.Contains(nameLower, brandLower)) {
-			if !found || price < best {
-				best, found = price, true
-			}
-		}
-	}
-	if err := rows.Err(); err != nil {
-		return 0, false, err
-	}
-	return best, found, nil
+	return p.PriceCents, true, nil
 }
 
 // handleFullyFreeRebates returns fully_free rebates awaiting verification for a user.

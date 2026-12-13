@@ -41,18 +41,21 @@ func seedVerifiedReceiptClaim(t *testing.T, server *Server, userID string, rebat
 	).Scan(&receiptID); err != nil {
 		t.Fatalf("seedVerifiedReceiptClaim: insert receipt: %v", err)
 	}
-	if _, err := server.db.Exec(
+	var lineID int
+	if err := server.db.QueryRow(
 		`INSERT INTO receipt_line_items (receipt_id, raw_text, price_cents, matched_name, confidence)
-		 VALUES (?, ?, ?, ?, 'high')`,
+		 VALUES (?, ?, ?, ?, 'high') RETURNING id`,
 		receiptID, offerProduct, priceCents, offerProduct,
-	); err != nil {
+	).Scan(&lineID); err != nil {
 		t.Fatalf("seedVerifiedReceiptClaim: insert line item: %v", err)
 	}
+	// The claim names its own line: settlement prices the rebate from it
+	// alone (ProvenLine).
 	if _, err := server.db.Exec(
-		`INSERT INTO swap_claims (receipt_id, swap_event_id, deal_id, user_id, status, verified_at, payout_held_until)
-		 VALUES (?, ?, ?, ?, 'verified', CURRENT_TIMESTAMP, ?)`,
+		`INSERT INTO swap_claims (receipt_id, swap_event_id, deal_id, user_id, status, verified_at, payout_held_until, line_item_id)
+		 VALUES (?, ?, ?, ?, 'verified', CURRENT_TIMESTAMP, ?, ?)`,
 		receiptID, swapEventID, dealID, userID,
-		time.Now().Add(30*24*time.Hour).UTC().Format("2006-01-02 15:04:05"),
+		time.Now().Add(30*24*time.Hour).UTC().Format("2006-01-02 15:04:05"), lineID,
 	); err != nil {
 		t.Fatalf("seedVerifiedReceiptClaim: insert swap claim: %v", err)
 	}

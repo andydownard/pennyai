@@ -132,6 +132,11 @@ type ParseResponse struct {
 	PendingSwap          *PendingSwap          `json:"pending_swap,omitempty"`
 	SwapCreditsCents     int                   `json:"swap_credits_cents,omitempty"`
 	DuplicateWarnings    []DuplicateWarning    `json:"duplicate_warnings,omitempty"`
+	// Receipt and trip results (build requirement 5). A replayed receipt
+	// carries the stored receipt's id, trip and verified swap count.
+	ReceiptID     int `json:"receipt_id,omitempty"`
+	TripID        int `json:"trip_id,omitempty"`
+	SwapsVerified int `json:"swaps_verified,omitempty"`
 }
 
 // DuplicateWarning indicates another household member recently added the same item.
@@ -356,6 +361,7 @@ type ParseAndAddRequest struct {
 	SwapDealID     int      `json:"swap_deal_id"`
 	SwapItemID     int      `json:"swap_item_id"`
 	IsReceipt      bool     `json:"is_receipt"`
+	TripID         int      `json:"trip_id"` // the trip a receipt proves; 0 = the current one
 	DeclineReason  string   `json:"decline_reason"`
 	TimeToActionMs int      `json:"time_to_action_ms"`
 	WhyTapped      bool     `json:"why_tapped"`

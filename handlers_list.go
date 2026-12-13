@@ -141,7 +141,7 @@ func (s *Server) handleParseAndAdd(w http.ResponseWriter, r *http.Request) {
 
 	// Branch 2: Receipt photo — cross-reference receipt against list
 	if req.IsReceipt && len(images) > 0 {
-		s.handleReceiptScan(w, session, images)
+		s.handleReceiptScan(w, session, images, req.TripID)
 		return
 	}
 
@@ -928,6 +928,15 @@ func (s *Server) handleListClear(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Save the trip before anything is cleared (build requirement 5): the
+	// accepted swaps, who gets each rebate, and their deadlines outlive the
+	// list. No trip, no clear.
+	tripID, err := snapshotTrip(s.db, session.UserID)
+	if err != nil {
+		dbError(w, err, "We couldn't clear your list. Please try again.")
+		return
+	}
+
 	whereClause, whereArgs := householdItemsWhereClause(s.db, session.UserID)
 	query := "DELETE FROM list_items WHERE " + whereClause
 	args := append([]interface{}{}, whereArgs...)
@@ -936,7 +945,7 @@ func (s *Server) handleListClear(w http.ResponseWriter, r *http.Request) {
 	}
 	if hasIDs {
 		if len(ids) == 0 {
-			writeJSON(w, http.StatusOK, map[string]bool{"success": true})
+			writeJSON(w, http.StatusOK, clearResult(tripID))
 			return
 		}
 		query += " AND id IN (" + strings.TrimSuffix(strings.Repeat("?,", len(ids)), ",") + ")"
@@ -994,7 +1003,7 @@ func (s *Server) handleListClear(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	writeJSON(w, http.StatusOK, map[string]bool{"success": true})
+	writeJSON(w, http.StatusOK, clearResult(tripID))
 	s.goBroadcastListUpdate(getUserHouseholdID(s.db, session.UserID), session.UserID)
 }
 
@@ -1618,3 +1627,13 @@ func (s *Server) handleSharedView(w http.ResponseWriter, r *http.Request) {
 }
 
 // =============================================================================
+
+// clearResult is POST /api/list/clear's body: success, plus the trip saved
+// before the clear when there is one, which the receipt flow sends back.
+func clearResult(tripID int) map[string]interface{} {
+	out := map[string]interface{}{"success": true}
+	if tripID > 0 {
+		out["trip_id"] = tripID
+	}
+	return out
+}

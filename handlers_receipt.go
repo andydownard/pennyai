@@ -218,7 +218,7 @@ func (s *Server) handleReceiptConfirm(w http.ResponseWriter, r *http.Request) {
 			// Promote the server's own match, once. The conditional UPDATE is
 			// the idempotency guard: a replay, a line on another receipt, or a
 			// line with no server match affects zero rows.
-			res, err := tx.Exec(`UPDATE receipt_line_items SET confidence = 'high'
+			res, err := tx.Exec(`UPDATE receipt_line_items SET confidence = 'high', shopper_confirmed = 1
 				WHERE id = ? AND receipt_id = ? AND matched_name != '' AND confidence IN ('low','medium')`,
 				c.LineItemID, receiptID)
 			if err != nil {
@@ -249,7 +249,7 @@ func (s *Server) handleReceiptConfirm(w http.ResponseWriter, r *http.Request) {
 			}
 		} else {
 			// Clear the match
-			if _, err := tx.Exec("UPDATE receipt_line_items SET matched_item_id = NULL, matched_name = '', confidence = 'rejected' WHERE id = ? AND receipt_id = ?",
+			if _, err := tx.Exec("UPDATE receipt_line_items SET matched_item_id = NULL, matched_name = '', confidence = 'rejected', shopper_confirmed = 0 WHERE id = ? AND receipt_id = ?",
 				c.LineItemID, receiptID); err != nil {
 				dbError(w, err, "Failed to confirm receipt")
 				return
@@ -280,111 +280,84 @@ func (s *Server) handleReceiptConfirm(w http.ResponseWriter, r *http.Request) {
 // SWAP PURCHASE VERIFICATION
 // =============================================================================
 
-// verifySwapPurchases writes a verified swap claim for each of userID's
-// accepted, unverified swaps that a confirmed line on userID's own receipt
-// names, and returns how many claims it wrote. Storage picks the winner (REB-6):
-// idx_swap_claims_one_verified allows one verified claim per swap event and
-// idx_swap_claims_one_per_line one per receipt line, so a replay, a second
-// receipt, or a concurrent auto-verify and confirm write nothing more.
-func (s *Server) verifySwapPurchases(userID string, receiptID int) int {
-	// Find accepted swaps for this user that haven't been verified yet
-	rows, err := s.db.Query(`
-		SELECT se.id, se.deal_id, bd.offer_brand, bd.offer_product
-		FROM swap_events se
-		JOIN brand_deals bd ON se.deal_id = bd.id
-		WHERE se.user_id = ? AND se.action = 'accepted'
-		AND NOT EXISTS (SELECT 1 FROM swap_claims sc WHERE sc.swap_event_id = se.id AND sc.status = 'verified')
-		ORDER BY se.id`,
-		userID)
+// verifySwapPurchases writes a verified swap claim for each acceptance that a
+// line on scannerID's receipt proves, and returns how many claims it wrote.
+// The acceptances are the receipt's trip's (claimableSwaps); each claim is
+// written for the acceptance's rebate owner. A line proves an acceptance only
+// when brand, product, pack size, store and date match (matchSwapLine); a
+// line that is only probably right is flagged for the shopper's check-item
+// review and verifies nothing until the shopper confirms it. Each claim gets
+// its own positive-priced line, most specific product first (release review
+// item 1), so ProvenLine prices every rebate from its own line.
+//
+// Storage picks the winner (REB-6): idx_swap_claims_one_verified allows one
+// verified claim per acceptance and idx_swap_claims_one_per_line one per
+// line, so a replay, a second receipt, or a concurrent verify writes nothing
+// more. A claim is written unsettled and settled after (release review item
+// 6), so a failure between the two leaves retry work, never a stranded claim.
+func (s *Server) verifySwapPurchases(scannerID string, receiptID int) int {
+	swaps, err := claimableSwaps(s.db, receiptID, scannerID)
 	if err != nil {
-		return 0
-	}
-	defer rows.Close()
-
-	type pendingSwap struct {
-		eventID      int
-		dealID       int
-		offerBrand   string
-		offerProduct string
-	}
-	var pending []pendingSwap
-	for rows.Next() {
-		var ps pendingSwap
-		if err := rows.Scan(&ps.eventID, &ps.dealID, &ps.offerBrand, &ps.offerProduct); err != nil {
-			return 0
-		}
-		pending = append(pending, ps)
-	}
-	if rows.Err() != nil || len(pending) == 0 {
+		log.Printf("[receipt] loading claimable swaps for receipt %d failed: %v", receiptID, err)
 		return 0
 	}
 
-	// Confirmed lines on this user's own receipt that no verified claim has
-	// used yet.
-	lineRows, err := s.db.Query(`
-		SELECT rli.id, rli.matched_name FROM receipt_line_items rli
-		JOIN receipts r ON r.id = rli.receipt_id AND r.user_id = ?
-		WHERE rli.receipt_id = ? AND rli.confidence IN ('high', 'medium') AND rli.matched_name != ''
-		  AND NOT EXISTS (SELECT 1 FROM swap_claims sc WHERE sc.line_item_id = rli.id AND sc.status = 'verified')
-		ORDER BY rli.id`,
-		userID, receiptID)
-	if err != nil {
-		return 0
-	}
-	defer lineRows.Close()
-
-	type receiptLine struct {
-		id   int
-		name string
-	}
-	var lines []receiptLine
-	for lineRows.Next() {
-		var l receiptLine
-		if err := lineRows.Scan(&l.id, &l.name); err != nil {
-			return 0
-		}
-		l.name = strings.ToLower(l.name)
-		lines = append(lines, l)
-	}
-	if lineRows.Err() != nil {
+	var rc receiptFacts
+	if err := s.db.QueryRow("SELECT store_name, transaction_date FROM receipts WHERE id = ? AND user_id = ?",
+		receiptID, scannerID).Scan(&rc.StoreName, &rc.TransactionDate); err != nil {
 		return 0
 	}
 
-	used := map[int]bool{}
 	verified := 0
-	var claimedEvents []int
-	for _, ps := range pending {
-		// An empty brand or product matches nothing: strings.Contains(x, "")
-		// is true for every line.
-		productLower := strings.ToLower(strings.TrimSpace(ps.offerProduct))
-		brandLower := strings.ToLower(strings.TrimSpace(ps.offerBrand))
-		for _, line := range lines {
-			if used[line.id] {
-				continue
+	owners := map[string]bool{scannerID: true}
+	if len(swaps) > 0 {
+		// Lines on this receipt that the shopper has not rejected and that no
+		// verified claim has used.
+		lineRows, err := s.db.Query(`
+			SELECT rli.id, rli.price_cents, rli.raw_text, rli.matched_name, rli.shopper_confirmed, COALESCE(rli.review_swap_event_id, 0)
+			FROM receipt_line_items rli
+			WHERE rli.receipt_id = ? AND rli.confidence <> 'rejected'
+			  AND NOT EXISTS (SELECT 1 FROM swap_claims sc WHERE sc.line_item_id = rli.id AND sc.status = 'verified')
+			ORDER BY rli.id`, receiptID)
+		if err != nil {
+			return 0
+		}
+		var lines []lineCandidate
+		for lineRows.Next() {
+			var l lineCandidate
+			var confirmed int
+			if err := lineRows.Scan(&l.ID, &l.PriceCents, &l.RawText, &l.MatchedName, &confirmed, &l.ReviewEventID); err != nil {
+				lineRows.Close()
+				return 0
 			}
-			if !(productLower != "" && strings.Contains(line.name, productLower)) &&
-				!(brandLower != "" && strings.Contains(line.name, brandLower)) {
-				continue
-			}
-			// Create a swap claim with 30-day payout hold. A conflict means a
-			// concurrent verify already claimed this swap or this line.
+			l.ShopperConfirmed = confirmed == 1
+			lines = append(lines, l)
+		}
+		lineRows.Close()
+
+		proven, review := assignLines(swaps, lines, rc)
+		for _, a := range proven {
 			payoutHeldUntil := time.Now().Add(30 * 24 * time.Hour).UTC().Format("2006-01-02 15:04:05")
 			res, err := s.db.Exec(`INSERT INTO swap_claims (receipt_id, swap_event_id, deal_id, user_id, status, verified_at, payout_held_until, line_item_id)
 				VALUES (?, ?, ?, ?, 'verified', CURRENT_TIMESTAMP, ?, ?) ON CONFLICT DO NOTHING`,
-				receiptID, ps.eventID, ps.dealID, userID, payoutHeldUntil, line.id)
+				receiptID, a.swap.EventID, a.swap.DealID, a.swap.OwnerID, payoutHeldUntil, a.line.ID)
 			if err != nil {
 				log.Printf("[receipt] swap claim insert failed for receipt %d: %v", receiptID, err)
-				break
-			}
-			if n, err := res.RowsAffected(); err != nil || n != 1 {
-				// Either this swap is now verified elsewhere (every further
-				// line conflicts too) or this line was taken: try the next.
 				continue
 			}
-			used[line.id] = true
+			if n, err := res.RowsAffected(); err != nil || n != 1 {
+				continue // a concurrent verify took this acceptance or this line
+			}
 			verified++
-			claimedEvents = append(claimedEvents, ps.eventID)
-			break
+			owners[a.swap.OwnerID] = true
+		}
+		for _, a := range review {
+			label := strings.TrimSpace(strings.Join([]string{a.swap.Brand, a.swap.Product, a.swap.Size}, " "))
+			if _, err := s.db.Exec(`UPDATE receipt_line_items SET confidence = 'low', matched_name = ?, review_swap_event_id = ?
+				WHERE id = ? AND receipt_id = ? AND review_swap_event_id IS NULL AND shopper_confirmed = 0 AND confidence <> 'rejected'`,
+				label, a.swap.EventID, a.line.ID, receiptID); err != nil {
+				log.Printf("[receipt] flagging line %d for review failed: %v", a.line.ID, err)
+			}
 		}
 	}
 
@@ -392,30 +365,32 @@ func (s *Server) verifySwapPurchases(userID string, receiptID int) int {
 		// Count every verified claim on the receipt, not just this run's.
 		s.db.Exec(`UPDATE receipts SET swaps_verified = (SELECT COUNT(*) FROM swap_claims WHERE receipt_id = ? AND status = 'verified')
 			WHERE id = ?`, receiptID, receiptID)
-		log.Printf("[receipt] verified %d swap purchases for user %s via receipt %d", verified, userID, receiptID)
+		log.Printf("[receipt] verified %d swap purchases via receipt %d", verified, receiptID)
 	}
 
-	// PANEL-C A0: a claim just written for a fully_free swap verifies that
-	// swap's pending rebate here, in the same job; the client triggers
-	// nothing. Only userID's own rebate for the claimed event is touched.
-	for _, eventID := range claimedEvents {
-		s.verifyFullyFreeRebatesForEvent(userID, eventID)
+	// PANEL-C A0: settle this run's claims, and any earlier claim of these
+	// owners whose settlement did not finish, in the same job. The client
+	// triggers nothing.
+	for owner := range owners {
+		s.settleUnsettledClaims(owner)
 	}
-
 	return verified
 }
 
 // verifyFullyFreeRebatesForEvent runs the fully_free verification for userID's
 // pending_purchase rebate on swapEventID, if there is one. Verifying makes the
-// rebate payable only through the admin payout rules; it sends nothing.
-func (s *Server) verifyFullyFreeRebatesForEvent(userID string, swapEventID int) {
+// rebate payable only through the admin payout rules; it sends nothing. It
+// returns true when settlement is finished (verified, ended, or nothing to
+// do) and false when it must run again (an error, or a refusal
+// while the rebate's own hold is live).
+func (s *Server) verifyFullyFreeRebatesForEvent(userID string, swapEventID int) bool {
 	rows, err := s.db.Query(
 		`SELECT sr.id FROM swap_rebates sr JOIN brand_deals bd ON bd.id = sr.deal_id
 		 WHERE sr.swap_event_id = ? AND sr.user_id = ? AND sr.status = 'pending_purchase' AND bd.deal_type = 'fully_free'`,
 		swapEventID, userID)
 	if err != nil {
 		log.Printf("[receipt] fully_free rebate lookup for swap event %d failed: %v", swapEventID, err)
-		return
+		return false
 	}
 	var ids []int
 	for rows.Next() {
@@ -425,14 +400,20 @@ func (s *Server) verifyFullyFreeRebatesForEvent(userID string, swapEventID int) 
 		}
 	}
 	rows.Close()
+	done := true
 	for _, id := range ids {
 		res, err := s.verifyFullyFreeRebate(userID, id)
 		if err != nil {
 			log.Printf("[receipt] fully_free verification of rebate %d failed: %v", id, err)
+			done = false
 			continue
+		}
+		if res.outcome == ffBudgetRefused {
+			done = false
 		}
 		log.Printf("[receipt] fully_free rebate %d: outcome %d", id, res.outcome)
 	}
+	return done
 }
 
 // =============================================================================

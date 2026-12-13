@@ -402,19 +402,26 @@ func (s *Server) handleSwapAction(w http.ResponseWriter, req ParseAndAddRequest,
 }
 
 // handleReceiptScan processes receipt photo scanning and cross-references against the list.
-func (s *Server) handleReceiptScan(w http.ResponseWriter, session Session, images []string) {
+//
+// tripID names the trip the receipt proves (build requirement 5). 0 means the
+// household's current trip, snapshotted now. A trip outside the caller's
+// household is refused before anything runs. One upload per image: a replay
+// returns the receipt already stored, and spends no scan slot.
+func (s *Server) handleReceiptScan(w http.ResponseWriter, session Session, images []string, tripID int) {
 	if s.config.AnthropicAPIKey == "" {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "AI parsing not configured"})
 		return
 	}
 
-	// Rate limit: receipt slots (3/day, 10/week) and verdict attempts
-	// (10/day, 20/week). A provider-side receipt_unverified gives its slot
-	// back below.
-	slot, blocked := reserveReceiptSlot(session.UserID)
-	if blocked {
-		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "You've reached the receipt scanning limit. Try again tomorrow."})
-		return
+	if tripID > 0 {
+		if !tripVisibleTo(s.db, tripID, session.UserID) {
+			writeNotFound(w, "Trip not found")
+			return
+		}
+	} else if snap, err := snapshotTrip(s.db, session.UserID); err != nil {
+		log.Printf("[receipt] trip snapshot for user %s failed: %v", session.UserID, err)
+	} else {
+		tripID = snap
 	}
 
 	// SHA-256 dedup check
@@ -424,15 +431,16 @@ func (s *Server) handleReceiptScan(w http.ResponseWriter, session Session, image
 	}
 	imageHash := hex.EncodeToString(hasher.Sum(nil))
 
-	var existingReceiptID int
-	if err := s.db.QueryRow("SELECT id FROM receipts WHERE user_id = ? AND image_hash = ?",
-		session.UserID, imageHash).Scan(&existingReceiptID); err == nil {
-		writeJSON(w, http.StatusOK, ParseResponse{
-			Items:   []ListItem{},
-			Skipped: []SkippedItem{},
-			Action:  "receipt_duplicate",
-			Message: "Looks like I've already processed this receipt!",
-		})
+	if s.writeExistingReceipt(w, session.UserID, imageHash, tripID) {
+		return
+	}
+
+	// Rate limit: receipt slots (3/day, 10/week) and verdict attempts
+	// (10/day, 20/week). A provider-side receipt_unverified gives its slot
+	// back below.
+	slot, blocked := reserveReceiptSlot(session.UserID)
+	if blocked {
+		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "You've reached the receipt scanning limit. Try again tomorrow."})
 		return
 	}
 
@@ -509,20 +517,24 @@ func (s *Server) handleReceiptScan(w http.ResponseWriter, session Session, image
 	// (REB-6); a loser checks nothing off, starts no verification, and gets the
 	// duplicate answer. RowsAffected is read before LastInsertId, which is
 	// stale on a skipped insert.
-	result, insertErr := s.db.Exec(`INSERT INTO receipts (user_id, image_hash, items_found, items_matched) VALUES (?, ?, ?, 0)
+	// idx_receipts_trip_hash_uniq does the same per trip.
+	result, insertErr := s.db.Exec(`INSERT INTO receipts (user_id, image_hash, items_found, items_matched, trip_id) VALUES (?, ?, ?, 0, NULLIF(?, 0))
 		ON CONFLICT DO NOTHING`,
-		session.UserID, imageHash, len(matchedNames))
+		session.UserID, imageHash, len(matchedNames), tripID)
 	receiptID := 0
 	if insertErr != nil {
 		log.Printf("[receipt] failed to store receipt for user %s: %v", session.UserID, insertErr)
 	} else {
 		if n, err := result.RowsAffected(); err == nil && n == 0 {
-			writeJSON(w, http.StatusOK, ParseResponse{
-				Items:   []ListItem{},
-				Skipped: []SkippedItem{},
-				Action:  "receipt_duplicate",
-				Message: "Looks like I've already processed this receipt!",
-			})
+			if !s.writeExistingReceipt(w, session.UserID, imageHash, tripID) {
+				writeJSON(w, http.StatusOK, ParseResponse{
+					Items:   []ListItem{},
+					Skipped: []SkippedItem{},
+					Action:  "receipt_duplicate",
+					Message: "Looks like I've already processed this receipt!",
+					TripID:  tripID,
+				})
+			}
 			return
 		}
 		receiptID64, _ := result.LastInsertId()
@@ -554,16 +566,42 @@ func (s *Server) handleReceiptScan(w http.ResponseWriter, session Session, image
 	}
 
 	resp := ParseResponse{
-		Items:   []ListItem{},
-		Skipped: []SkippedItem{},
-		Checked: checkedItems,
-		Action:  "receipt_processed",
+		Items:     []ListItem{},
+		Skipped:   []SkippedItem{},
+		Checked:   checkedItems,
+		Action:    "receipt_processed",
+		ReceiptID: receiptID,
+		TripID:    tripID,
 	}
 	if len(checkedItems) > 0 {
-		resp.Message = fmt.Sprintf("Found %d items on your receipt — checked them off!", len(checkedItems))
+		resp.Message = fmt.Sprintf("Found %d items on your receipt and checked them off!", len(checkedItems))
 	} else {
 		resp.Message = "I couldn't match any receipt items to your list. You might have already checked them off!"
 	}
 	writeJSON(w, http.StatusCreated, resp)
 	s.goBroadcastListUpdate(getUserHouseholdID(s.db, session.UserID), session.UserID)
+}
+
+// writeExistingReceipt answers a replayed receipt with the receipt already
+// stored for this image (the caller's own, or one on the same trip) and
+// reports whether there was one. Nothing is written.
+func (s *Server) writeExistingReceipt(w http.ResponseWriter, userID, imageHash string, tripID int) bool {
+	var receiptID, existingTrip, swapsVerified int
+	err := s.db.QueryRow(`SELECT id, COALESCE(trip_id, 0), swaps_verified FROM receipts
+		WHERE image_hash = ? AND (user_id = ? OR (trip_id IS NOT NULL AND trip_id = NULLIF(?, 0)))
+		ORDER BY (user_id = ?) DESC, id LIMIT 1`,
+		imageHash, userID, tripID, userID).Scan(&receiptID, &existingTrip, &swapsVerified)
+	if err != nil {
+		return false
+	}
+	writeJSON(w, http.StatusOK, ParseResponse{
+		Items:         []ListItem{},
+		Skipped:       []SkippedItem{},
+		Action:        "receipt_duplicate",
+		Message:       "Looks like I've already processed this receipt!",
+		ReceiptID:     receiptID,
+		TripID:        existingTrip,
+		SwapsVerified: swapsVerified,
+	})
+	return true
 }

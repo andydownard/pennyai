@@ -134,6 +134,9 @@ func (s *Server) startFullyFreeReservationSweep() {
 			}
 		}()
 		s.releaseExpiredFullyFreeReservations(0)
+		// Settle any verified claim whose settlement did not finish
+		// (release review item 6). Idempotent.
+		s.settleUnsettledClaims("")
 	}
 	go func() {
 		sweep()
