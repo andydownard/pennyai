@@ -118,7 +118,6 @@ jobs:
           script: |
             const { owner, repo } = context.repo;
             const url = process.env.HEALTH_URL;
-            const THROTTLE_MS = 6 * 60 * 60 * 1000;
             const now = new Date();
 
             // Say only what the redeploy step did. It is off unless UPTIME_AUTO_REDEPLOY is 'true'.
@@ -127,32 +126,24 @@ jobs:
               failure: 'An automatic redeploy was attempted and failed.',
             }[process.env.REDEPLOY_OUTCOME] || 'No automatic redeploy was attempted.';
 
-            // Open downtime issues, newest first. One near GitHub's cap on comments is
-            // skipped, so a long outage moves on to a fresh issue.
+            // An open downtime issue means this outage is already reported. Write nothing
+            // while it stays down: an issue is opened only when the app goes from up to
+            // down, and the recovery step closes it. (Commenting every run once filled
+            // issue #136 to GitHub's cap of 2,500 comments, and every run after failed.)
             const open = await github.paginate(github.rest.issues.listForRepo, {
               owner, repo, state: 'open', labels: 'downtime', per_page: 100,
             });
-            const target = open.find((i) => !i.pull_request && i.comments < 2000);
-
-            if (target) {
-              // updated_at moves with every comment, so this comments at most once per THROTTLE_MS.
-              const age = now - new Date(target.updated_at);
-              if (age < THROTTLE_MS) {
-                core.info(`Issue #${target.number} was updated ${Math.round(age / 60000)} minutes ago; not commenting again yet.`);
-                return;
-              }
-              await github.rest.issues.createComment({
-                owner, repo, issue_number: target.number,
-                body: `Still down at ${now.toISOString()}. ${redeployNote}`,
-              });
-            } else {
-              await github.rest.issues.create({
-                owner, repo,
-                title: `🚨 App down — ${now.toISOString()}`,
-                body: `The uptime monitor saw ${url} fail two checks in a row.\n\n${redeployNote}\n\nPlease investigate the Railway logs.`,
-                labels: ['downtime'],
-              });
+            const current = open.find((i) => !i.pull_request);
+            if (current) {
+              core.info(`Still down; already reported in #${current.number}.`);
+              return;
             }
+            await github.rest.issues.create({
+              owner, repo,
+              title: `App down: ${now.toISOString()}`,
+              body: `The uptime monitor saw ${url} fail two checks in a row at ${now.toISOString()}.\n\n${redeployNote}\n\nPlease investigate the Railway logs. This issue closes itself when the app answers again.`,
+              labels: ['downtime'],
+            });
 
       - name: Close downtime issues once the app is back
         if: ${{ !cancelled() && (steps.health.outputs.status == 'up' || steps.retry.outputs.status == 'up') }}

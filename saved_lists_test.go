@@ -841,27 +841,22 @@ func TestSavedListsCreate_InvalidJSON(t *testing.T) {
 func TestSavedListsGet_DBError(t *testing.T) {
 	server := newTestServer(t)
 	cookie, _ := loginUser(t, server, "5551234567")
-	server.db.Close()
+	failDBAfterSignIn(t, server)
 
 	rr := doRequest(server.handleSavedLists, "GET", "/api/saved-lists", nil, []*http.Cookie{cookie})
-	if rr.Code == http.StatusOK {
-		t.Error("Expected error status when DB is closed")
-	}
+	wantDBFaultStatus(t, rr, http.StatusInternalServerError)
 }
 
 func TestSavedListsCreate_DBError(t *testing.T) {
 	server := newTestServer(t)
 	cookie, userID := loginUser(t, server, "5551234567")
 	server.db.Exec("INSERT INTO list_items (user_id, name, department, quantity) VALUES (?, 'Milk', 'Dairy', 1)", userID)
-	server.db.Close()
+	failDBAfterSignIn(t, server)
 
 	rr := doRequest(server.handleSavedLists, "POST", "/api/saved-lists",
 		map[string]string{"name": "Test"},
 		[]*http.Cookie{cookie})
-	// Could be 400 (collectListItems error) or 500
-	if rr.Code == http.StatusOK || rr.Code == http.StatusCreated {
-		t.Errorf("Expected error status, got %d", rr.Code)
-	}
+	wantDBFaultStatus(t, rr, http.StatusInternalServerError)
 }
 
 func TestSavedListUpdate_DBError(t *testing.T) {
@@ -870,13 +865,11 @@ func TestSavedListUpdate_DBError(t *testing.T) {
 	result, _ := server.db.Exec("INSERT INTO saved_lists (user_id, name) VALUES (?, 'Test')", userID)
 	listID, _ := result.LastInsertId()
 	server.db.Exec("INSERT INTO list_items (user_id, name, department, quantity) VALUES (?, 'Milk', 'Dairy', 1)", userID)
-	server.db.Close()
+	failDBAfterSignIn(t, server)
 
 	rr := doRequest(server.handleSavedLists, "PUT", fmt.Sprintf("/api/saved-lists/%d", listID),
 		nil, []*http.Cookie{cookie})
-	if rr.Code == http.StatusOK {
-		t.Error("Expected error status when DB is closed")
-	}
+	wantDBFaultStatus(t, rr, http.StatusInternalServerError)
 }
 
 func TestSavedListDelete_DBError(t *testing.T) {
@@ -884,13 +877,11 @@ func TestSavedListDelete_DBError(t *testing.T) {
 	cookie, userID := loginUser(t, server, "5551234567")
 	result, _ := server.db.Exec("INSERT INTO saved_lists (user_id, name) VALUES (?, 'Test')", userID)
 	listID, _ := result.LastInsertId()
-	server.db.Close()
+	failDBAfterSignIn(t, server)
 
 	rr := doRequest(server.handleSavedLists, "DELETE", fmt.Sprintf("/api/saved-lists/%d", listID),
 		nil, []*http.Cookie{cookie})
-	if rr.Code == http.StatusOK {
-		t.Error("Expected error status when DB is closed")
-	}
+	wantDBFaultStatus(t, rr, http.StatusInternalServerError)
 }
 
 func TestSavedListLoad_DBError(t *testing.T) {
@@ -898,13 +889,11 @@ func TestSavedListLoad_DBError(t *testing.T) {
 	cookie, userID := loginUser(t, server, "5551234567")
 	result, _ := server.db.Exec("INSERT INTO saved_lists (user_id, name) VALUES (?, 'Test')", userID)
 	listID, _ := result.LastInsertId()
-	server.db.Close()
+	failDBAfterSignIn(t, server)
 
 	rr := doRequest(server.handleSavedLists, "POST", fmt.Sprintf("/api/saved-lists/%d/load", listID),
 		nil, []*http.Cookie{cookie})
-	if rr.Code == http.StatusOK {
-		t.Error("Expected error status when DB is closed")
-	}
+	wantDBFaultStatus(t, rr, http.StatusInternalServerError)
 }
 
 func TestSavedListLoad_OverwriteClearsOldItems(t *testing.T) {
@@ -1219,6 +1208,27 @@ func TestSavedLists_InvalidIDFormat(t *testing.T) {
 	rr = doRequest(server.handleSavedLists, "GET", "/api/saved-lists/-1", nil, []*http.Cookie{cookie})
 	if rr.Code == http.StatusOK {
 		t.Error("negative ID should not return 200")
+	}
+}
+
+// An id beyond PostgreSQL's 32-bit integer range is a bad request, not a database error.
+func TestSavedLists_IDBeyondInt32Is400(t *testing.T) {
+	server := newTestServer(t)
+	cookie, _ := loginUser(t, server, "5551234567")
+	for _, c := range []struct{ method, path string }{
+		{"PUT", "/api/saved-lists/2147483648"},
+		{"POST", "/api/saved-lists/9999999999/load"},
+		{"DELETE", "/api/saved-lists/-2147483649"},
+	} {
+		rr := doRequest(server.handleSavedLists, c.method, c.path, nil, []*http.Cookie{cookie})
+		if rr.Code != http.StatusBadRequest {
+			t.Errorf("%s %s: got %d, want 400: %s", c.method, c.path, rr.Code, rr.Body.String())
+		}
+	}
+	// The largest 32-bit id is still a well-formed id: no such list, 404.
+	rr := doRequest(server.handleSavedLists, "PUT", "/api/saved-lists/2147483647", nil, []*http.Cookie{cookie})
+	if rr.Code != http.StatusNotFound {
+		t.Errorf("max int32: got %d, want 404", rr.Code)
 	}
 }
 
