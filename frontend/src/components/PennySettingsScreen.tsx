@@ -3,6 +3,7 @@ import { PennyAvatar } from './PennyAvatar'
 import { PennyInsightsCard } from './PennyInsightsCard'
 import { ToggleSwitch } from './ToggleSwitch'
 import { DietarySheet } from './DietarySheet'
+import { HouseholdNudges } from './HouseholdNudges'
 import { fetchAPI } from '../api'
 import { FONT, FONT_2XS, FONT_XS, FONT_SM, FONT_MD, pageStyles } from '../styles'
 
@@ -104,6 +105,9 @@ export function PennySettings({
             onSaved={() => { setShowDietary(false); showToast?.("Got it. I'll remember that.") }}
             onFailed={() => showToast?.('Something went wrong. Try again.', 'error')}
           />
+
+          {/* Household nudges (web push): off by default, two nudges only */}
+          <HouseholdNudges showToast={showToast} />
 
           {/* "What Penny Knows" — only visible when autotune is ON */}
           {pennyAutotune && (

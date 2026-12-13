@@ -25,7 +25,9 @@ function response(over: Partial<Omit<StubResponse, 'clone'>> = {}): StubResponse
   return r
 }
 
-function loadWorker(cacheKeys: string[] = []) {
+interface StubWindow { url: string; focus: ReturnType<typeof vi.fn> }
+
+function loadWorker(cacheKeys: string[] = [], windows: StubWindow[] = []) {
   const handlers: Record<string, Handler> = {}
   const cache = {
     put: vi.fn(() => Promise.resolve()),
@@ -40,7 +42,12 @@ function loadWorker(cacheKeys: string[] = []) {
   const self = {
     addEventListener: (type: string, fn: Handler) => { handlers[type] = fn },
     skipWaiting: vi.fn(),
-    clients: { claim: vi.fn() },
+    clients: {
+      claim: vi.fn(),
+      matchAll: vi.fn((_opts: unknown) => Promise.resolve(windows)),
+      openWindow: vi.fn((_url: string) => Promise.resolve(null)),
+    },
+    registration: { showNotification: vi.fn((_title: string, _opts: unknown) => Promise.resolve()) },
     location: { origin: ORIGIN },
   }
   const fetchStub = vi.fn((_req: unknown) => Promise.resolve(response() as unknown))
@@ -204,5 +211,64 @@ describe('service worker: hashed build assets (cache first)', () => {
     bad.fetchStub.mockResolvedValue(response({ ok: false, status: 404 }))
     await dispatch(bad, fetchEvent(asset))
     expect(bad.cache.put).not.toHaveBeenCalled()
+  })
+})
+
+// Household nudges (web push). The server sends {"title": "..."} and nothing
+// else; a push must always show a notification, so anything unreadable still
+// shows a plain one. Tapping a nudge opens the app.
+describe('service worker: household nudges', () => {
+  function pushEvent(data: unknown) {
+    return {
+      data: data === undefined ? null : { json: () => (typeof data === 'string' ? JSON.parse(data) : data) },
+      waitUntil: vi.fn(),
+    }
+  }
+
+  it('shows the nudge the server sent, as the title', async () => {
+    const w = loadWorker()
+    const e = pushEvent({ title: 'Someone in your household is at the store' })
+    w.handlers.push(e)
+    await e.waitUntil.mock.calls[0][0]
+    expect(w.self.registration.showNotification).toHaveBeenCalledTimes(1)
+    const [title, opts] = w.self.registration.showNotification.mock.calls[0] as [string, { icon: string }]
+    expect(title).toBe('Someone in your household is at the store')
+    expect(opts.icon).toBe('/penny.png?v=2')
+  })
+
+  it.each([
+    ['no data', undefined],
+    ['data that is not JSON', 'not json'],
+    ['JSON with no title', { body: 'x' }],
+  ])('still shows a plain Groflo note for %s', async (_name, data) => {
+    const w = loadWorker()
+    const e = pushEvent(data)
+    w.handlers.push(e)
+    await e.waitUntil.mock.calls[0][0]
+    expect(w.self.registration.showNotification).toHaveBeenCalledWith('Groflo', expect.anything())
+  })
+
+  function clickEvent() {
+    return { notification: { close: vi.fn() }, waitUntil: vi.fn() }
+  }
+
+  it('a tap focuses the open app', async () => {
+    const app = { url: `${ORIGIN}/settings`, focus: vi.fn(() => Promise.resolve()) }
+    const w = loadWorker([], [{ url: 'https://elsewhere.test/', focus: vi.fn() }, app])
+    const e = clickEvent()
+    w.handlers.notificationclick(e)
+    await e.waitUntil.mock.calls[0][0]
+    expect(e.notification.close).toHaveBeenCalledTimes(1)
+    expect(app.focus).toHaveBeenCalledTimes(1)
+    expect(w.self.clients.openWindow).not.toHaveBeenCalled()
+  })
+
+  it('a tap opens the app when it is not open', async () => {
+    const w = loadWorker()
+    const e = clickEvent()
+    w.handlers.notificationclick(e)
+    await e.waitUntil.mock.calls[0][0]
+    expect(e.notification.close).toHaveBeenCalledTimes(1)
+    expect(w.self.clients.openWindow).toHaveBeenCalledWith('/')
   })
 })

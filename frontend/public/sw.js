@@ -32,6 +32,32 @@ self.addEventListener('activate', (event) => {
   self.clients.claim()
 })
 
+// Household nudges (web push, opt-in in Penny's settings). The server sends
+// exactly two kinds, each as {"title": "..."}. A push must always show a
+// notification, so anything unreadable shows a plain "Groflo" one.
+self.addEventListener('push', (event) => {
+  let title = ''
+  try {
+    title = event.data ? event.data.json().title : ''
+  } catch {
+    title = ''
+  }
+  event.waitUntil(
+    self.registration.showNotification(typeof title === 'string' && title ? title : 'Groflo', { icon: '/penny.png?v=2' })
+  )
+})
+
+// A tap on a nudge opens the app: the open Groflo window if there is one.
+self.addEventListener('notificationclick', (event) => {
+  event.notification.close()
+  event.waitUntil(
+    self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((windows) => {
+      const app = windows.find((w) => new URL(w.url).origin === self.location.origin)
+      return app ? app.focus() : self.clients.openWindow('/')
+    })
+  )
+})
+
 self.addEventListener('fetch', (event) => {
   const url = new URL(event.request.url)
 
