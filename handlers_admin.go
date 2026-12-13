@@ -839,7 +839,7 @@ a{color:#35644F}
 
 // legalEffectiveDate is the "Effective:" date shown on both legal pages, in the
 // form "Month D, YYYY". Set it to the day a change to either page reaches main.
-const legalEffectiveDate = "December 2, 2026"
+const legalEffectiveDate = "December 12, 2026"
 
 func handlePrivacyPolicy(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
@@ -874,7 +874,11 @@ func handlePrivacyPolicy(w http.ResponseWriter, r *http.Request) {
 <li><strong>Railway</strong> — hosts the Groflo backend.</li>
 <li><strong>Clerk</strong> — runs Rally sign-in.</li>
 <li><strong>SendGrid</strong> — sends transactional emails (for example, invitations and receipts).</li>
+<li><strong>Google and OpenAI</strong> — backup services that read your messages and receipt photos only when Anthropic is unavailable, to turn them into list items. Google also suggests addresses as you type one.</li>
+<li><strong>PostHog</strong> — product analytics: which screens you open and which features you use, tied to your Groflo account ID. Used to improve the app.</li>
+<li><strong>Sentry</strong> — error reports from the app, so we can fix crashes.</li>
 </ul>
+<p>We do not use Google Analytics or advertising trackers.</p>
 
 <h2>5. How we use your data</h2>
 <ul>

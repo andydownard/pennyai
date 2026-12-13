@@ -7,7 +7,7 @@ export default function Privacy() {
       <div className="section-inner" style={{ maxWidth: 720, padding: '8rem 2rem 4rem' }}>
         <img src="/logo.svg" alt="Groflo" style={{ height: 24, marginBottom: '1.5rem' }} />
         <h1>Privacy Policy</h1>
-        <p className="legal-updated">Effective: December 2, 2026</p>
+        <p className="legal-updated">Effective: December 12, 2026</p>
 
         <p>
           Groflo, Inc. ("Groflo," "we," "us," or "our") makes a shared shopping list app, with Penny, our AI assistant. This policy tells you what we collect, how we use it, and what you control. We wrote it in plain English and we mean it.
@@ -46,7 +46,11 @@ export default function Privacy() {
           <li><strong>Railway</strong> — hosts the Groflo backend.</li>
           <li><strong>Clerk</strong> — runs Rally sign-in.</li>
           <li><strong>SendGrid</strong> — sends transactional emails (for example, invitations and receipts).</li>
+          <li><strong>Google and OpenAI</strong> — backup services that read your messages and receipt photos only when Anthropic is unavailable, to turn them into list items. Google also suggests addresses as you type one.</li>
+          <li><strong>PostHog</strong> — product analytics: which screens you open and which features you use, tied to your Groflo account ID. Used to improve the app.</li>
+          <li><strong>Sentry</strong> — error reports from the app, so we can fix crashes.</li>
         </ul>
+        <p>We do not use Google Analytics or advertising trackers.</p>
 
         <h2>5. How we use your data</h2>
         <ul>

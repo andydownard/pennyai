@@ -87,9 +87,6 @@ import {
 // The screens the app can show
 type Screen = 'login' | 'home' | 'profile' | 'settings' | 'settings-share' | 'admin' | 'shared-list' | 'help' | 'earnings' | 'receipts' | 'saved-lists'
 
-// Declare gtag for TypeScript
-declare function gtag(...args: unknown[]): void
-
 // =============================================================================
 // URL ↔ SCREEN MAPPING (for browser back/forward navigation)
 // =============================================================================
@@ -294,9 +291,6 @@ function AppInner() {
     const path = SCREEN_PATHS[s] || '/'
     const method = replace ? 'replaceState' : 'pushState'
     window.history[method]({ screen: s }, '', path)
-    if (typeof gtag === 'function') {
-      gtag('event', 'page_view', { page_title: s, page_location: path })
-    }
   }
 
   // Update page title on screen change
@@ -692,7 +686,7 @@ function AppInner() {
   const CHIME_IN_MESSAGES = [
     'Looking good!', 'Almost there!', 'Nice work!', 'On a roll!', 'Keep going!',
     'You got this!', 'Crushing it!', 'Making great progress!', 'Speedy shopper!',
-    'Halfway hero!', 'Cart\'s filling up nicely!',
+    'Halfway hero!', 'Your list is shrinking!',
   ]
 
   const FIRST_VISIT_GREETINGS = [
@@ -2324,7 +2318,7 @@ function AppInner() {
         }}
         onShareReferral={() => {
           const url = referralLink(referralCode)
-          const text = `Try Groflo — Penny AI helps your household organize the grocery list. Just type, email, or snap a photo and she handles the rest! ${url}`
+          const text = `Try Groflo. Penny helps your household organize the grocery list. Just type, email, or snap a photo and she handles the rest! ${url}`
           track('referral_shared', { method: 'share' in navigator ? 'native' : 'clipboard' })
           if (navigator.share) {
             navigator.share({ title: 'Groflo', text }).catch(() => {})

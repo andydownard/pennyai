@@ -60,7 +60,7 @@ export function EmbedView() {
       }}>
         <PennyAvatar size={28} />
         <span style={{ fontFamily: FONT, fontSize: '1.125rem', fontWeight: 700, color: '#35644F', letterSpacing: '-0.3px' }}>
-          Penny AI
+          Penny
         </span>
         <span style={{
           marginLeft: 'auto',
@@ -262,7 +262,7 @@ export function EmbedView() {
             letterSpacing: '-0.2px',
           }}
         >
-          Try Penny AI — it's free
+          Try Penny. It's free.
         </a>
       </div>
     </div>
