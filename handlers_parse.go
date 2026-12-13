@@ -71,6 +71,13 @@ func (s *Server) handleSwapAction(w http.ResponseWriter, req ParseAndAddRequest,
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to process swap"})
 			return
 		}
+		// Read the deals setting and the household's allergens again under the
+		// lock: a change made after the fast check above still counts.
+		viewer = loadSwapViewer(tx, session.UserID)
+		if !viewer.ok || !viewer.optedIn {
+			writeBadRequest(w, "Deal no longer available")
+			return
+		}
 
 		// Verify deal is active and read deal data — inside tx for atomicity
 		var offerBrand, offerProduct, status, dealType, trialProductName, trialSize, allergenNotes, competitorProduct string

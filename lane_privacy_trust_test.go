@@ -901,3 +901,155 @@ func TestCategoryIntel_AdminDealsDoNotCountAsBrand(t *testing.T) {
 		t.Errorf("one rival brand plus an admin deal: want suppressed, got %v", body)
 	}
 }
+
+// =============================================================================
+// PR 163 Gemini red-team fixes
+// =============================================================================
+
+// Gemini #1: two people joining each other's households at the same moment
+// lock both users rows in one order; neither deadlocks (a 500).
+func TestJoin_CrossJoinsNoDeadlock(t *testing.T) {
+	server := newTestServer(t)
+	for round := 0; round < 6; round++ {
+		a, b := fmt.Sprintf("pt-xj-a%d", round), fmt.Sprintf("pt-xj-b%d", round)
+		ha, hb := 9500+round*2, 9501+round*2
+		server.db.Exec("INSERT INTO households (id) VALUES (?), (?)", ha, hb)
+		ca := ptUser(t, server, a, 0, 1)
+		cb := ptUser(t, server, b, 0, 1)
+		server.db.Exec("UPDATE users SET household_id = ? WHERE id = ?", ha, a)
+		server.db.Exec("UPDATE users SET household_id = ? WHERE id = ?", hb, b)
+		server.db.Exec("INSERT INTO household_members (household_id, user_id, role) VALUES (?, ?, 'owner'), (?, ?, 'owner')", ha, a, hb, b)
+		invA, invB := fmt.Sprintf("pt-xj-ia%d", round), fmt.Sprintf("pt-xj-ib%d", round)
+		server.db.Exec("INSERT INTO invites (household_id, code, created_by, expires_at) VALUES (?, ?, ?, NOW() + INTERVAL '1 day'), (?, ?, ?, NOW() + INTERVAL '1 day')", ha, invA, a, hb, invB, b)
+		codes := make([]int, 2)
+		hammer(t, 2, func(i int) {
+			c, code := ca, invB
+			if i == 1 {
+				c, code = cb, invA
+			}
+			codes[i] = doRequest(server.handleJoin, "POST", "/api/join", map[string]interface{}{"code": code}, c).Code
+		})
+		for _, c := range codes {
+			if c >= 500 {
+				t.Fatalf("round %d: join status %d (deadlock or failure): %v", round, c, codes)
+			}
+		}
+	}
+}
+
+// Gemini #2: a clear and an accept by housemates at the same moment take
+// users before list_items and never deadlock.
+func TestClearAndAccept_ConcurrentNoDeadlock(t *testing.T) {
+	server := newTestServer(t)
+	for round := 0; round < 6; round++ {
+		hh := 9600 + round
+		a, b := fmt.Sprintf("pt-ca-a%d", round), fmt.Sprintf("pt-ca-b%d", round)
+		server.db.Exec("INSERT INTO households (id) VALUES (?)", hh)
+		ca := ptUser(t, server, a, 1, 1)
+		cb := ptUser(t, server, b, 1, 1)
+		server.db.Exec("UPDATE users SET household_id = ? WHERE id IN (?, ?)", hh, a, b)
+		server.db.Exec("INSERT INTO household_members (household_id, user_id, role) VALUES (?, ?, 'owner'), (?, ?, 'member')", hh, a, hh, b)
+		deal, item := 9700+round, 9800+round
+		server.db.Exec(`INSERT INTO brand_deals (id, competitor_product, offer_brand, offer_product, discount_cents, total_budget_cents, status, allergen_notes)
+			VALUES (?, 'jif', 'Acme', 'Acme Sunflower Butter', 150, 100000, 'active', 'none')`, deal)
+		server.db.Exec("INSERT INTO list_items (id, user_id, name, brand, department, checked) VALUES (?, ?, 'Peanut Butter', 'Jif', 'Pantry', 1)", item, b)
+		server.db.Exec("UPDATE list_items SET checked = 0 WHERE id = ?", item)
+		seedSwapOffer(t, server, a, deal, item)
+		codes := make([]int, 2)
+		hammer(t, 2, func(i int) {
+			if i == 0 {
+				codes[0] = doRequest(server.handleParseAndAdd, "POST", "/api/list/parse",
+					map[string]interface{}{"text": "accept_swap", "swap_deal_id": deal, "swap_item_id": item}, ca).Code
+			} else {
+				codes[1] = doRequest(server.handleListClear, "POST", "/api/list/clear?all=true", nil, cb).Code
+			}
+		})
+		for _, c := range codes {
+			if c >= 500 {
+				t.Fatalf("round %d: status %d (deadlock or failure): %v", round, c, codes)
+			}
+		}
+	}
+}
+
+// Gemini #3: a rebuild with nothing to say removes the old cache.
+func TestLearning_EmptyRebuildDeletesCache(t *testing.T) {
+	server := newTestServer(t)
+	ptUser(t, server, "pt-ec", 0, 1) // slider 50: no slider line
+	server.db.Exec("INSERT INTO penny_learnings (scope, scope_id, key, value, confidence) VALUES ('user', 'pt-ec', 'preferred_shopping_day', 'Thursday', 0.9)")
+	if err := server.refreshContextCache("pt-ec"); err != nil {
+		t.Fatal(err)
+	}
+	if n := ptCount(t, server, "SELECT COUNT(*) FROM penny_context_cache WHERE user_id = 'pt-ec'"); n != 1 {
+		t.Fatalf("setup: cache rows = %d, want 1", n)
+	}
+	// Nothing left to say: the next rebuild removes the old cache.
+	server.db.Exec("DELETE FROM penny_learnings WHERE scope_id = 'pt-ec'")
+	if err := server.refreshContextCache("pt-ec"); err != nil {
+		t.Fatal(err)
+	}
+	if n := ptCount(t, server, "SELECT COUNT(*) FROM penny_context_cache WHERE user_id = 'pt-ec'"); n != 0 {
+		t.Errorf("an empty rebuild left the old cache (%d rows)", n)
+	}
+}
+
+// Gemini #5: each action needs at least two other brands behind it.
+// Accepts from one brand stay hidden even with five shoppers.
+func TestCategoryIntel_BrandFloorPerAction(t *testing.T) {
+	server := newTestServer(t)
+	_, r1 := brandRegister(t, server, "pt-bf-r1@brand.com", "password1234", "RivalOne")
+	_, r2 := brandRegister(t, server, "pt-bf-r2@brand.com", "password1234", "RivalTwo")
+	cookie, _ := brandRegister(t, server, "pt-bf-spy@brand.com", "password1234", "SpyCo")
+	ptDealWithShoppers(t, server, r1, 981, "brisk cola", "One Cola", 3)
+	ptDealWithShoppers(t, server, r2, 982, "brisk lime", "Two Lime", 3)
+	for i := 0; i < 3; i++ {
+		server.db.Exec("INSERT INTO swap_events (user_id, deal_id, action) VALUES (?, 981, 'accepted')", fmt.Sprintf("pt-shopper-981-%d", i))
+		server.db.Exec("INSERT INTO swap_events (user_id, deal_id, action) VALUES (?, 981, 'accepted')", fmt.Sprintf("pt-shopper-982-%d", i))
+	}
+	body := parseJSON(doRequest(server.handleCategoryIntel, "GET", "/brand/category-intel/brisk", nil, []*http.Cookie{cookie}))
+	if body["total_offered"].(float64) != 6 {
+		t.Errorf("offers from two brands and six shoppers: total_offered = %v, want 6", body["total_offered"])
+	}
+	if body["swap_outs_suppressed"] != true || body["total_swap_outs"].(float64) != 0 {
+		t.Errorf("accepts all on one brand's deal must be hidden: %v", body)
+	}
+}
+
+// Gemini #6: offers the shopper can no longer see do not count toward the
+// three-offer cap.
+func TestSwapShow_HiddenOffersDoNotBlockCap(t *testing.T) {
+	server := newTestServer(t)
+	ptSwapSetup(t, server, 1, "Free of top 9 allergens")
+	// Three stale offers on items that have since been edited.
+	for i := 0; i < 3; i++ {
+		id := 8100 + i
+		server.db.Exec("INSERT INTO list_items (id, user_id, name, brand, department, checked) VALUES (?, 'pt-s', 'Peanut Butter', 'Jif', 'Pantry', 0)", id)
+		seedSwapOffer(t, server, "pt-s", 880, id)
+		server.db.Exec("UPDATE list_items SET name = 'Edited Peanut Butter' WHERE id = ?", id)
+	}
+	server.db.Exec("DELETE FROM swap_events WHERE item_id = 801")
+	if swap := server.checkDealsForItems("pt-s", []ListItem{{ID: 801, Name: "Peanut Butter", Brand: "Jif"}}); swap == nil {
+		t.Error("three hidden offers blocked a new one")
+	}
+}
+
+// Gemini #7: the slider runs from Convenience (0) to Savings (100), and
+// Penny's context says so.
+func TestLearningContext_SliderMatchesLabels(t *testing.T) {
+	server := newTestServer(t)
+	ptUser(t, server, "pt-sl", 0, 1)
+	for _, c := range []struct {
+		slider int
+		want   string
+	}{{0, "Prefers convenience over savings"}, {100, "Prefers savings over convenience"}} {
+		server.db.Exec("UPDATE users SET penny_slider = ? WHERE id = 'pt-sl'", c.slider)
+		server.db.Exec("DELETE FROM penny_context_cache WHERE user_id = 'pt-sl'")
+		if ctx := server.buildLearningContext("pt-sl"); !strings.Contains(ctx, c.want) {
+			t.Errorf("slider %d: context %q lacks %q", c.slider, ctx, c.want)
+		}
+	}
+	server.db.Exec("UPDATE users SET penny_slider = 50 WHERE id = 'pt-sl'")
+	if ctx := server.buildLearningContext("pt-sl"); strings.Contains(ctx, "Prefers") {
+		t.Errorf("slider 50: context should state no preference: %q", ctx)
+	}
+}

@@ -191,9 +191,9 @@ export function PennySettings({
               }}
             />
             <p style={{ fontFamily: FONT, fontSize: FONT_2XS, color: 'var(--text-secondary)', marginTop: '8px', textAlign: 'center' as const }}>
-              {pennySlider <= 30
+              {pennySlider <= 33
                 ? 'Penny sticks to your usual picks'
-                : pennySlider <= 60
+                : pennySlider < 67
                   ? 'Penny suggests a mix of favorites and new finds'
                   : 'Penny loves trying new brands and products'}
             </p>

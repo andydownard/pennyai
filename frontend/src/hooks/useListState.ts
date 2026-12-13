@@ -5,7 +5,7 @@ import { track } from '../analytics'
 import type { ListItem } from '../components/ItemRow'
 import type { SwapOffer } from '../components/SwapCard'
 import type { ItemModification } from '../types'
-import type { SkippedItem } from './useSwapState'
+import { withoutSwap, type SkippedItem } from './useSwapState'
 
 // --- Offline toggle queue types ---
 // The queue holds the state the shopper wants, never "flip it": the server owns the state, so a
@@ -250,6 +250,11 @@ export function useListState(options: UseListStateOptions) {
       if (data) {
         const updated = data as ListItem
         setItems(prev => sortItems(prev.map(item => item.id === updated.id ? updated : item)))
+        // A swap offer is bound to the item's name and brand; the server
+        // refuses it once either changes, so the card goes now.
+        if (updated.name !== oldItem.name || (updated.brand || '') !== (oldItem.brand || '')) {
+          optRef.current.setSwapsByItemId(prev => withoutSwap(prev, updated.id))
+        }
       } else {
         // Rollback
         setItems(prev => sortItems(prev.map(item => item.id === oldItem.id ? oldItem : item)))

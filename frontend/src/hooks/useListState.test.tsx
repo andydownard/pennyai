@@ -229,6 +229,32 @@ describe('useListState edit save', () => {
     expect(r.opts.showToast).not.toHaveBeenCalled()
   })
 
+  it('drops the swap card when a save changes the name or brand', async () => {
+    const r = setup()
+    const milk = mk(1, 'Milk')
+    await load(r, [milk])
+    await open(r, milk)
+    act(() => r.result.current.setEditForm({ ...r.result.current.editForm, name: 'Oat Milk' }))
+    r.opts.setSwapsByItemId.mockClear()
+    api.mockResolvedValue(mk(1, 'Oat Milk') as never)
+    await act(async () => { await r.result.current.handleEditSave() })
+    expect(r.opts.setSwapsByItemId).toHaveBeenCalledTimes(1)
+    const updater = r.opts.setSwapsByItemId.mock.calls[0][0] as unknown as (p: Record<number, unknown>) => Record<number, unknown>
+    expect(updater({ 1: { item_id: 1 }, 2: { item_id: 2 } })).toEqual({ 2: { item_id: 2 } })
+  })
+
+  it('keeps the swap card when a save leaves name and brand alone', async () => {
+    const r = setup()
+    const milk = mk(1, 'Milk')
+    await load(r, [milk])
+    await open(r, milk)
+    act(() => r.result.current.setEditForm({ ...r.result.current.editForm, qty: 4 }))
+    r.opts.setSwapsByItemId.mockClear()
+    api.mockResolvedValue({ ...milk, quantity: 4 } as never)
+    await act(async () => { await r.result.current.handleEditSave() })
+    expect(r.opts.setSwapsByItemId).not.toHaveBeenCalled()
+  })
+
   it('rolls back and toasts when the server answers null', async () => {
     const r = setup()
     const milk = mk(1, 'Milk')

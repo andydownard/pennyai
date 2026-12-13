@@ -223,14 +223,27 @@ func (s *Server) handleListSwaps(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	viewer := loadSwapViewer(s.db, session.UserID)
-	if !viewer.ok || !viewer.optedIn {
-		writeJSON(w, http.StatusOK, []PendingSwap{})
+	swaps, err := s.livePendingSwaps(session.UserID, loadSwapViewer(s.db, session.UserID))
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to load swaps"})
 		return
 	}
+	writeJSON(w, http.StatusOK, swaps)
+}
 
-	whereClause, whereArgs := liveHouseholdItemsSQL("li.user_id", session.UserID)
-	args := append([]interface{}{session.UserID}, whereArgs...)
+// livePendingSwaps returns userID's pending offers that would still be shown:
+// unresolved, on an unchecked item of the household list at the revision the
+// offer was made on, for a live deal with budget, and passing swapEligible.
+// The restore endpoint returns them, and the offer path counts them for its
+// cap on pending offers, so a hidden offer never blocks a new one.
+func (s *Server) livePendingSwaps(userID string, viewer swapViewer) ([]PendingSwap, error) {
+	swaps := []PendingSwap{}
+	if !viewer.ok || !viewer.optedIn {
+		return swaps, nil
+	}
+
+	whereClause, whereArgs := liveHouseholdItemsSQL("li.user_id", userID)
+	args := append([]interface{}{userID}, whereArgs...)
 	rows, err := s.db.Query(`
 		SELECT se.item_id, se.deal_id,
 		       bd.offer_brand, bd.offer_product, COALESCE(bd.competitor_product,''), bd.discount_cents,
@@ -260,8 +273,7 @@ func (s *Server) handleListSwaps(w http.ResponseWriter, r *http.Request) {
 		ORDER BY se.created_at DESC
 	`, args...)
 	if err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to load swaps"})
-		return
+		return nil, err
 	}
 	type restored struct {
 		ps                      PendingSwap
@@ -295,14 +307,13 @@ func (s *Server) handleListSwaps(w http.ResponseWriter, r *http.Request) {
 	rows.Close()
 
 	// The eligibility checks query too, so they run after the cursor closes.
-	swaps := []PendingSwap{}
 	for _, rs := range found {
 		ps := rs.ps
 		// The offer stands only on the item revision it was made on.
 		if rs.itemKey != offerItemKey(rs.itemName, rs.itemBrand) || !dealMatchesItem(ps.CompetitorProduct, rs.itemBrand, rs.itemName) {
 			continue
 		}
-		if !swapEligible(s.db, session.UserID, viewer, swapDealGate{
+		if !swapEligible(s.db, userID, viewer, swapDealGate{
 			id: ps.DealID, dealType: ps.DealType, allergenNotes: ps.AllergenWarning,
 			offerProduct: ps.OfferProduct, offerBrand: ps.OfferBrand, trialProductName: ps.TrialProductName,
 			requireVerifiedIdentity: rs.requireVerifiedIdentity,
@@ -321,8 +332,7 @@ func (s *Server) handleListSwaps(w http.ResponseWriter, r *http.Request) {
 		}
 		swaps = append(swaps, ps)
 	}
-
-	writeJSON(w, http.StatusOK, swaps)
+	return swaps, nil
 }
 
 // handleListAdd handles POST /api/list
@@ -1014,6 +1024,13 @@ func (s *Server) handleListClear(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback()
+
+	// Lock the caller's users row before any list item, the order accept
+	// uses (users, then list_items), so a clear and an accept never deadlock.
+	if err := lockUsersInOrder(tx, session.UserID); err != nil {
+		dbError(w, err, "We couldn't clear your list. Please try again.")
+		return
+	}
 
 	rows, err := tx.Query(query, args...)
 	if err != nil {

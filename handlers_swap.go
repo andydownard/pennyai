@@ -48,20 +48,11 @@ func (s *Server) checkDealsForItems(userID string, addedItems []ListItem) *Pendi
 
 	// Session-level frequency cap: max 3 pending (offered but not acted on) swaps at a time.
 	// This prevents overwhelming users with too many swap suggestions during a single list-building session.
+	// Only offers the shopper would still see count (livePendingSwaps, the
+	// restore rule), so stale, edited or withheld offers never block new ones.
 	const maxPendingSwaps = 3
-	var pendingCount int
-	s.db.QueryRow(`
-		SELECT COUNT(*) FROM swap_events se
-		WHERE se.user_id = ? AND se.action = 'offered'
-		  AND NOT EXISTS (
-		    SELECT 1 FROM swap_events se2
-		    WHERE se2.user_id = se.user_id AND se2.deal_id = se.deal_id AND se2.item_id = se.item_id
-		      AND se2.action IN ('accepted', 'declined')
-		      AND se2.id > se.id
-		  )
-		  AND se.item_id IN (SELECT id FROM list_items WHERE checked = 0)
-	`, userID).Scan(&pendingCount)
-	if pendingCount >= maxPendingSwaps {
+	pending, err := s.livePendingSwaps(userID, viewer)
+	if err != nil || len(pending) >= maxPendingSwaps {
 		return nil
 	}
 
@@ -181,7 +172,7 @@ func (s *Server) checkDealsForItems(userID string, addedItems []ListItem) *Pendi
 			}
 
 			// Manual slider at the convenience end (0-33): only deals worth more than $1
-			if autotune == 0 && slider <= 33 && deal.DiscountCents <= 100 && deal.DealType != "fully_free" {
+			if autotune == 0 && sliderPrefersConvenience(slider) && deal.DiscountCents <= 100 && deal.DealType != "fully_free" {
 				continue
 			}
 

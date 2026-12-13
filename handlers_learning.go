@@ -608,27 +608,34 @@ func (s *Server) processLearnings() {
 		}
 	}
 	for uid := range userIDSet {
-		// Built and cached under the learner lock: a forget either finished
-		// before (and the rebuild no longer sees the fact) or waits and then
-		// clears this cache.
-		if err := withLearner(s.db, uid, func(tx dbExecer) error {
-			ctx := s.rebuildLearningContext(uid)
-			if ctx == "" {
-				return nil
-			}
-			enc := encodeContextCache(ctx)
-			_, err := tx.Exec(`INSERT INTO penny_context_cache (user_id, context_json, computed_at)
-				VALUES (?, ?, datetime('now'))
-				ON CONFLICT(user_id) DO UPDATE SET context_json = ?, computed_at = datetime('now')`,
-				uid, enc, enc)
-			return err
-		}); err != nil {
+		if err := s.refreshContextCache(uid); err != nil {
 			log.Printf("[learning] could not cache context for user %s: %v", uid, err)
 		}
 	}
 
 	elapsed := time.Since(start)
 	log.Printf("[learning] processed %d learnings, updated %d context caches in %v", len(writes), len(userIDSet), elapsed)
+}
+
+// refreshContextCache rebuilds userID's cached learned context under the
+// learner lock, reading on that transaction only: a forget either finished
+// before (and the rebuild no longer sees the fact) or waits and then clears
+// this cache. An empty rebuild deletes the cache, so an old one never keeps
+// speaking. Nothing is written while learning is off.
+func (s *Server) refreshContextCache(userID string) error {
+	return withLearner(s.db, userID, func(tx dbExecer) error {
+		ctx := s.rebuildLearningContext(tx, userID)
+		if ctx == "" {
+			_, err := tx.Exec("DELETE FROM penny_context_cache WHERE user_id = ?", userID)
+			return err
+		}
+		enc := encodeContextCache(ctx)
+		_, err := tx.Exec(`INSERT INTO penny_context_cache (user_id, context_json, computed_at)
+			VALUES (?, ?, datetime('now'))
+			ON CONFLICT(user_id) DO UPDATE SET context_json = ?, computed_at = datetime('now')`,
+			userID, enc, enc)
+		return err
+	})
 }
 
 func clampConfidence(a, b float64) float64 {

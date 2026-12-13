@@ -262,9 +262,15 @@ func (s *Server) handleJoin(w http.ResponseWriter, r *http.Request) {
 	}
 	defer tx.Rollback()
 
-	// Lock the joiner's row so their joins and leaves run one at a time, then
-	// read their household again under the lock.
-	if err := tx.QueryRow("SELECT COALESCE(household_id, 0) FROM users WHERE id = ? FOR UPDATE", session.UserID).Scan(&curHID); err != nil {
+	// Lock the joiner's and the inviter's rows, in id order (the order
+	// claimReferralCreditTx uses), before reading anything: joins and leaves
+	// by either run one at a time and never deadlock. Then read the joiner's
+	// household again under the lock.
+	if err := lockUsersInOrder(tx, session.UserID, createdBy); err != nil {
+		dbError(w, err, "We couldn't join you to this household. Please try again.")
+		return
+	}
+	if err := tx.QueryRow("SELECT COALESCE(household_id, 0) FROM users WHERE id = ?", session.UserID).Scan(&curHID); err != nil {
 		dbError(w, err, "We couldn't join you to this household. Please try again.")
 		return
 	}

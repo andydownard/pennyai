@@ -83,6 +83,38 @@ func liveHouseholdItemsSQL(col, userID string) (string, []interface{}) {
 		[]interface{}{userID, userID}
 }
 
+// The Penny slider runs from Convenience (0) to Savings (100), as its labels
+// say. Both the deal filter and Penny's context read it through these.
+const (
+	sliderConvenienceMax = 33
+	sliderSavingsMin     = 67
+)
+
+func sliderPrefersConvenience(slider int) bool { return slider <= sliderConvenienceMax }
+func sliderPrefersSavings(slider int) bool     { return slider >= sliderSavingsMin }
+
+// lockUsersInOrder locks the users rows of ids FOR UPDATE in id order, the
+// one order every multi-user lock in the app uses (join, referral credit,
+// accept), so two transactions never wait on each other in a cycle.
+func lockUsersInOrder(tx dbExecer, ids ...string) error {
+	if len(ids) == 0 {
+		return nil
+	}
+	ph := strings.TrimSuffix(strings.Repeat("?,", len(ids)), ",")
+	args := make([]interface{}, len(ids))
+	for i, id := range ids {
+		args[i] = id
+	}
+	rows, err := tx.Query("SELECT id FROM users WHERE id IN ("+ph+") ORDER BY id FOR UPDATE", args...)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+	}
+	return rows.Err()
+}
+
 // lockHouseholdUsers locks, FOR UPDATE and in id order, the users rows of
 // userID and of everyone in userID's household. Accept calls it before it
 // reads any item, so all locks in a household are taken in one order.

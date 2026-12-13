@@ -853,25 +853,27 @@ func (s *Server) handleCategoryIntel(w http.ResponseWriter, r *http.Request) {
 	// only when at least minAggregateShoppers different shoppers are behind
 	// that action.
 	likeTerm := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(strings.ToLower(category))
-	var accepted, offered, acceptShoppers, offerShoppers, brands int
+	var accepted, offered, acceptShoppers, offerShoppers, acceptBrands, offerBrands int
 	if err := s.db.QueryRow(`
 		SELECT COUNT(CASE WHEN se.action = 'accepted' THEN 1 END),
 			   COUNT(CASE WHEN se.action = 'offered' THEN 1 END),
 			   COUNT(DISTINCT CASE WHEN se.action = 'accepted' THEN se.user_id END),
 			   COUNT(DISTINCT CASE WHEN se.action = 'offered' THEN se.user_id END),
-			   COUNT(DISTINCT bd.brand_user_id)
+			   COUNT(DISTINCT CASE WHEN se.action = 'accepted' THEN bd.brand_user_id END),
+			   COUNT(DISTINCT CASE WHEN se.action = 'offered' THEN bd.brand_user_id END)
 		FROM brand_deals bd
 		JOIN swap_events se ON se.deal_id = bd.id AND se.action IN ('offered', 'accepted')
 		WHERE bd.competitor_product ILIKE ? ESCAPE '\' AND bd.status = 'active'
-		  AND (bd.brand_user_id IS NULL OR bd.brand_user_id <> ?)`, "%"+likeTerm+"%", bs.BrandUserID,
-	).Scan(&accepted, &offered, &acceptShoppers, &offerShoppers, &brands); err != nil {
+		  AND bd.brand_user_id IS NOT NULL AND bd.brand_user_id <> ?`, "%"+likeTerm+"%", bs.BrandUserID,
+	).Scan(&accepted, &offered, &acceptShoppers, &offerShoppers, &acceptBrands, &offerBrands); err != nil {
 		dbError(w, err, "Failed to query category intel")
 		return
 	}
-	// suppressed: nothing in the category may be shown. swap_outs_suppressed:
-	// offers may be shown but too few shoppers accepted to show that count.
-	suppressed := brands < minIntelBrands || offerShoppers < minAggregateShoppers
-	swapOutsSuppressed := suppressed || acceptShoppers < minAggregateShoppers
+	// Each action has its own floors: enough other brands and enough
+	// shoppers behind that action. suppressed: the offer total is withheld
+	// (and so everything); swap_outs_suppressed: the accept total is.
+	suppressed := offerBrands < minIntelBrands || offerShoppers < minAggregateShoppers
+	swapOutsSuppressed := suppressed || acceptBrands < minIntelBrands || acceptShoppers < minAggregateShoppers
 	if suppressed {
 		offered = 0
 	}
