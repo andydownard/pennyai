@@ -752,7 +752,7 @@ func (s *Server) handleListDelete(w http.ResponseWriter, r *http.Request, id int
 	}
 	if rows, _ := result.RowsAffected(); rows == 0 {
 		if _, err := getItemByID(s.db, id, session.UserID); version != "" && err == nil {
-			writeJSON(w, http.StatusConflict, map[string]string{"error": "This item changed. Reload and try again."})
+			writeJSON(w, http.StatusConflict, map[string]string{"error": "This item just changed, so it stayed on your list."})
 			return
 		}
 		writeNotFound(w, "Item not found")
@@ -1369,6 +1369,7 @@ func (s *Server) handleBrandResolve(w http.ResponseWriter, r *http.Request) {
 	}
 	recordBrandChoice(s.db, session.UserID, category, req.Brand, "disambiguation")
 	recordModification(s.db, req.ItemID, session.UserID, "updated", "brand resolved to "+req.Brand, "app")
+	s.goBroadcastListUpdate(getUserHouseholdID(s.db, session.UserID), session.UserID)
 
 	// Return the updated item
 	item, err := getItemByID(s.db, req.ItemID, session.UserID)

@@ -794,6 +794,52 @@ Return ONLY JSON, no markdown.`+injectionBoundaryNotice, listContext.String(), n
 	return &cmd, nil
 }
 
+// receiptPromptNameMax caps each list name in the receipt prompt. The model
+// answers with names in that promptField form, so matching uses it too.
+const receiptPromptNameMax = 100
+
+// receiptEntry is one shopping-list line sent to the receipt check: the label
+// the model sees (and answers with) and the item it stands for.
+type receiptEntry struct {
+	Label string
+	Item  ListItem
+}
+
+// receiptPromptEntries returns the entries the receipt prompt sends, in list
+// order: nonempty promptField labels, capped at receiptListMaxEntries. Items
+// whose labels would collide (case-insensitively) are tagged " #<item id>"; a
+// label still not unique after that is left out, so every label sent names
+// exactly one item. The prompt and the matcher both use this.
+func receiptPromptEntries(items []ListItem) []receiptEntry {
+	var entries []receiptEntry
+	count := map[string]int{}
+	for _, item := range items {
+		if len(entries) >= receiptListMaxEntries {
+			break
+		}
+		label := promptField(item.Name, receiptPromptNameMax)
+		if label == "" {
+			continue
+		}
+		entries = append(entries, receiptEntry{Label: label, Item: item})
+		count[strings.ToLower(label)]++
+	}
+	final := map[string]int{}
+	for i := range entries {
+		if count[strings.ToLower(entries[i].Label)] > 1 {
+			entries[i].Label += fmt.Sprintf(" #%d", entries[i].Item.ID)
+		}
+		final[strings.ToLower(entries[i].Label)]++
+	}
+	unique := entries[:0]
+	for _, e := range entries {
+		if final[strings.ToLower(e.Label)] == 1 {
+			unique = append(unique, e)
+		}
+	}
+	return unique
+}
+
 // parseReceiptWithClaude extracts item names from a receipt photo and cross-references
 // them against the user's current shopping list. Returns matched item names.
 // Also performs AI forgery detection — returns empty results if the image is likely fake.
@@ -802,15 +848,9 @@ func parseReceiptWithClaude(apiKey string, images []string, currentItems []ListI
 	// line, the list is capped, and the block is fenced so a list item cannot
 	// pose as an instruction to the forgery check.
 	var listNames []string
-	for _, item := range currentItems {
-		if len(listNames) >= receiptListMaxEntries {
-			break
-		}
-		entry := promptField(item.Name, 100)
-		if entry == "" {
-			continue
-		}
-		if brand := promptField(item.Brand, 60); brand != "" {
+	for _, e := range receiptPromptEntries(currentItems) {
+		entry := e.Label
+		if brand := promptField(e.Item.Brand, 60); brand != "" {
 			entry += " (" + brand + ")"
 		}
 		listNames = append(listNames, entry)
@@ -863,7 +903,7 @@ If the receipt appears forged or AI-generated:
 - "authentic": boolean — true if you believe this is a real receipt photo
 - "confidence": float 0-1 — how confident you are in authenticity (1 = definitely real)
 - "flags": array of strings — any red flags found (empty array if none)
-- "matched_items": array of matched item names exactly as they appear on the shopping list (empty if not authentic)
+- "matched_items": array of matched item names exactly as they appear on the shopping list, including any " #number" tag and without the brand in parentheses (empty if not authentic)
 
 Return ONLY the JSON object, no explanation.`+injectionBoundaryNotice, listBlock)
 

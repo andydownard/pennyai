@@ -483,7 +483,9 @@ func (s *Server) updateBrandDeal(w http.ResponseWriter, r *http.Request, bs Bran
 				writeBadRequest(w, msg)
 				return
 			}
-		} else if refusal != nil {
+		} else if refusal != nil && !(budgetCents == 0 && refusal["error"] == msgBrandBudgetDiscount) {
+			// A stored budget of 0 is a legacy unlimited budget, which no
+			// discount exceeds.
 			writeJSON(w, http.StatusBadRequest, refusal)
 			return
 		}
@@ -549,7 +551,7 @@ func (s *Server) updateBrandDeal(w http.ResponseWriter, r *http.Request, bs Bran
 	args = append(args, dealID, bs.BrandUserID)
 	// Keep budget >= discount against a concurrent edit of the other field.
 	if req.DiscountCents != nil && req.TotalBudgetCents == nil {
-		where += " AND ? <= total_budget_cents"
+		where += " AND (total_budget_cents = 0 OR ? <= total_budget_cents)" // 0 = unlimited
 		args = append(args, *req.DiscountCents)
 	} else if req.TotalBudgetCents != nil && req.DiscountCents == nil {
 		where += " AND discount_cents <= ?"
@@ -602,7 +604,7 @@ func (s *Server) updateBrandDeal(w http.ResponseWriter, r *http.Request, bs Bran
 			}
 			msg = brandBudgetFloorRefusal(*req.TotalBudgetCents, nowBudget, d, nowType == "fully_free",
 				nowRebate, nowFee, nowSpent, nowReserved)
-		} else if req.DiscountCents != nil && *req.DiscountCents > nowBudget {
+		} else if req.DiscountCents != nil && nowBudget != 0 && *req.DiscountCents > nowBudget {
 			msg = msgBrandBudgetDiscount
 		}
 		if msg != "" {
