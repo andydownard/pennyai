@@ -410,10 +410,12 @@ func (s *Server) handleBrandLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Per-account limit, whatever address the attempt comes from. The
-	// attempt is reserved before the password check so a burst of parallel
-	// guesses cannot all pass a count taken first; a success gives it back.
-	accountKey := "brand-login:" + req.Email
+	// Per-account limit, counted per (account, client IP) so failures from
+	// one address never refuse the correct password from another (no
+	// stranger can lock a brand out). The attempt is reserved before the
+	// password check so a burst of parallel guesses cannot all pass a count
+	// taken first; a success gives it back.
+	accountKey := "brand-login:" + req.Email + "|" + clientIP
 	if checkRateLimitBucket(&s.parseLimiter, accountKey, brandLoginWindow, brandLoginMaxFails) {
 		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "Too many login attempts"})
 		return
