@@ -10,7 +10,7 @@ interface HelpScreenProps {
 }
 
 const faqs = [
-  { q: 'How do I share my list with someone?', a: 'Go to Share & Earn from the menu. Tap "Invite to Household" to generate an invite link. Anyone who opens it can join your shared list.' },
+  { q: 'How do I share my list with someone?', a: 'Open Share in the menu and tap "Invite someone to this list" to get an invite link. Anyone who opens it can join your shared list.' },
   { q: 'How do Penny\'s deals work?', a: 'When you add an item, Penny may suggest a deal from a brand partner. If you accept, the brand covers part of the cost. You can always decline — no pressure!' },
   { q: 'How do I add items by email?', a: 'Add your email in Profile, then forward any list or recipe to penny@list.groflo.io. Penny will add the items to your list.' },
   { q: 'How do I save a list for later?', a: 'Just ask Penny! Say something like "save this as my weekly groceries" in the Penny chat. You can load saved lists later by asking Penny "what lists do I have?"' },
