@@ -355,6 +355,7 @@ func main() {
 		tickLoop("cleanExpiredSessions", ticker.C, func() {
 			server.sessions.CleanExpired()
 			cleanExpiredBrandSessions(pgdb)
+			pruneListItemOps(pgdb)
 		})
 	}()
 
@@ -469,6 +470,7 @@ func main() {
 	http.HandleFunc("/api/preferences", server.handleDietaryPreferences)
 	http.HandleFunc("/api/preferences/reset", server.handlePreferenceReset)
 	http.HandleFunc("/api/household/dietary", server.handleHouseholdDietary)
+	http.HandleFunc("/api/household/store", server.handleHouseholdStore)
 	http.HandleFunc("/api/stores", server.handleStores)
 	http.HandleFunc("/api/stores/", server.handleStoreSubroute)
 	http.HandleFunc("/api/price-compare", server.handlePriceComparison)
