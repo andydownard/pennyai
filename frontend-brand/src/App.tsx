@@ -16,10 +16,6 @@ const BG = '#FAFAFA'
 const ERROR = '#D32F2F'
 const FONT = "'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif"
 
-// The one price, as the ledger charges it (owner decision 2026-12-13). Every pricing line in
-// the portal says exactly this; there are no tiers and no receipt premium.
-const BILLING_TERMS = '$1.50 when a shopper accepts your swap, plus their rebate, held from your funds and paid only after their receipt proves the purchase. Unused holds come back to you.'
-
 // =============================================================================
 // TYPES
 // =============================================================================
@@ -1288,6 +1284,10 @@ function BrandLogo({ brand, brandUserId, size = 32 }: { brand: string; brandUser
     />
   )
 }
+
+// The one price, as the ledger charges it (owner decision 2026-12-13). Every pricing line in
+// the portal says exactly this; there are no tiers and no receipt premium.
+const BILLING_TERMS = '$1.50 when a shopper accepts your swap, plus their rebate, held from your funds and paid only after their receipt proves the purchase. Unused holds come back to you.'
 
 function CreateDealForm({ onCreated, onCancel }: { onCreated: () => void; onCancel: () => void }) {
   const [form, setForm] = useState({
