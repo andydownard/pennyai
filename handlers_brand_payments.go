@@ -194,6 +194,29 @@ func (s *Server) handleBrandExport(w http.ResponseWriter, r *http.Request) {
 // count for. Smaller groups are left out, so no row describes one person.
 const minAggregateShoppers = 5
 
+// shownCount is a count a brand may see: nil (JSON null, "Fewer than 5" in
+// the portal) when it is above zero with fewer than minAggregateShoppers
+// different shoppers behind it. Zero describes no one and is shown.
+func shownCount(count, shoppers int) *int {
+	if count > 0 && shoppers < minAggregateShoppers {
+		return nil
+	}
+	return &count
+}
+
+// shownPercent is part over whole as a whole percent (0 when whole is 0), and
+// nil when either count is withheld, since it would reveal it.
+func shownPercent(part, whole *int) *int {
+	if part == nil || whole == nil {
+		return nil
+	}
+	pct := 0
+	if *whole > 0 {
+		pct = *part * 100 / *whole
+	}
+	return &pct
+}
+
 // minIntelBrands is the fewest other brands whose deals category intel must
 // pool before it shows any total.
 const minIntelBrands = 2
@@ -324,20 +347,21 @@ func (s *Server) handleBrandDeposit(w http.ResponseWriter, r *http.Request) {
 			writeBadRequest(w, "Idempotency-Key is required")
 			return
 		}
-		// Claim the key first. A replay returns the session already made; a
-		// replay while the first is still talking to Stripe is a conflict.
-		res, err := s.db.Exec(`INSERT INTO brand_deposit_requests (brand_user_id, idem_key, amount_cents)
-			VALUES (?, ?, ?) ON CONFLICT DO NOTHING`, bs.BrandUserID, idemKey, req.AmountCents)
+		// Claim the key first. A replay of the same amount for the same deal
+		// returns the session already made; a replay while the first is still
+		// talking to Stripe, or for another amount or deal, is a conflict.
+		res, err := s.db.Exec(`INSERT INTO brand_deposit_requests (brand_user_id, idem_key, amount_cents, deal_id)
+			VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING`, bs.BrandUserID, idemKey, req.AmountCents, req.DealID)
 		if err != nil {
 			dbError(w, err, "Failed to start deposit")
 			return
 		}
 		if n, _ := res.RowsAffected(); n != 1 {
 			var url string
-			var amount int
-			s.db.QueryRow("SELECT checkout_url, amount_cents FROM brand_deposit_requests WHERE brand_user_id = ? AND idem_key = ?",
-				bs.BrandUserID, idemKey).Scan(&url, &amount)
-			if url == "" || amount != req.AmountCents {
+			var amount, dealID int
+			s.db.QueryRow("SELECT checkout_url, amount_cents, deal_id FROM brand_deposit_requests WHERE brand_user_id = ? AND idem_key = ?",
+				bs.BrandUserID, idemKey).Scan(&url, &amount, &dealID)
+			if url == "" || amount != req.AmountCents || dealID != req.DealID {
 				writeConflict(w, "This deposit is already in progress.")
 				return
 			}
@@ -354,7 +378,7 @@ func (s *Server) handleBrandDeposit(w http.ResponseWriter, r *http.Request) {
 		// Stripe returns to the brand portal, served at {APP_BASE_URL}/brand/
 		// (FIX_LIST 42). The Origin header is not trusted for this.
 		baseURL := s.brandPortalURL()
-		form := buildDepositCheckoutForm(bs.BrandUserID, req.AmountCents, baseURL, req.DealID)
+		form := buildDepositCheckoutForm(bs.BrandUserID, req.AmountCents, baseURL, req.DealID, idemKey)
 
 		httpReq, _ := http.NewRequest("POST", "https://api.stripe.com/v1/checkout/sessions", strings.NewReader(form.Encode()))
 		httpReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
@@ -381,7 +405,14 @@ func (s *Server) handleBrandDeposit(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-		s.db.Exec("UPDATE brand_deposit_requests SET checkout_url = ? WHERE brand_user_id = ? AND idem_key = ?", session.URL, bs.BrandUserID, idemKey)
+		// A session whose URL is not stored could not be replayed: release the
+		// claim and let the brand retry (Stripe's own key returns this session).
+		if _, err := s.db.Exec("UPDATE brand_deposit_requests SET checkout_url = ? WHERE brand_user_id = ? AND idem_key = ?", session.URL, bs.BrandUserID, idemKey); err != nil {
+			release()
+			log.Printf("[stripe] storing checkout session %s for brand user %s failed: %v", session.ID, bs.BrandUserID, err)
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to start deposit. Try again."})
+			return
+		}
 		log.Printf("[brand-portal] created Stripe checkout session %s for brand user %s (%d cents)", session.ID, bs.BrandUserID, req.AmountCents)
 		writeJSON(w, http.StatusOK, map[string]interface{}{
 			"checkout_url": session.URL,
@@ -414,6 +445,37 @@ func (s *Server) handleBrandDeposit(w http.ResponseWriter, r *http.Request) {
 		"message":      "Deposit processed",
 		"amount_cents": req.AmountCents,
 	})
+}
+
+// handleBrandDepositStatus is GET /brand/deposit-status?key=K: whether the
+// signed-in brand's deposit attempt K has been credited (Stripe's webhook
+// marks it), so the portal says "Payment received" only for that deposit.
+// Another brand's attempt is not found.
+func (s *Server) handleBrandDepositStatus(w http.ResponseWriter, r *http.Request) {
+	if !requireMethod(w, r, http.MethodGet) {
+		return
+	}
+	bs, ok := s.requireBrandSession(w, r)
+	if !ok {
+		return
+	}
+	key := strings.TrimSpace(r.URL.Query().Get("key"))
+	if key == "" || len(key) > 200 {
+		writeBadRequest(w, "key is required")
+		return
+	}
+	var amount, dealID int
+	var credited bool
+	if err := s.db.QueryRow(`SELECT amount_cents, deal_id, credited_at IS NOT NULL FROM brand_deposit_requests
+		WHERE brand_user_id = ? AND idem_key = ?`, bs.BrandUserID, key).Scan(&amount, &dealID, &credited); err != nil {
+		writeNotFound(w, "Deposit not found")
+		return
+	}
+	status := "pending"
+	if credited {
+		status = "credited"
+	}
+	writeJSON(w, http.StatusOK, map[string]interface{}{"status": status, "amount_cents": amount, "deal_id": dealID})
 }
 
 // =============================================================================
@@ -479,6 +541,7 @@ func (s *Server) handleStripeWebhook(w http.ResponseWriter, r *http.Request) {
 					BrandUserID string `json:"brand_user_id"`
 					Source      string `json:"source"`
 					DealID      string `json:"deal_id"`
+					DepositKey  string `json:"deposit_key"`
 				} `json:"metadata"`
 			} `json:"object"`
 		}
@@ -513,6 +576,16 @@ func (s *Server) handleStripeWebhook(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Could not record deposit"})
 			return
 		}
+		// Mark the portal's attempt credited (GET /brand/deposit-status). The
+		// credit above is idempotent, so a retry after a failure here lands it.
+		if key := pi.Object.Metadata.DepositKey; key != "" {
+			if _, err := s.db.Exec(`UPDATE brand_deposit_requests SET credited_at = COALESCE(credited_at, NOW())
+				WHERE brand_user_id = ? AND idem_key = ?`, brandUserID, key); err != nil {
+				log.Printf("[stripe] marking deposit attempt credited for payment_intent %s failed: %v", pi.Object.ID, err)
+				writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Could not record deposit"})
+				return
+			}
+		}
 	}
 
 	w.WriteHeader(http.StatusOK)
@@ -524,7 +597,11 @@ func (s *Server) handleStripeWebhook(w http.ResponseWriter, r *http.Request) {
 //
 // CLAUDE.md Revenue Rules: Stripe metadata MUST include source: "pennyai" on all
 // charges. Without it, attribution is broken for every deposit.
-func buildDepositCheckoutForm(brandUserID string, amountCents int, baseURL string, dealID int) url.Values {
+//
+// attempt is the deposit's idempotency key: the payment carries it
+// (deposit_key) so the webhook can mark that attempt credited, and Checkout
+// returns with it so the portal can wait for that deposit (deposit-status).
+func buildDepositCheckoutForm(brandUserID string, amountCents int, baseURL string, dealID int, attempt string) url.Values {
 	form := url.Values{}
 	form.Set("mode", "payment")
 	form.Set("line_items[0][price_data][currency]", "usd")
@@ -533,11 +610,17 @@ func buildDepositCheckoutForm(brandUserID string, amountCents int, baseURL strin
 	form.Set("line_items[0][quantity]", "1")
 	form.Set("payment_intent_data[metadata][brand_user_id]", brandUserID)
 	form.Set("payment_intent_data[metadata][source]", "pennyai")
+	back := ""
 	if dealID > 0 {
 		form.Set("payment_intent_data[metadata][deal_id]", strconv.Itoa(dealID))
+		back = "&deal_id=" + strconv.Itoa(dealID) // Checkout returns to that deal's page
 	}
-	form.Set("success_url", baseURL+"?deposit=success")
-	form.Set("cancel_url", baseURL+"?deposit=cancel")
+	if attempt != "" {
+		form.Set("payment_intent_data[metadata][deposit_key]", attempt)
+		back += "&attempt=" + url.QueryEscape(attempt)
+	}
+	form.Set("success_url", baseURL+"?deposit=success"+back)
+	form.Set("cancel_url", baseURL+"?deposit=cancel"+back)
 	return form
 }
 

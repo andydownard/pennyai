@@ -10,7 +10,7 @@ export default defineConfig({
     proxy: {
       // Only the brand API goes to Go; the portal's own pages under /brand/
       // are served by Vite.
-      '^/brand/(register|login|logout|me|verify|unsubscribe|dashboard|deals|category-intel|deal-performance|optimize|pricing-tiers|transactions|deposit|export|stripe-webhook|competitive-intel|category-alerts|category-report|subscription|feedback|logo)': 'http://localhost:8080',
+      '^/brand/(register|login|logout|me|verify|unsubscribe|dashboard|deals|category-intel|deal-performance|optimize|pricing-tiers|transactions|funding|statement|deposit|export|stripe-webhook|competitive-intel|category-alerts|category-report|subscription|feedback|logo)': 'http://localhost:8080',
       '/api': 'http://localhost:8080',
     },
   },

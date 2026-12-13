@@ -1820,12 +1820,13 @@ func TestOptimizeDeal_MissingBullets(t *testing.T) {
 		brandUserID)
 	dealID64, _ := result.LastInsertId()
 
-	// Add 15 swap events (offered + declined) to get past low-impression threshold
-	server.db.Exec("INSERT INTO users (id, phone) VALUES ('user-1', '+15551234567')")
-	server.db.Exec("UPDATE users SET penny_deals = 1") // Show sponsored deals on (raw test insert skips new-user init)
+	// Add 15 swap events (offered + declined) from five shoppers, three each,
+	// to get past the low-impression threshold and the five-shopper floor.
 	for i := 0; i < 15; i++ {
-		server.db.Exec("INSERT INTO swap_events (user_id, deal_id, action) VALUES ('user-1', ?, 'offered')", dealID64)
-		server.db.Exec("INSERT INTO swap_events (user_id, deal_id, action, decline_reason) VALUES ('user-1', ?, 'declined', 'price')", dealID64)
+		user := fmt.Sprintf("user-%d", i%5+1)
+		server.db.Exec("INSERT INTO users (id) VALUES (?) ON CONFLICT (id) DO NOTHING", user)
+		server.db.Exec("INSERT INTO swap_events (user_id, deal_id, action) VALUES (?, ?, 'offered')", user, dealID64)
+		server.db.Exec("INSERT INTO swap_events (user_id, deal_id, action, decline_reason) VALUES (?, ?, 'declined', 'price')", user, dealID64)
 	}
 
 	rr := doRequest(server.handleOptimizeDeal, "GET",

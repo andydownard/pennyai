@@ -324,29 +324,26 @@ func TestBrandPortal_DashboardDaysFilter(t *testing.T) {
 	var dealID int
 	server.db.QueryRow("SELECT id FROM brand_deals WHERE brand_user_id = ?", brandUserID).Scan(&dealID)
 
-	// Insert swap events: 1 recent (today) and 1 old (60 days ago)
-	server.db.Exec("INSERT INTO users (id, phone) VALUES ('user-999', '5559999999')")
-	server.db.Exec("INSERT INTO list_items (id, user_id, name) VALUES (999, 'user-999', 'Test Item')")
-	server.db.Exec(`INSERT INTO swap_events (user_id, deal_id, item_id, action, created_at)
-		VALUES ('user-999', ?, 999, 'offered', datetime('now'))`, dealID)
-	server.db.Exec(`INSERT INTO swap_events (user_id, deal_id, item_id, action, created_at)
-		VALUES ('user-999', ?, 999, 'offered', datetime('now', '-60 days'))`, dealID)
+	// Offers from five shoppers today and one 60 days ago (counts need five
+	// different shoppers behind them to show; brand_floor_test.go).
+	floorEvents(t, server, dealID, "offered", "datetime('now')", floorShoppers("dd", 5)...)
+	floorEvents(t, server, dealID, "offered", "datetime('now', '-60 days')", "dd-old")
 
-	// Without filter: should see both
+	// Without filter: should see all six
 	rr := doRequest(server.handleBrandDashboard, "GET", "/brand/dashboard", nil, []*http.Cookie{cookie})
 	body := parseJSON(rr)
-	if body["total_swaps"].(float64) != 2 {
-		t.Errorf("no filter: expected 2 total_swaps, got %v", body["total_swaps"])
+	if body["total_swaps"] != float64(6) {
+		t.Errorf("no filter: expected 6 total_swaps, got %v", body["total_swaps"])
 	}
 
-	// With ?days=7: should see only the recent one
+	// With ?days=7: should see only the five recent ones
 	req := httptest.NewRequest("GET", "/brand/dashboard?days=7", nil)
 	req.AddCookie(cookie)
 	rrFiltered := httptest.NewRecorder()
 	server.handleBrandDashboard(rrFiltered, req)
 	filteredBody := parseJSON(rrFiltered)
-	if filteredBody["total_swaps"].(float64) != 1 {
-		t.Errorf("days=7 filter: expected 1 total_swaps, got %v", filteredBody["total_swaps"])
+	if filteredBody["total_swaps"] != float64(5) {
+		t.Errorf("days=7 filter: expected 5 total_swaps, got %v", filteredBody["total_swaps"])
 	}
 }
 
@@ -1133,12 +1130,12 @@ func TestBrandDigest_HTMLGeneration(t *testing.T) {
 	data := brandDigestData{
 		CompanyName:        "Hunts",
 		WeekLabel:          "Mar 1 – Mar 8, 2026",
-		TotalOffered:       50,
-		TotalAccepted:      20,
-		AcceptRate:         40,
+		TotalOffered:       intRef(50),
+		TotalAccepted:      intRef(20),
+		AcceptRate:         intRef(40),
 		SpentCentsThisWeek: 4000,
-		VerifiedPurchases:  10,
-		PendingClaims:      5,
+		VerifiedPurchases:  intRef(10),
+		PendingClaims:      intRef(5),
 		BalanceCents:       100000,
 		ActiveDeals:        3,
 		DashboardURL:       "https://brand.thrift.ly",
@@ -1242,11 +1239,14 @@ func TestDealPerformance_WithBrandAuth(t *testing.T) {
 	// Update deal to have the correct brand_user_id (createTestDeal may or may not set it)
 	server.db.Exec("UPDATE brand_deals SET brand_user_id = ? WHERE id = ?", brandUserID, dealID)
 
-	// Insert deal performance data
+	// Insert deal performance data, and the offers and declines of the five
+	// shoppers behind it (a day's count shows only with five; brand_floor_test.go).
 	today := time.Now().Format("2006-01-02")
 	server.db.Exec(`INSERT INTO deal_performance_daily
 		(deal_id, date, impressions, accepts, declines, revenue_cents, verified_count)
 		VALUES (?, ?, 50, 20, 10, 1500, 5)`, dealID, today)
+	floorEvents(t, server, dealID, "offered", "NOW()", floorShoppers("dp", 5)...)
+	floorEvents(t, server, dealID, "declined", "NOW()", floorShoppers("dp", 5)...)
 
 	rr := doRequest(server.handleBrandDealPerformance, "GET",
 		fmt.Sprintf("/brand/deal-performance/%d", dealID), nil, []*http.Cookie{brandCookie})
@@ -3474,7 +3474,7 @@ func TestBrandFeedback_MethodNotAllowed(t *testing.T) {
 // Rules require source: "pennyai" on all charges. The Checkout Session set only
 // brand_user_id, so attribution was broken for every real deposit.
 func TestBrandPortal_DepositCheckoutFormCarriesSourceMetadata(t *testing.T) {
-	form := buildDepositCheckoutForm("42", 25000, "https://brands.groflo.io", 0)
+	form := buildDepositCheckoutForm("42", 25000, "https://brands.groflo.io", 0, "")
 
 	if got := form.Get("payment_intent_data[metadata][source]"); got != "pennyai" {
 		t.Errorf("payment_intent_data[metadata][source] = %q, want \"pennyai\"", got)

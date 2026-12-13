@@ -177,6 +177,9 @@ func (s *Server) requireBrandSession(w http.ResponseWriter, r *http.Request) (Br
 		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "Session expired"})
 		return BrandSession{}, false
 	}
+	// Name the brand this reply is for, so the portal drops it if another
+	// brand has signed in on this browser since (PR 171 review).
+	w.Header().Set("X-Groflo-Brand", bs.BrandUserID)
 	return bs, true
 }
 

@@ -131,28 +131,69 @@ func (s *Server) handleBrandDealPerformance(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
+	// Each day's counts show only with five different shoppers behind them
+	// (shownCount); the day's fees are one per acceptance, so they are
+	// withheld with the acceptances.
 	type perfRow struct {
 		Date          string `json:"date"`
-		Impressions   int    `json:"impressions"`
-		Accepts       int    `json:"accepts"`
-		Declines      int    `json:"declines"`
-		RevenueCents  int    `json:"revenue_cents"`
-		VerifiedCount int    `json:"verified_count"`
+		Impressions   *int   `json:"impressions"`
+		Accepts       *int   `json:"accepts"`
+		Declines      *int   `json:"declines"`
+		RevenueCents  *int   `json:"revenue_cents"`
+		VerifiedCount *int   `json:"verified_count"`
 	}
-
-	var results []perfRow
+	type dayCounts struct{ impressions, accepts, declines, revenue, verified int }
+	var dates []string
+	counts := map[string]dayCounts{}
 	for rows.Next() {
-		var p perfRow
-		if err := rows.Scan(&p.Date, &p.Impressions, &p.Accepts, &p.Declines, &p.RevenueCents, &p.VerifiedCount); err != nil {
+		var date string
+		var c dayCounts
+		if err := rows.Scan(&date, &c.impressions, &c.accepts, &c.declines, &c.revenue, &c.verified); err != nil {
 			log.Printf("[metrics] scan deal_performance_daily: %v", err)
 			continue
 		}
-		results = append(results, p)
+		dates = append(dates, date)
+		counts[date] = c
 	}
 	rows.Close()
 
-	if results == nil {
-		results = []perfRow{}
+	// Shoppers behind each day's offers and declines (one shopper may make
+	// several); an acceptance and a verified purchase are one shopper each.
+	// DATE() gives the same YYYY-MM-DD the daily job writes (pgcompat).
+	offeredBy, declinedBy := map[string]int{}, map[string]int{}
+	if sRows, err := s.db.Query(`
+		SELECT DATE(created_at),
+		       COUNT(DISTINCT CASE WHEN action = 'offered' THEN user_id END),
+		       COUNT(DISTINCT CASE WHEN action = 'declined' THEN user_id END)
+		FROM swap_events
+		WHERE deal_id = ? AND created_at >= NOW() - INTERVAL '32 days'
+		GROUP BY 1`, dealID); err == nil {
+		for sRows.Next() {
+			var day string
+			var o, d int
+			if sRows.Scan(&day, &o, &d) == nil {
+				offeredBy[day], declinedBy[day] = o, d
+			}
+		}
+		sRows.Close()
+	} else {
+		log.Printf("[metrics] shoppers per day for deal %d: %v", dealID, err)
+	}
+
+	results := []perfRow{}
+	for _, date := range dates {
+		c := counts[date]
+		p := perfRow{
+			Date:          date,
+			Impressions:   shownCount(c.impressions, offeredBy[date]),
+			Accepts:       shownCount(c.accepts, c.accepts),
+			Declines:      shownCount(c.declines, declinedBy[date]),
+			VerifiedCount: shownCount(c.verified, c.verified),
+		}
+		if p.Accepts != nil {
+			p.RevenueCents = &c.revenue
+		}
+		results = append(results, p)
 	}
 
 	writeJSON(w, http.StatusOK, map[string]interface{}{
@@ -498,8 +539,10 @@ func (s *Server) handleCategoryAlerts(w http.ResponseWriter, r *http.Request) {
 	`
 
 	if isBrandRequest && brandUserID != "" {
-		// Filter to categories where this brand has deals
-		query += ` WHERE ca.category_id IN (SELECT DISTINCT category_id FROM brand_deals WHERE brand_user_id = ?)`
+		// Only alerts about this brand's own deals. An alert names one brand and
+		// gives that brand's own rate, so a rival's alert, or a category-wide one
+		// that a single rival's volume can drive, is admin only (intel floor).
+		query += ` WHERE ca.brand <> '' AND (ca.brand, ca.category_id) IN (SELECT DISTINCT offer_brand, COALESCE(category_id, 0) FROM brand_deals WHERE brand_user_id = ?)`
 		queryArgs = append(queryArgs, brandUserID)
 	}
 
