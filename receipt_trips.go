@@ -118,18 +118,24 @@ func initReceiptTripSchema(db dbExecer) error {
 	// Fable re-check item 6, once: a claim written before the verified-line
 	// matcher (line_proof = 0) whose money has not moved is set aside as
 	// 'superseded', so it never pays on old proof and the new matcher can
-	// prove the acceptance again from its receipt. A claim whose rebate was
-	// paid, verified, issued or ended is left as it is. The marker insert and
-	// the update are one statement, so it runs exactly once.
+	// prove the acceptance again from its receipt (reproveSupersededClaims).
+	// A claim whose rebate was paid, verified, issued or ended is left as it
+	// is. Its receipt stops counting it. The marker insert, the update and
+	// the recount are one statement, so it runs exactly once.
 	if _, err := db.Exec(`WITH m AS (
 			INSERT INTO data_migrations (name) VALUES ('pr160_supersede_unsettled_legacy_claims')
-			ON CONFLICT DO NOTHING RETURNING name)
-		UPDATE swap_claims sc SET status = 'superseded'
-		WHERE EXISTS (SELECT 1 FROM m)
-		  AND sc.status = 'verified' AND sc.line_proof = 0
-		  AND NOT EXISTS (SELECT 1 FROM brand_transactions bt WHERE bt.swap_event_id = sc.swap_event_id AND bt.type = 'rebate_paid')
-		  AND NOT EXISTS (SELECT 1 FROM swap_rebates sr WHERE sr.swap_event_id = sc.swap_event_id
-		                  AND sr.status IN ('verified', 'issued', 'paid', 'ended'))`); err != nil {
+			ON CONFLICT DO NOTHING RETURNING name),
+		set_aside AS (
+			UPDATE swap_claims sc SET status = 'superseded'
+			WHERE EXISTS (SELECT 1 FROM m)
+			  AND sc.status = 'verified' AND sc.line_proof = 0
+			  AND NOT EXISTS (SELECT 1 FROM brand_transactions bt WHERE bt.swap_event_id = sc.swap_event_id AND bt.type = 'rebate_paid')
+			  AND NOT EXISTS (SELECT 1 FROM swap_rebates sr WHERE sr.swap_event_id = sc.swap_event_id
+			                  AND sr.status IN ('verified', 'issued', 'paid', 'ended'))
+			RETURNING sc.id, sc.receipt_id)
+		UPDATE receipts r SET swaps_verified = (SELECT COUNT(*) FROM swap_claims c
+			WHERE c.receipt_id = r.id AND c.status = 'verified' AND c.id NOT IN (SELECT id FROM set_aside))
+		WHERE r.id IN (SELECT receipt_id FROM set_aside)`); err != nil {
 		log.Printf("[schema] WARNING superseding legacy claims failed: %v", err)
 	}
 
@@ -746,6 +752,48 @@ func (s *Server) backfillOrphansFor(userID string) error {
 		return nil // nothing left: the deferred rollback drops the empty trip
 	}
 	return tx.Commit()
+}
+
+// reproveSupersededClaims reads again, once, every receipt holding a claim
+// the one-time migration set aside, with the verified-line matcher: a
+// receipt sent before the deploy proves its acceptance from its own line, or
+// puts the line in the shopper's check-item review, without a new photo
+// (the same photo would be answered as already read). Nothing pays without
+// a line that proves it. Marked done in data_migrations after the last one.
+func (s *Server) reproveSupersededClaims() {
+	const name = "pr160_reprove_superseded_claims"
+	var done int
+	if err := s.db.QueryRow("SELECT COUNT(*) FROM data_migrations WHERE name = ?", name).Scan(&done); err != nil || done > 0 {
+		return
+	}
+	rows, err := s.db.Query(`SELECT DISTINCT r.id, r.user_id FROM receipts r JOIN swap_claims sc ON sc.receipt_id = r.id
+		WHERE sc.status = 'superseded' ORDER BY r.id`)
+	if err != nil {
+		log.Printf("[trips] superseded claim lookup failed: %v", err)
+		return
+	}
+	type read struct {
+		id   int
+		user string
+	}
+	var receipts []read
+	for rows.Next() {
+		var r read
+		if rows.Scan(&r.id, &r.user) == nil {
+			receipts = append(receipts, r)
+		}
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		log.Printf("[trips] superseded claim lookup failed: %v", err)
+		return
+	}
+	for _, r := range receipts {
+		s.verifySwapPurchases(r.user, r.id)
+	}
+	if _, err := s.db.Exec("INSERT INTO data_migrations (name) VALUES (?) ON CONFLICT DO NOTHING", name); err != nil {
+		log.Printf("[trips] marking %s done failed: %v", name, err)
+	}
 }
 
 // tripVisibleTo reports whether userID may use tripID now.

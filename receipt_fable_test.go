@@ -498,6 +498,49 @@ func TestFable_MigrationSupersedesUnsettledLegacyClaimsOnce(t *testing.T) {
 	}
 }
 
+// 6, continued: a receipt sent before the deploy proves its acceptance
+// again from its own line, without a new photo (the same photo would be
+// answered as already read). The set-aside claim stops counting at once,
+// and the receipts are read again only once.
+func TestFable_SupersededClaimIsProvenAgainFromItsOwnReceipt(t *testing.T) {
+	f := newReceiptFixture(t)
+	legacy := func(dealID int) (int, int, int) {
+		ev := f.accept(t, f.userID, dealID)
+		f.pendingRebate(t, f.userID, ev, dealID)
+		receiptID := f.receipt(t, "", todayUTC())
+		f.line(t, receiptID, "BANANAS", 59)
+		line := f.line(t, receiptID, "OATLY OAT MILK", 400)
+		f.server.db.Exec(`INSERT INTO swap_claims (receipt_id, swap_event_id, deal_id, user_id, status, verified_at)
+			VALUES (?, ?, ?, ?, 'verified', NOW())`, receiptID, ev, dealID, f.userID)
+		f.server.db.Exec("UPDATE receipts SET swaps_verified = 1 WHERE id = ?", receiptID)
+		return ev, receiptID, line
+	}
+	ev, receiptID, line := legacy(f.deal(t, "Oatly", "Oat Milk", "", "fully_free", 1000))
+	f.server.db.Exec("DELETE FROM data_migrations WHERE name LIKE 'pr160_%'")
+	if err := initReceiptTripSchema(f.server.db); err != nil {
+		t.Fatal(err)
+	}
+	if n := f.count(t, "SELECT swaps_verified FROM receipts WHERE id = ?", receiptID); n != 0 {
+		t.Fatalf("the receipt still counts %d verified swaps after its claim was set aside", n)
+	}
+
+	f.server.reproveSupersededClaims()
+	if n := f.count(t, "SELECT COUNT(*) FROM swap_claims WHERE swap_event_id = ? AND status = 'verified' AND line_proof = 1 AND line_item_id = ?", ev, line); n != 1 {
+		t.Fatalf("the stored receipt proved the acceptance %d times by its line, want 1", n)
+	}
+	if n := f.count(t, "SELECT swaps_verified FROM receipts WHERE id = ?", receiptID); n != 1 {
+		t.Fatalf("swaps_verified = %d, want 1", n)
+	}
+
+	// Once: a claim set aside later is not read again by a reboot.
+	laterEv, _, _ := legacy(f.deal(t, "Oatly", "Oat Milk", "", "fully_free", 1000))
+	f.server.db.Exec("UPDATE swap_claims SET status = 'superseded' WHERE swap_event_id = ?", laterEv)
+	f.server.reproveSupersededClaims()
+	if n := f.count(t, "SELECT COUNT(*) FROM swap_claims WHERE swap_event_id = ? AND status = 'verified'", laterEv); n != 0 {
+		t.Fatalf("the receipts were read again on a later boot (%d claims)", n)
+	}
+}
+
 // Gemini item 6 end to end: an on-time receipt waiting in review keeps the
 // hold past the deadline, and the shopper's yes within that day settles from it.
 func TestFable_ReviewYesWithinADayOfDeadlineSettlesFromHold(t *testing.T) {

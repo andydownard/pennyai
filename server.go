@@ -365,8 +365,12 @@ func main() {
 
 	// Release fully_free budget reservations older than 24 hours (REB-10).
 	server.startFullyFreeReservationSweep()
-	// Acceptances cleared before trips existed get one (deploy boundary).
-	safeGo("backfillOrphanAcceptances", server.backfillOrphanAcceptances)
+	// Deploy boundary (PR 160): acceptances cleared before trips existed get
+	// one, and receipts whose old claims were set aside are read again.
+	safeGo("receiptTripsDeploy", func() {
+		server.backfillOrphanAcceptances()
+		server.reproveSupersededClaims()
+	})
 	server.startLedgerHoldSweep()
 
 	// Household nudges: "added N items" once a member's burst of adds settles.
