@@ -261,3 +261,24 @@ func TestPayout_WaitingOnBrandFunding(t *testing.T) {
 		t.Errorf("admin payable list: got %v, want none", list)
 	}
 }
+
+// A receipt already in (claim pending) is 'checking': Coming, but not
+// "needs a receipt", in the same one-query earnings answer (PR 159 #5).
+func TestPayout_ReceiptInIsChecking(t *testing.T) {
+	server := newTestServer(t)
+	cookie, userID := loginUser(t, server, "5557300058")
+	in := reb7SeedRebate(t, server, userID, 200, "pending", "")
+	seedPayoutClaim(t, server, in, "pending", "+30 days", "")
+	reb7SeedRebate(t, server, userID, 80, "pending", "")
+
+	e := payEarnings(t, server, cookie)
+	if payNum(e, "needs_receipt_cents") != 80 || payNum(e, "coming_cents") != 280 {
+		t.Errorf("needs_receipt %v coming %v, want 80 and 280", e["needs_receipt_cents"], e["coming_cents"])
+	}
+	for _, raw := range e["transactions"].([]interface{}) {
+		tx := raw.(map[string]interface{})
+		if int64(tx["id"].(float64)) == in && tx["state"] != "checking" {
+			t.Errorf("receipt in: state %v, want checking", tx["state"])
+		}
+	}
+}

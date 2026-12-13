@@ -180,6 +180,14 @@ describe('EarningsScreen (Balance)', () => {
     expect(vi.mocked(fetchAction).mock.calls.some(c => c[0] === '/api/earnings/cashout')).toBe(false)
   })
 
+  it('a rebate whose receipt is in asks for nothing more', async () => {
+    load({ transactions: [tx(1, 'checking', 200)], coming_cents: 200 })
+    expect(await screen.findByText('Receipt in · Penny is checking it')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Add receipt' })).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: /eggs 1, \$2.00, Coming/ }))
+    expect(within(screen.getByRole('dialog')).getByText('No action needed.')).toBeInTheDocument()
+  })
+
   it('a rebate waiting on the brand promises no date', async () => {
     load({ transactions: [tx(1, 'waiting_funding', 300)], coming_cents: 300 })
     expect(await screen.findByText('Checked · Waiting on the brand')).toBeInTheDocument()

@@ -176,13 +176,17 @@ test.describe('Trip summary', () => {
   })
 })
 
-test.describe('Confetti on list completion (guard: it stays)', () => {
-  test('checking off the last item on the list still shows confetti', async ({ page }) => {
+// One interruption at a time on Home (owner decision, prototype v2): finishing
+// the list is said in Penny's line. No confetti, no overlay.
+test.describe('List completion is Penny\'s line only', () => {
+  test('checking off the last item shows no confetti and no overlay', async ({ page }) => {
     await login(page)
     await addItemViaAPI(page, { name: 'Milk' })
     await page.reload()
     await expect(page.getByText('Milk', { exact: true })).toBeVisible({ timeout: 10_000 })
     await page.getByRole('button', { name: 'Check off Milk' }).click()
-    await expect(confetti(page).first()).toBeAttached({ timeout: 5_000 })
+    await expect(page.getByRole('button', { name: 'Clear checked items' })).toBeVisible({ timeout: 10_000 })
+    expect(await confetti(page).count()).toBe(0)
+    await expect(page.getByText("You're done!", { exact: false })).toHaveCount(0)
   })
 })

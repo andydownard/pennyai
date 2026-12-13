@@ -11,7 +11,7 @@ import { FONT, FONT_BASE, FONT_LG, FONT_2XL, Z_MODAL, buttons, layout, text } fr
 // after an admin confirmed the Venmo transfer. The first Cash out asks for the
 // Venmo username; later ones use the saved one.
 
-type RebateState = 'needs_receipt' | 'checked' | 'waiting_funding' | 'available' | 'sending' | 'paid' | 'ended'
+type RebateState = 'needs_receipt' | 'checking' | 'checked' | 'waiting_funding' | 'available' | 'sending' | 'paid' | 'ended'
 
 interface EarningTransaction {
   id: number
@@ -102,6 +102,7 @@ function stateOf(tx: EarningTransaction): RebateState {
 const BADGE: Record<RebateState, { label: string; variant: 'neutral' | 'info' | 'success' }> = {
   needs_receipt: { label: 'Coming', variant: 'neutral' },
   waiting_funding: { label: 'Coming', variant: 'neutral' },
+  checking: { label: 'Coming', variant: 'neutral' },
   checked: { label: 'Coming', variant: 'neutral' },
   available: { label: 'Available', variant: 'info' },
   sending: { label: 'Sending', variant: 'neutral' },
@@ -337,6 +338,7 @@ export function EarningsScreen({ onViewReceipts, onGoToList, onEarningsLoaded }:
       case 'needs_receipt': return t.receipt_due ? `Needs a receipt by ${formatDay(t.receipt_due)}` : 'Needs a receipt'
       case 'checked': return t.available_on ? `Checked · Available ${formatDay(t.available_on)}` : 'Checked'
       case 'waiting_funding': return 'Checked · Waiting on the brand'
+      case 'checking': return 'Receipt in · Penny is checking it'
       case 'available': return 'Ready to send'
       case 'sending': return t.sent_to ? `Sending to @${t.sent_to}` : 'Sending'
       case 'paid': return [formatDay(t.paid_at), t.sent_to ? `Sent to @${t.sent_to}` : 'Sent'].filter(Boolean).join(' · ')
@@ -556,6 +558,8 @@ function DetailNext({ tx, state, cashLabel, cashOpen, onCash, onAddReceipt, onUp
               </button>}
         </>
       )
+    case 'checking':
+      return <><div style={text.body}>Your receipt is in. Penny is checking it.</div>{none}</>
     case 'waiting_funding':
       return <><div style={text.body}>Penny checked your receipt. We are waiting on the brand's payment, so there is no date yet.</div>{none}</>
     case 'checked':

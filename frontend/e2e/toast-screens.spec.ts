@@ -59,7 +59,7 @@ test.describe('Toasts show on the screens that drew none', () => {
   test('Balance: a message raised a moment earlier is still there when the screen opens', async ({ page }) => {
     await page.route('**/auth/logout', route => route.abort())
     await signOutViaMenu(page) // fails on Home; Penny's bar says so
-    await page.getByRole('button', { name: /^View savings/ }).click()
+    await page.getByRole('button', { name: /^View balance/ }).click()
     await expect(page).toHaveURL(/\/earnings$/)
     await expect(page.getByText('Balance', { exact: true }).first()).toBeVisible() // the page title (was "Savings")
     await expect(page.getByRole('alert').filter({ hasText: SIGN_OUT_FAILED })).toBeVisible()

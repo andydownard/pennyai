@@ -139,6 +139,7 @@ type ParseResponse struct {
 	SavedLists           []SavedListSummary    `json:"saved_lists,omitempty"`
 	PendingSwap          *PendingSwap          `json:"pending_swap,omitempty"`
 	SwapCreditsCents     int                   `json:"swap_credits_cents,omitempty"`
+	ReceiptBy            string                `json:"receipt_by,omitempty"` // swap accept: when the receipt must be in (RFC 3339)
 	DuplicateWarnings    []DuplicateWarning    `json:"duplicate_warnings,omitempty"`
 }
 
@@ -290,6 +291,8 @@ type PendingSwap struct {
 	OfferUnitPrice     string `json:"offer_unit_price"`
 	OriginalUnitPrice  string `json:"original_unit_price"`
 	SavingsPercent     int    `json:"savings_percent"`
+	// ReceiptBy is when the receipt must be in (RFC 3339), for "Add it by ...".
+	ReceiptBy          string `json:"receipt_by,omitempty"`
 	// Why panel
 	WhyBullets      []string `json:"why_bullets"`
 	AllergenWarning string   `json:"allergen_warning,omitempty"`
@@ -355,9 +358,13 @@ type EarningsResponse struct {
 	PendingCents      int                  `json:"pending_cents"`
 	PaidCents         int                  `json:"paid_cents"`
 	DisplayAmount     string               `json:"display_amount"`
-	AvailableCents    int                  `json:"available_cents"`
-	ComingCents       int                  `json:"coming_cents"`
-	NeedsReceiptCents int                  `json:"needs_receipt_cents"`
+	// AvailableCents is proven money past its hold, in no payout and not yet
+	// paid (payableRebateSQL). The Home header shows only this number.
+	AvailableCents int `json:"available_cents"`
+	ComingCents    int `json:"coming_cents"`
+	// NeedsReceiptCents is accepted swaps still waiting for a receipt (no
+	// receipt claim in yet). The receipt reminder uses only this.
+	NeedsReceiptCents int `json:"needs_receipt_cents"`
 	SendingCents      int                  `json:"sending_cents"`
 	VenmoUsername     string               `json:"venmo_username"`
 	CashoutEnabled    bool                 `json:"cashout_enabled"` // SHOPPER_CASHOUT_ENABLED=1

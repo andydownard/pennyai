@@ -76,6 +76,8 @@ func (s *Server) handleEarnings(w http.ResponseWriter, r *http.Request) {
 		       ` + inWindow + `,
 		       ` + rebateAvailableOnSQL + `,
 		       COALESCE((` + rebateAvailableOnSQL + `) <= NOW(), FALSE),
+		       EXISTS (SELECT 1 FROM swap_claims sc WHERE sc.swap_event_id = sr.swap_event_id
+		               AND sc.user_id = sr.user_id AND sc.status IN ('pending', 'verified')),
 		       sr.reserved_until, sr.payout_id, COALESCE(p.venmo_username, ''), p.settled_at
 		FROM swap_rebates sr
 		JOIN brand_deals bd ON bd.id = sr.deal_id
@@ -104,18 +106,19 @@ func (s *Server) handleEarnings(w http.ResponseWriter, r *http.Request) {
 
 	for rows.Next() {
 		var t EarningTransaction
-		var payable, listed, holdOver bool
+		var payable, listed, holdOver, receiptIn bool
 		var availableOn, receiptDue, settledAt sql.NullString
 		var payoutID sql.NullInt64
 		if err := rows.Scan(&t.ID, &t.OfferBrand, &t.OfferProduct, &t.CompetitorProduct,
 			&t.OriginalItemName, &t.AmountCents, &t.Status, &t.CreatedAt, &t.AttachmentPath,
 			&t.VerifiedAmountCents, &t.VerifiedAt, &t.DealType,
-			&payable, &listed, &availableOn, &holdOver, &receiptDue, &payoutID, &t.SentTo, &settledAt); err != nil {
-			log.Printf("[earnings] scan error: %v", err)
-			continue
+			&payable, &listed, &availableOn, &holdOver, &receiptIn, &receiptDue, &payoutID, &t.SentTo, &settledAt); err != nil {
+			// A failed read is an error, never a $0.00 the header would show as true.
+			dbError(w, err, "Failed to load earnings")
+			return
 		}
 		t.PayoutID = payoutID.Int64
-		t.State = rebateState(t.Status, payable, availableOn.Valid, holdOver)
+		t.State = rebateState(t.Status, payable, availableOn.Valid, holdOver, receiptIn)
 		switch t.State {
 		case "checked":
 			t.AvailableOn = availableOn.String
@@ -139,7 +142,7 @@ func (s *Server) handleEarnings(w http.ResponseWriter, r *http.Request) {
 		case "needs_receipt":
 			resp.NeedsReceiptCents += t.AmountCents
 			resp.ComingCents += t.AmountCents
-		case "checked", "waiting_funding":
+		case "checking", "checked", "waiting_funding":
 			resp.ComingCents += t.AmountCents
 		case "available":
 			resp.AvailableCents += t.AmountCents
@@ -149,7 +152,7 @@ func (s *Server) handleEarnings(w http.ResponseWriter, r *http.Request) {
 		if listed {
 			resp.TotalCents += t.AmountCents
 			switch t.State {
-			case "needs_receipt", "checked", "waiting_funding":
+			case "needs_receipt", "checking", "checked", "waiting_funding":
 				resp.PendingCents += t.AmountCents
 			case "paid":
 				// Only a confirmed transfer is Paid (row 46: issued is not paid).
@@ -158,7 +161,8 @@ func (s *Server) handleEarnings(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if err := rows.Err(); err != nil {
-		log.Printf("[earnings] row iteration error: %v", err)
+		dbError(w, err, "Failed to load earnings")
+		return
 	}
 
 	if err := s.db.QueryRow("SELECT COALESCE(venmo_username,'') FROM users WHERE id = ?", session.UserID).Scan(&resp.VenmoUsername); err != nil && err != sql.ErrNoRows {
@@ -179,10 +183,11 @@ const earningsListMax = 200
 // needs_receipt (coming, the shopper must add a receipt), checked (coming,
 // the receipt proved it; no action needed until available_on), available
 // (due and in no payout), sending (in a payout not yet confirmed), paid
-// (the transfer was confirmed), ended (no rebate), or waiting_funding
-// (coming: proven and past its hold, but the brand has not funded it yet, so
-// no date is promised).
-func rebateState(status string, payable, proven, holdOver bool) string {
+// (the transfer was confirmed), ended (no rebate), waiting_funding (coming:
+// proven and past its hold, but the brand has not funded it yet, so no date
+// is promised), or checking (coming: a receipt is in and Penny is checking
+// it, so no receipt is needed).
+func rebateState(status string, payable, proven, holdOver, receiptIn bool) string {
 	switch {
 	case status == "ended":
 		return "ended"
@@ -196,6 +201,8 @@ func rebateState(status string, payable, proven, holdOver bool) string {
 		return "waiting_funding"
 	case status == "verified" || (status == "pending" && proven):
 		return "checked"
+	case receiptIn:
+		return "checking"
 	default:
 		return "needs_receipt"
 	}
