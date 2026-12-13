@@ -3,8 +3,8 @@ import { PennyAvatar } from './PennyAvatar'
 import { FONT, FONT_2XS, FONT_XS, FONT_MD, layout, buttons as btnUtils } from '../styles'
 import { haptic } from '../haptics'
 
-// Auto-submit debounce delay in ms
-const AUTO_SUBMIT_DELAY = 1500
+// Auto-submit debounce delay in ms. Long enough for one-handed typing (FIX_LIST row 43).
+const AUTO_SUBMIT_DELAY = 3000
 
 // SVG circle circumference for the progress ring (r=15)
 const RING_CIRCUMFERENCE = 2 * Math.PI * 15 // ~94.25
@@ -42,9 +42,11 @@ if (typeof document !== 'undefined' && !document.getElementById('penny-autosubmi
 
 /**
  * Returns true if the input looks like a simple grocery item that can be auto-submitted.
- * Heuristic: 1-4 words, no question marks, doesn't start with a command verb.
+ * Heuristic: a finished word (the text ends in a space, so a pause mid-word never sends),
+ * 1-4 words, no question marks, doesn't start with a command verb.
  */
 function looksLikeSimpleItem(text: string): boolean {
+  if (!/\s$/.test(text)) return false
   const trimmed = text.trim()
   if (!trimmed) return false
   // No question marks anywhere
