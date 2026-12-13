@@ -1,7 +1,9 @@
 import { useState, useEffect, useCallback } from 'react'
-import { FONT, FONT_2XS, FONT_XS, FONT_SM, layout, buttons, text } from '../styles'
+import { createPortal } from 'react-dom'
+import { FONT, FONT_XS, FONT_SM, layout, buttons, text } from '../styles'
 import { BrandLogo } from './BrandLogo'
-import { getCachedVariant, getVariant, trackEvent } from '../ab'
+import { BottomSheet } from './BottomSheet'
+import { trackEvent } from '../ab'
 import type { DealType } from '../types'
 
 // Matches the expanded PendingSwap from the backend
@@ -18,6 +20,7 @@ export interface SwapOffer {
   original_size: string
   offer_unit_price: string
   original_unit_price: string
+  /** Above 0 only when the offer's unit price is lower (server-computed). */
   savings_percent: number
   why_bullets: string[] | null
   allergen_warning?: string
@@ -27,61 +30,66 @@ export interface SwapOffer {
   trial_size?: string
   campaign_tag?: string
   ends_at?: string
+  max_rebate_cents?: number
+  /** When the receipt must be in (RFC 3339). */
+  receipt_by?: string
 }
 
 interface SwapCardProps {
   swap: SwapOffer
+  /** The list item this offer would replace, for "Why this?". */
+  itemName?: string
   /** The card spins and stays inactive until this settles (a rejection makes it tappable again). */
   onAccept: (dealId: number, itemId: number) => void | Promise<void>
   onDecline: (dealId: number, itemId: number) => void
+  onTurnOffSponsored?: () => void
 }
 
 const prefersReducedMotion = () =>
   typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
 
-function formatPrice(cents: number): string {
+export function formatPrice(cents: number): string {
   return `$${(cents / 100).toFixed(2)}`
 }
 
-export function SwapCard({ swap, onAccept, onDecline }: SwapCardProps) {
-  const [whyExpanded, setWhyExpanded] = useState(true)
-  const [animState, setAnimState] = useState<'idle' | 'accepting' | 'dismissing'>('idle')
-  const [ctaVariant, setCtaVariant] = useState(() => getCachedVariant('swap_cta_copy'))
+/** The most the shopper can get back: the fully free cap, else the deal's rebate. */
+export function rebateCents(swap: SwapOffer): number {
+  if (swap.deal_type === 'fully_free' && (swap.max_rebate_cents || 0) > 0) return swap.max_rebate_cents || 0
+  return swap.discount_cents || 0
+}
 
-  // Load A/B variant for CTA copy
-  useEffect(() => {
-    if (!ctaVariant) getVariant('swap_cta_copy').then(v => setCtaVariant(v || 'try_it'))
-  }, [])
+/**
+ * The deadline in the shopper's local time: "Sat, Dec 19", plus the time
+ * ("Sat, Dec 19 at 3:00 PM") when it is under two days away, as a 24-hour
+ * window is. '' when there is no usable date.
+ */
+export function formatReceiptBy(iso?: string, now: Date = new Date()): string {
+  if (!iso) return ''
+  const d = new Date(iso)
+  if (isNaN(d.getTime())) return ''
+  const day = d.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' })
+  if (d.getTime() - now.getTime() >= 48 * 3600 * 1000) return day
+  return `${day} at ${d.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })}`
+}
+
+export function SwapCard({ swap, itemName, onAccept, onDecline, onTurnOffSponsored }: SwapCardProps) {
+  const [whyOpen, setWhyOpen] = useState(false)
+  const [animState, setAnimState] = useState<'idle' | 'accepting' | 'dismissing'>('idle')
 
   const dealType = swap.deal_type || 'sku_swap'
   const isBogo = dealType === 'bogo'
   const isTrial = dealType === 'trial'
-  const isSeasonal = dealType === 'seasonal'
-
-  const hasPriceData = swap.offer_price_cents > 0
-  const hasOriginalPrice = swap.original_price_cents > 0
-  const hasUnitPrice = !!swap.offer_unit_price
-  const hasOriginalUnitPrice = !!swap.original_unit_price
-  const hasWhyBullets = swap.why_bullets && swap.why_bullets.length > 0
-  const hasSize = !!swap.offer_size
-  const hasAllergen = !!swap.allergen_warning
-
-  // Seasonal deadline
-  const deadlineText = isSeasonal && swap.ends_at ? (() => {
-    const end = new Date(swap.ends_at)
-    const now = new Date()
-    const daysLeft = Math.ceil((end.getTime() - now.getTime()) / (1000 * 60 * 60 * 24))
-    if (daysLeft <= 0) return 'Last day!'
-    if (daysLeft <= 3) return `${daysLeft} day${daysLeft === 1 ? '' : 's'} left!`
-    return `Ends ${end.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}`
-  })() : null
+  const brand = swap.offer_brand
+  const original = swap.competitor_product || itemName || 'This item'
+  const backCents = rebateCents(swap)
+  const receiptBy = formatReceiptBy(swap.receipt_by)
 
   const handleAccept = useCallback((e: React.MouseEvent) => {
     e.stopPropagation()
     if (animState !== 'idle') return
     trackEvent('swap_cta_copy', 'swap_accepted', 1)
     setAnimState('accepting')
-  }, [animState, swap.deal_id, swap.item_id])
+  }, [animState])
 
   const handleDecline = useCallback((e: React.MouseEvent) => {
     e.stopPropagation()
@@ -95,7 +103,6 @@ export function SwapCard({ swap, onAccept, onDecline }: SwapCardProps) {
   }, [animState, onDecline, swap.deal_id, swap.item_id])
 
   // Animation completion — only re-run when animState changes.
-  // Capture dealId/itemId/callbacks at effect time to avoid re-triggering on parent re-renders.
   useEffect(() => {
     if (animState === 'accepting') {
       // Stay in 'accepting' (spinner, inactive) until the accept has settled.
@@ -113,18 +120,22 @@ export function SwapCard({ swap, onAccept, onDecline }: SwapCardProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [animState])
 
-  // Build price line: "20oz · $4.49 ($0.22/oz)"
-  const offerPriceLine = hasPriceData
-    ? [hasSize && swap.offer_size, formatPrice(swap.offer_price_cents), hasUnitPrice && `(${swap.offer_unit_price})`]
-        .filter(Boolean).join(' · ').replace(' · (', ' (')
-    : null
+  const name = isBogo
+    ? `${brand} ${swap.offer_product}, ${swap.quantity_offered || 2} for 1`
+    : isTrial && swap.trial_product_name
+      ? `Free: ${brand} ${swap.trial_product_name}`
+      : `${brand} ${swap.offer_product}`
+  // A free trial is added beside the shopper's item, never "instead of" it.
+  const sizeLine = isTrial ? '' : [swap.offer_size, swap.competitor_product && `instead of ${swap.competitor_product}`].filter(Boolean).join(' · ')
+  const actionLabel = isTrial ? 'Add free trial' : 'Swap'
+  const actionName = isTrial ? `Add free trial: ${brand} ${swap.trial_product_name || swap.offer_product}` : `Swap to ${brand} ${swap.offer_product}`
 
-  // Build comparison line: "vs. Tide · 92 oz · $11.97 ($0.13/oz)"
-  const competitorLabel = swap.competitor_product || 'yours'
-  const originalPriceLine = hasOriginalPrice
-    ? [`vs. ${competitorLabel}`, swap.original_size || null, formatPrice(swap.original_price_cents), hasOriginalUnitPrice && `(${swap.original_unit_price})`]
-        .filter(Boolean).join(' · ').replace(' · (', ' (')
-    : null
+  // "Pay $4.49 at the store. Up to $0.80 back after Penny checks your receipt. Add it by Fri, Dec 19."
+  const priceLine = [
+    swap.offer_price_cents > 0 && `Pay ${formatPrice(swap.offer_price_cents)} at the store.`,
+    backCents > 0 && `Up to ${formatPrice(backCents)} back after Penny checks your receipt.`,
+    backCents > 0 && receiptBy && `Add it by ${receiptBy}.`,
+  ].filter(Boolean).join(' ')
 
   return (
     <div
@@ -141,187 +152,52 @@ export function SwapCard({ swap, onAccept, onDecline }: SwapCardProps) {
         ...(animState === 'accepting' ? { backgroundColor: 'color-mix(in srgb, var(--brand) 8%, transparent)' } : {}),
       }}
     >
-      {/* Brand Partner disclosure + deal type badge */}
-      <div style={{
-        ...layout.rowGap,
-        padding: '8px 12px 0 12px',
-      }}>
-        <span style={{
-          fontFamily: FONT,
-          fontSize: '0.6875rem',
-          fontWeight: 500,
-          color: 'var(--text-secondary)',
-          letterSpacing: '0.3px',
-          textTransform: 'uppercase' as const,
-        }}>
-          Brand Partner
-        </span>
-        {isBogo && (
-          <span style={{
-            fontFamily: FONT, fontSize: '0.625rem', fontWeight: 700,
-            color: '#fff', backgroundColor: 'var(--warning)',
-            padding: '2px 6px', borderRadius: '4px',
-            letterSpacing: '0.3px', textTransform: 'uppercase' as const,
-          }}>2x</span>
-        )}
-        {isTrial && (
-          <span style={{
-            fontFamily: FONT, fontSize: '0.625rem', fontWeight: 700,
-            color: '#fff', backgroundColor: 'var(--success)',
-            padding: '2px 6px', borderRadius: '4px',
-            letterSpacing: '0.3px', textTransform: 'uppercase' as const,
-          }}>Free Trial</span>
-        )}
-        {deadlineText && (
-          <span style={{
-            fontFamily: FONT, fontSize: '0.625rem', fontWeight: 700,
-            color: '#fff', backgroundColor: 'var(--error)',
-            padding: '2px 6px', borderRadius: '4px',
-            letterSpacing: '0.3px',
-          }}>{deadlineText}</span>
-        )}
-        {swap.discount_cents > 0 && (
-          <span style={{ marginLeft: 'auto', display: 'flex', flexDirection: 'column', alignItems: 'flex-end' }}>
-            <span style={{ fontFamily: FONT, fontSize: '1.5rem', fontWeight: 600, color: 'var(--brand)', lineHeight: 1.1, fontVariantNumeric: 'tabular-nums' }}>
-              {formatPrice(swap.discount_cents)}
-            </span>
-            <span style={{ ...text.caption }}>you save</span>
-          </span>
-        )}
-      </div>
-
-      {/* Card content */}
       <div style={{ padding: '8px 12px 12px 12px' }}>
-        {/* Product row: logo + info */}
-        <div style={{ display: 'flex', alignItems: 'flex-start', gap: '10px' }}>
-          <BrandLogo brand={swap.offer_brand} size={52} />
-          <div style={{ flex: 1, minWidth: 0 }}>
-            {/* Product name */}
-            <div style={{
-              ...text.body,
-              fontWeight: 600,
-              lineHeight: 1.3,
-            }}>
-              {isBogo
-                ? `${swap.offer_brand} ${swap.offer_product} — Get ${swap.quantity_offered || 2} for 1`
-                : isTrial && swap.trial_product_name
-                  ? `Free: ${swap.offer_brand} ${swap.trial_product_name}`
-                  : `${swap.offer_brand} ${swap.offer_product}`
-              }
-            </div>
+        {/* Disclosure first: a paid swap always says so (FIX_LIST 13). */}
+        <div style={{ ...layout.row, gap: '6px' }}>
+          <span style={{ ...text.caption, fontWeight: 600 }}>Sponsored · {brand}</span>
+          <button
+            type="button"
+            onClick={e => { e.stopPropagation(); setWhyOpen(true) }}
+            style={{
+              ...buttons.reset, minHeight: '44px', margin: '-12px 0 -12px auto',
+              color: 'var(--brand)', fontFamily: FONT, fontSize: FONT_SM, fontWeight: 600,
+            }}
+          >Why this?</button>
+        </div>
+
+        <div style={{ display: 'flex', alignItems: 'flex-start', gap: '10px', marginTop: '6px' }}>
+          <BrandLogo brand={brand} size={52} />
+          <div style={{ ...layout.column, flex: 1, minWidth: 0, gap: '2px' }}>
+            <div style={{ ...text.body, fontWeight: 600, lineHeight: 1.3 }}>{name}</div>
             {isTrial && swap.trial_size && (
-              <div style={{ ...text.caption, marginTop: '2px' }}>
-                {swap.trial_size} — keep your original item
-              </div>
+              <div style={text.caption}>{swap.trial_size}. Keep your original item.</div>
             )}
-
-            {/* Offer price line */}
-            {offerPriceLine && (
-              <div style={{
-                fontFamily: FONT,
-                fontSize: FONT_XS,
-                color: 'var(--text)',
-                marginTop: '2px',
-              }}>
-                {offerPriceLine}
-              </div>
+            {sizeLine && <div style={text.caption}>{sizeLine}</div>}
+            {priceLine && (
+              <div style={{ fontFamily: FONT, fontSize: FONT_XS, color: 'var(--text)', lineHeight: 1.4 }}>{priceLine}</div>
             )}
-
-            {/* Original price + Why? row */}
-            {(originalPriceLine || hasWhyBullets) && (
-              <div style={{
-                ...layout.rowBetween,
-                marginTop: '2px',
-              }}>
-                {originalPriceLine && (
-                  <span style={{
-                    fontFamily: FONT,
-                    fontSize: FONT_XS,
-                    color: 'var(--text-secondary)',
-                  }}>
-                    {originalPriceLine}
-                  </span>
-                )}
-                {hasWhyBullets && (
-                  <button
-                    onClick={(e) => { e.stopPropagation(); setWhyExpanded(!whyExpanded) }}
-                    aria-expanded={whyExpanded}
-                    aria-label={whyExpanded ? 'Hide why Penny picked this' : 'Show why Penny picked this'}
-                    style={{
-                      ...buttons.reset,
-                      color: 'var(--brand)',
-                      fontFamily: FONT,
-                      fontSize: FONT_XS,
-                      fontWeight: 600,
-                      padding: '2px 0',
-                      marginLeft: '8px',
-                      whiteSpace: 'nowrap' as const,
-                      flexShrink: 0,
-                    }}
-                  >
-                    Why? {whyExpanded ? '\u25B4' : '\u25BE'}
-                  </button>
-                )}
+            {/* A saving only when the unit price is lower (FIX_LIST 47). */}
+            {swap.savings_percent > 0 && (
+              <div style={{ fontFamily: FONT, fontSize: FONT_XS, color: 'var(--brand)', fontWeight: 600 }}>
+                {swap.savings_percent}% less per unit.
               </div>
             )}
           </div>
         </div>
 
-        {/* Why? expanded panel */}
-        <div style={{
-          maxHeight: whyExpanded ? '200px' : '0px',
-          opacity: whyExpanded ? 1 : 0,
-          overflow: 'hidden',
-          transition: 'max-height 0.25s ease, opacity 0.2s ease',
-        }}>
-          <div style={{
-            marginTop: '8px',
-            padding: '10px 12px',
-            backgroundColor: 'var(--bg)',
-            borderRadius: '8px',
-          }}>
-            <div style={{
-              ...text.caption,
-              fontWeight: 600,
-              marginBottom: '6px',
-            }}>
-              Why Penny picked this:
-            </div>
-            {swap.why_bullets?.map((bullet, i) => (
-              <div key={i} style={{
-                fontFamily: FONT,
-                fontSize: FONT_XS,
-                color: 'var(--text)',
-                lineHeight: 1.5,
-                paddingLeft: '12px',
-                textIndent: '-12px',
-              }}>
-                &middot; {bullet}
-              </div>
-            ))}
-            {hasAllergen && (
-              <div role="alert" style={{
-                ...text.caption,
-                fontWeight: 600,
-                color: 'var(--error)',
-                marginTop: '6px',
-              }}>
-                {swap.allergen_warning}
-              </div>
-            )}
+        {swap.allergen_warning && (
+          <div role="alert" style={{ ...text.caption, fontWeight: 600, color: 'var(--error)', marginTop: '6px' }}>
+            {swap.allergen_warning}
           </div>
-        </div>
+        )}
 
-        {/* Action buttons */}
-        <div style={{
-          ...layout.rowGap,
-          marginTop: '10px',
-        }}>
+        <div style={{ ...layout.rowGap, marginTop: '10px' }}>
           <button
             onClick={handleAccept}
             disabled={animState !== 'idle'}
             aria-busy={animState === 'accepting'}
-            aria-label={`${isTrial ? 'Add Free Trial' : isBogo ? 'Get BOGO' : 'Swap'}: ${swap.offer_brand} ${swap.offer_product}, save ${formatPrice(swap.discount_cents)}`}
+            aria-label={actionName}
             style={{
               ...layout.columnCenter,
               justifyContent: 'center',
@@ -349,27 +225,11 @@ export function SwapCard({ swap, onAccept, onDecline }: SwapCardProps) {
                   animation: 'spin 0.8s linear infinite',
                 }}
               />
-            ) : (<>
-            <span>{isTrial ? 'Add Free Trial' : isBogo ? 'Get BOGO' : (
-              ctaVariant === 'save_amount' ? `Save ${formatPrice(swap.discount_cents)}` :
-              ctaVariant === 'swap' ? 'Swap' :
-              `Try it — save ${formatPrice(swap.discount_cents)}`
-            )}</span>
-            {!isTrial && !isBogo && swap.savings_percent > 0 && (
-              <span style={{ fontSize: FONT_2XS, fontWeight: 400, opacity: 0.9 }}>
-                Save {swap.savings_percent}% per oz
-              </span>
-            )}
-            {(isTrial || isBogo) && (
-              <span style={{ fontSize: FONT_2XS, fontWeight: 400, opacity: 0.9 }}>
-                Save {formatPrice(swap.discount_cents)}
-              </span>
-            )}
-            </>)}
+            ) : actionLabel}
           </button>
           <button
             onClick={handleDecline}
-            aria-label={`Decline swap for ${swap.offer_brand} ${swap.offer_product}`}
+            aria-label={`Decline ${isTrial ? 'free trial' : 'swap'} for ${brand} ${swap.offer_product}`}
             style={{
               ...layout.rowCenter,
               flexShrink: 0,
@@ -389,6 +249,41 @@ export function SwapCard({ swap, onAccept, onDecline }: SwapCardProps) {
           </button>
         </div>
       </div>
+
+      {typeof document !== 'undefined' && createPortal(
+        <BottomSheet open={whyOpen} onClose={() => setWhyOpen(false)} title="Why this?">
+          <p style={{ ...text.body, margin: '0 0 8px' }}>{original} is on your list. {brand} pays Groflo when you {isTrial ? 'add the free trial' : 'swap'}.</p>
+          <p style={{ ...text.body, color: 'var(--text-secondary)', margin: '0 0 16px' }}>Brands never see your name or your list.</p>
+          {/* The brand's own points, kept apart from Penny's reasons and labeled as the brand's. */}
+          {swap.why_bullets && swap.why_bullets.length > 0 && (
+            <div style={{ margin: '0 0 16px' }}>
+              <div style={{ ...text.caption, fontWeight: 600, marginBottom: '4px' }}>From {brand}</div>
+              <ul style={{ margin: 0, paddingLeft: '18px' }}>
+                {swap.why_bullets.map((b, i) => <li key={i} style={{ fontFamily: FONT, fontSize: FONT_XS, color: 'var(--text)', lineHeight: 1.5 }}>{b}</li>)}
+              </ul>
+            </div>
+          )}
+          <button
+            type="button"
+            onClick={() => setWhyOpen(false)}
+            style={{
+              width: '100%', minHeight: '44px', border: 'none', borderRadius: '12px',
+              backgroundColor: 'var(--brand)', color: '#fff', fontFamily: FONT, fontSize: FONT_SM, fontWeight: 600, cursor: 'pointer',
+            }}
+          >Got it</button>
+          {onTurnOffSponsored && (
+            <button
+              type="button"
+              onClick={() => { setWhyOpen(false); onTurnOffSponsored() }}
+              style={{
+                ...buttons.reset, display: 'block', width: '100%', minHeight: '44px', marginTop: '4px',
+                color: 'var(--brand)', fontFamily: FONT, fontSize: FONT_SM, fontWeight: 600,
+              }}
+            >Turn off sponsored deals</button>
+          )}
+        </BottomSheet>,
+        document.body,
+      )}
     </div>
   )
 }

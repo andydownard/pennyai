@@ -6,6 +6,7 @@ vi.mock('../haptics', () => ({ haptic: { tap: vi.fn(), double: vi.fn(), heavy: v
 
 import { fetchAPI, fetchAction } from '../api'
 import { useListState, checkedIds } from './useListState'
+import { swapGate } from '../swapGate'
 import type { ListItem } from '../components/ItemRow'
 
 const api = vi.mocked(fetchAPI)
@@ -23,7 +24,7 @@ function setup(over: Record<string, unknown> = {}) {
     lastAdded: [] as ListItem[], setLastAdded: vi.fn(),
     lastSkipped: [] as never[], setLastSkipped: vi.fn(),
     setShowReviewSheet: vi.fn(),
-    setShowDoneToast: vi.fn(), setShowFireworks: vi.fn(), setShowDoneOverlay: vi.fn(),
+    setShowDoneToast: vi.fn(),
     setPennyChimeIn: vi.fn(),
     pushModalState: vi.fn(), popModalState: vi.fn(),
     ...over,
@@ -80,7 +81,7 @@ describe('useListState load', () => {
     expect(r.result.current.listLoading).toBe(false)
   })
 
-  it('restores pending deals keyed by item id', async () => {
+  it('replaces pending deals with the server\'s, keyed by item id', async () => {
     const r = setup()
     await load(r, [mk(1, 'Milk')], [{ item_id: 1, deal_id: 9 }, { item_id: 4, deal_id: 10 }])
     expect(r.opts.setSwapsByItemId).toHaveBeenCalledTimes(1)
@@ -92,6 +93,21 @@ describe('useListState load', () => {
     const r = setup()
     await load(r, [mk(1, 'Milk')], [])
     expect(r.opts.setSwapsByItemId).toHaveBeenCalledWith({})
+  })
+
+  // Review #6: a reload in flight when sponsored deals turn off never brings offers back.
+  it('race: a reload in flight when sponsored deals turn off does not restore offers', async () => {
+    const r = setup()
+    let answerSwaps: (v: unknown) => void = () => {}
+    api.mockImplementation(((url: string) => url === '/api/list'
+      ? Promise.resolve([mk(1, 'Milk')])
+      : new Promise(res => { answerSwaps = res })) as never)
+    let reload: Promise<void> = Promise.resolve()
+    act(() => { reload = r.result.current.reloadList() })
+    swapGate.bump() // the shopper turns sponsored deals off while it is in flight
+    await act(async () => { answerSwaps([{ item_id: 1, deal_id: 9 }]); await reload })
+    expect(r.result.current.items).toHaveLength(1)
+    expect(r.opts.setSwapsByItemId).not.toHaveBeenCalled()
   })
 
   it('a deals failure never blocks the list', async () => {
@@ -361,7 +377,6 @@ describe('useListState delete and clear', () => {
     expect(r.result.current.items.map(i => i.id)).toEqual([2])
     expect(r.result.current.expandedDepts.size).toBe(0)
     expect(r.opts.setShowDoneToast).toHaveBeenCalledWith(false)
-    expect(r.opts.setShowFireworks).toHaveBeenCalledWith(false)
     expect(r.opts.setPennyChimeIn).toHaveBeenCalledWith(null)
     expect(r.opts.typePennyHome).toHaveBeenCalledWith(expect.stringContaining('List cleared'))
   })

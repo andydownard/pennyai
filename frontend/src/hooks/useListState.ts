@@ -7,6 +7,7 @@ import type { SwapOffer } from '../components/SwapCard'
 import type { ItemModification } from '../types'
 import { withoutSwap, type SkippedItem } from './useSwapState'
 import { opStore, newOpId, overlayOps, queueScope, queueEpoch, clearOfflineQueue, STORAGE_FAILED_TEXT, type CheckOp } from '../offlineQueue'
+import { swapGate } from '../swapGate'
 
 // PATCH /api/list/{id}/urgent with the wanted state ({"urgent": bool}).
 // With no body the server flips whatever it holds, which undoes a repeat or a second household member.
@@ -98,10 +99,8 @@ interface UseListStateOptions {
   lastSkipped: SkippedItem[]
   setLastSkipped: React.Dispatch<React.SetStateAction<SkippedItem[]>>
   setShowReviewSheet: React.Dispatch<React.SetStateAction<boolean>>
-  // Done celebration state
+  // Done state: Penny's line says it (one interruption at a time)
   setShowDoneToast: React.Dispatch<React.SetStateAction<boolean>>
-  setShowFireworks: React.Dispatch<React.SetStateAction<boolean>>
-  setShowDoneOverlay: React.Dispatch<React.SetStateAction<boolean>>
   setPennyChimeIn: React.Dispatch<React.SetStateAction<string | null>>
   // Modal navigation
   pushModalState: () => void
@@ -189,8 +188,6 @@ export function useListState(options: UseListStateOptions) {
     if (next.length > 0 && next.every(i => i.checked)) {
       setTimeout(() => {
         optRef.current.setShowDoneToast(true)
-        optRef.current.setShowFireworks(true)
-        optRef.current.setShowDoneOverlay(true)
       }, 300)
     }
   }
@@ -198,6 +195,7 @@ export function useListState(options: UseListStateOptions) {
   // --- Reload list from server ---
   const reloadList = async () => {
     const expiredBefore = sessionExpiredCountRef.current
+    const offerStamp = swapGate.stamp()
     // The list and its pending swaps are independent reads — fetch them in
     // parallel so list load (initial load and every SSE refresh) is one round
     // trip, not two. Swaps are optional, so a swaps failure never blocks items.
@@ -224,8 +222,10 @@ export function useListState(options: UseListStateOptions) {
     }
     // Pending swaps come from the server, which drops any it would no longer
     // show (deals turned off, an allergen, a changed item). A good answer
-    // replaces what the app held; a failed read keeps it.
-    if (Array.isArray(swaps)) {
+    // replaces what the app held (an empty one clears it); a failed read keeps
+    // it. An answer to a request that started before sponsored deals were
+    // turned off here is stale and is dropped (swapGate).
+    if (Array.isArray(swaps) && swapGate.isCurrent(offerStamp)) {
       const byItem: Record<number, SwapOffer> = {}
       for (const s of swaps) byItem[(s as SwapOffer).item_id] = s as SwapOffer
       optRef.current.setSwapsByItemId(byItem)
@@ -686,11 +686,11 @@ export function useListState(options: UseListStateOptions) {
     const oldItems = items
     if (ids) {
       const shown = new Set(ids)
-      setItems(prev => prev.filter(i => !shown.has(i.id) || (!all && !i.checked))); setExpandedDepts(new Set()); optRef.current.setShowDoneToast(false); optRef.current.setShowFireworks(false); optRef.current.setPennyChimeIn(null)
+      setItems(prev => prev.filter(i => !shown.has(i.id) || (!all && !i.checked))); setExpandedDepts(new Set()); optRef.current.setShowDoneToast(false); optRef.current.setPennyChimeIn(null)
     } else if (all) {
-      setItems([]); setExpandedDepts(new Set()); optRef.current.setShowDoneToast(false); optRef.current.setShowFireworks(false); optRef.current.setPennyChimeIn(null)
+      setItems([]); setExpandedDepts(new Set()); optRef.current.setShowDoneToast(false); optRef.current.setPennyChimeIn(null)
     } else {
-      setItems(prev => prev.filter(i => !i.checked)); setExpandedDepts(new Set()); optRef.current.setShowDoneToast(false); optRef.current.setShowFireworks(false); optRef.current.setPennyChimeIn(null)
+      setItems(prev => prev.filter(i => !i.checked)); setExpandedDepts(new Set()); optRef.current.setShowDoneToast(false); optRef.current.setPennyChimeIn(null)
     }
     optRef.current.typePennyHome('List cleared — ready for a fresh start!')
     const url = all ? '/api/list/clear?all=true' : '/api/list/clear'

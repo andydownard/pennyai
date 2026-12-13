@@ -34,7 +34,7 @@ function setup(over: Record<string, unknown> = {}) {
     lastAdded: [] as ListItem[], setLastAdded: vi.fn(),
     lastSkipped: [] as never[], setLastSkipped: vi.fn(),
     setShowReviewSheet: vi.fn(),
-    setShowDoneToast: vi.fn(), setShowFireworks: vi.fn(), setShowDoneOverlay: vi.fn(),
+    setShowDoneToast: vi.fn(),
     setPennyChimeIn: vi.fn(),
     pushModalState: vi.fn(), popModalState: vi.fn(),
     ...over,
