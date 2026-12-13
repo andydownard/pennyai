@@ -103,7 +103,26 @@ func (s *Server) handleEarnings(w http.ResponseWriter, r *http.Request) {
 		log.Printf("[earnings] row iteration error: %v", err)
 	}
 
+	// A failed sum is an error, never a $0.00 the header would show as true.
+	var availableCents, needsReceiptCents int
+	if err := s.db.QueryRow(`SELECT COALESCE(SUM(sr.amount_cents), 0) FROM swap_rebates sr WHERE sr.user_id = ? AND `+payableRebateSQL,
+		session.UserID, rebateHoldCutoff()).Scan(&availableCents); err != nil {
+		dbError(w, err, "Failed to load earnings")
+		return
+	}
+	// Waiting for a receipt: accepted, not proven, and no receipt claim in.
+	if err := s.db.QueryRow(`SELECT COALESCE(SUM(sr.amount_cents), 0) FROM swap_rebates sr
+		WHERE sr.user_id = ? AND sr.status IN ('pending', 'pending_purchase')
+		  AND NOT EXISTS (SELECT 1 FROM swap_claims sc WHERE sc.swap_event_id = sr.swap_event_id
+		                  AND sc.user_id = sr.user_id AND sc.status IN ('pending', 'verified'))`,
+		session.UserID).Scan(&needsReceiptCents); err != nil {
+		dbError(w, err, "Failed to load earnings")
+		return
+	}
+
 	writeJSON(w, http.StatusOK, EarningsResponse{
+		AvailableCents:    availableCents,
+		NeedsReceiptCents: needsReceiptCents,
 		Transactions:  transactions,
 		TotalCents:    totalCents,
 		PendingCents:  pendingCents,

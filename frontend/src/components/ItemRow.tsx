@@ -42,6 +42,7 @@ interface ItemRowProps {
   onLongPress: (id: number) => void
   onSwapAccept: (dealId: number, itemId: number) => void | Promise<void>
   onSwapDecline: (dealId: number, itemId: number) => void
+  onTurnOffSponsored?: () => void
 }
 
 function relativeTimestamp(createdAt: string): string | null {
@@ -130,11 +131,12 @@ if (typeof document !== 'undefined' && !document.getElementById('groflo-check-po
   document.head.appendChild(style)
 }
 
-function ItemRowBase({ item, isNew, currentUserId, swap, onToggle, onTap, onDelete, onLongPress, onSwapAccept, onSwapDecline }: ItemRowProps) {
+function ItemRowBase({ item, isNew, currentUserId, swap, onToggle, onTap, onDelete, onLongPress, onSwapAccept, onSwapDecline, onTurnOffSponsored }: ItemRowProps) {
   const claim = claimInfo(item, currentUserId)
   const ts = relativeTimestamp(item.created_at)
   const [swipeX, setSwipeX] = useState(0)
-  const [swapOpen, setSwapOpen] = useState(true)
+  // Closed at first: "Sponsored · Brand" shows before the card (FIX_LIST 13).
+  const [swapOpen, setSwapOpen] = useState(false)
   const touchRef = useRef<{ startX: number; startY: number; swiping: boolean } | null>(null)
   const longPressTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const longPressFired = useRef(false)
@@ -314,12 +316,12 @@ function ItemRowBase({ item, isNew, currentUserId, swap, onToggle, onTap, onDele
             </span>
           )}
         </div>
-        {(item.urgent || claim || item.swap_savings_cents > 0 || (swap && !item.checked && swap.discount_cents > 0)) && (
+        {(item.urgent || claim || item.swap_savings_cents > 0 || (swap && !item.checked)) && (
           <div style={{ ...layout.column, gap: '4px', alignItems: 'flex-end', flexShrink: 0, paddingRight: '12px' }}>
             {item.swap_savings_cents > 0 ? (
               <MoneyChip kind="taken" cents={item.swap_savings_cents} />
-            ) : swap && !item.checked && swap.discount_cents > 0 ? (
-              <MoneyChip kind="offer" cents={swap.discount_cents} expanded={swapOpen} onToggle={() => setSwapOpen(o => !o)} />
+            ) : swap && !item.checked ? (
+              <MoneyChip kind="offer" brand={swap.offer_brand} expanded={swapOpen} onToggle={() => setSwapOpen(o => !o)} />
             ) : null}
             {item.urgent && (
               <StatusBadge label="🔥 Urgent" variant="error" bordered />
@@ -342,8 +344,10 @@ function ItemRowBase({ item, isNew, currentUserId, swap, onToggle, onTap, onDele
         <div style={{ padding: '0 8px 4px 8px' }}>
           <SwapCard
             swap={swap}
+            itemName={item.name}
             onAccept={onSwapAccept}
             onDecline={onSwapDecline}
+            onTurnOffSponsored={onTurnOffSponsored}
           />
         </div>
       )}

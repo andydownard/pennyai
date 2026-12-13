@@ -298,7 +298,7 @@ When a user's grocery list contains an item that matches an active brand deal, P
 - [x] "Swap" replaces the item on the list and logs `swap_events` with action=accepted
 - [x] "No thanks" dismisses the card, logs action=declined, optionally captures decline reason
 - [x] "Why?" button shows real data (ingredients, unit price, ratings) — never marketing copy
-- [x] "Brand Partner" disclosure label visible on every paid swap card
+- [x] "Brand Partner" disclosure label visible on every paid swap card (now "Sponsored · {Brand}" with "Why this?", FIX_LIST 13)
 - [x] Max 3 pending swap suggestions (frequency cap in `checkDealsForItems`, resets on accept/decline)
 - [x] 3 declines for same deal = permanent suppression
 - [x] Allergen/dietary conflicts are hard-filtered (never shown)
@@ -561,6 +561,8 @@ New users currently land on an empty list with no guidance beyond Penny's greeti
 ---
 
 ### R2. Trip Planner Discoverability
+
+> **Removed (owner decision, prototype v2, lane swap-ux).** The Trip Planner entry point and sheet are gone; Store Mode replaces them. Kept here as history.
 **Size:** S (2-3 days)
 **Priority:** P3 — Quality of life
 **Status:** Done (v1 — inline banner)
@@ -1032,7 +1034,7 @@ This is a **P2** initiative — do incrementally between feature sprints, not as
 ### Penny Personality
 - [x] **Richer animations** — Penny avatar expressions (happy, thinking, excited) based on context. ✅ Done: PennyAvatar `mood` prop with CSS animations (pulse for thinking, glow for happy, bounce for excited), prefers-reduced-motion respected, wired in PennyBar (thinking state during typing).
 - [x] **Contextual suggestions** — Time-of-day greetings, weekend-specific messages, repurchase nudges, idle nudges. ✅ Done
-- [x] **Celebration moments** — Confetti on first swap, "You're done!" overlay with savings total, fireworks on all-done, haptic feedback on department completion. ✅ Done
+- [x] **Celebration moments** — Confetti on first swap, "You're done!" overlay with savings total, fireworks on all-done, haptic feedback on department completion. ✅ Done. *Superseded (owner decision, prototype v2, lane swap-ux):* one interruption at a time on Home; confetti, the done overlay, the first-swap line, the post-swap share card, the NPS-on-open modal and the milestone modal are removed (NPS now asks after a receipt; Wrapped is a link on Savings). Penny's line carries milestones.
 
 ### Accessibility
 - [x] **Screen reader audit** — Full VoiceOver/TalkBack walkthrough of every screen. All interactive elements have aria-labels, all modals/sheets have focus traps and role/aria-modal, skip navigation link, main landmark, contextual aria-labels throughout. No icon-only buttons without labels, no unlabeled inputs, no clickable divs without role/tabIndex. ✅ Done
