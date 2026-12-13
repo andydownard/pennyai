@@ -12,6 +12,7 @@
 import { useState, useRef, useEffect, useCallback } from 'react'
 import { clerkSignOut, setClerkExchangeHandler, setClerkResolving } from '../auth/clerkToken'
 import { clearPendingInvites } from '../auth/pendingLinks'
+import { clearOfflineQueue } from '../offlineQueue'
 import { forgetThisDevice, thisDeviceEndpoint } from '../householdPush'
 
 /** GET /auth/me for a signed-in user. */
@@ -23,6 +24,7 @@ export interface MeResponse {
   name?: string
   login_count?: number
   can_submit_feedback?: boolean
+  household_id?: number | null
 }
 
 export interface UseAuthStateOptions {
@@ -213,6 +215,8 @@ export function useAuthState(options: UseAuthStateOptions) {
       }
       await forgetThisDevice()
       clearPendingInvites()
+      // Check-offs waiting to sync belong to this account; the next person must not send them.
+      await clearOfflineQueue()
       await clerkSignOut()
       setError('')
       setScreenRef.current('login', true)

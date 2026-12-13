@@ -177,8 +177,9 @@ func TestListToggle_NoBodyStillFlips(t *testing.T) {
 	}
 }
 
-// A body that is not JSON (or carries none of the keys) is ignored, not a 400.
-func TestListToggle_InvalidBodyStillFlips(t *testing.T) {
+// A body that is not JSON is a 400, never a silent flip (PR 164 review #7):
+// a retried flip would undo itself.
+func TestListToggle_InvalidBodyIs400(t *testing.T) {
 	server := newTestServer(t)
 	cookie, userID := loginUser(t, server, "5552600014")
 	itemID := createListItem(t, server.db, userID, "Milk", "Dairy & Eggs")
@@ -187,8 +188,11 @@ func TestListToggle_InvalidBodyStillFlips(t *testing.T) {
 	req.AddCookie(cookie)
 	rr := httptest.NewRecorder()
 	server.handleList(rr, req)
-	if rr.Code != http.StatusOK || !l26Item(t, rr).Checked {
-		t.Fatalf("status %d body=%s, want 200 checked", rr.Code, rr.Body.String())
+	if rr.Code != http.StatusBadRequest {
+		t.Fatalf("status %d body=%s, want 400", rr.Code, rr.Body.String())
+	}
+	if l26Column(t, server, itemID, "checked") != 0 {
+		t.Fatal("a malformed body flipped the item")
 	}
 }
 
