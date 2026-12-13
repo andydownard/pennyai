@@ -98,6 +98,14 @@ type ListItem struct {
 	// Version counts changes to Checked. The offline queue sends it back so
 	// the server can refuse a replay made against an older state.
 	Version int `json:"version"`
+	// OpVersion is set only on a check-off answer that carried op_id or
+	// version: the version that op committed at (for a replay, the one it
+	// committed then, not a newer one). The queue bases the next op for this
+	// item on it.
+	OpVersion *int `json:"op_version,omitempty"`
+	// SponsoredBrand names the brand of the paid swap accepted for this item
+	// ("" when none), so every surface can show "Sponsored · Brand".
+	SponsoredBrand string `json:"sponsored_brand"`
 }
 
 // SkippedItem represents a parsed item that was not added. Reason indicates why:

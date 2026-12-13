@@ -230,14 +230,23 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 	var loginCount int
 	var userName string
 	var householdID sql.NullInt64
-	s.db.QueryRow(
-		"SELECT login_count, name, household_id FROM users WHERE id = ?",
+	if err := s.db.QueryRow(
+		"SELECT COALESCE(login_count, 0), COALESCE(name, ''), household_id FROM users WHERE id = ?",
 		session.UserID,
-	).Scan(&loginCount, &userName, &householdID)
+	).Scan(&loginCount, &userName, &householdID); err != nil {
+		// Never answer with a made-up household: the client drops its offline
+		// check-off queue when the household changes.
+		dbError(w, err, "We couldn't load your account. Please try again.")
+		return
+	}
 	resp["login_count"] = loginCount
 	// The client keeps its offline check-off queue per account and household
-	// and drops it when either changes.
-	resp["household_id"] = householdID.Int64
+	// and drops it when either changes. null when the account has none.
+	if householdID.Valid {
+		resp["household_id"] = householdID.Int64
+	} else {
+		resp["household_id"] = nil
+	}
 	if userName != "" {
 		resp["name"] = userName
 	}
@@ -260,7 +269,9 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 }
 
 // listItemColumns is the shared SELECT column list for list_items queries.
-const listItemColumns = "li.id, li.name, li.brand, li.department, li.quantity, li.size, li.notes, li.source, li.checked, li.urgent, li.created_at, COALESCE(u.name,''), li.claimed_by, COALESCE(cu.name,''), li.swap_savings_cents, li.emoji, ckb.id, ckb.name, li.version"
+const listItemColumns = "li.id, li.name, li.brand, li.department, li.quantity, li.size, li.notes, li.source, li.checked, li.urgent, li.created_at, COALESCE(u.name,''), li.claimed_by, COALESCE(cu.name,''), li.swap_savings_cents, li.emoji, ckb.id, ckb.name, li.version, " +
+	// The brand of the paid swap accepted for this item, for "Sponsored · Brand".
+	"COALESCE((SELECT bd.offer_brand FROM swap_events se JOIN brand_deals bd ON bd.id = se.deal_id WHERE se.item_id = li.id AND se.action = 'accepted' ORDER BY se.id DESC LIMIT 1), '')"
 
 // listItemJoins is the shared FROM/JOIN clause for list_items queries.
 const listItemJoins = "list_items li JOIN users u ON u.id = li.user_id LEFT JOIN users cu ON cu.id = li.claimed_by" +

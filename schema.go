@@ -199,6 +199,12 @@ func initDB(db *sql.DB) error {
 	if err != nil {
 		return fmt.Errorf("creating list_item_ops table: %w", err)
 	}
+	// The item version the op committed at, so a replay reports it.
+	addColumnIfNotExists(db, "list_item_ops", "result_version", "INTEGER DEFAULT NULL")
+	// The hourly job prunes by age across all users.
+	if _, err := db.Exec("CREATE INDEX IF NOT EXISTS idx_list_item_ops_created_at ON list_item_ops (created_at)"); err != nil {
+		return fmt.Errorf("indexing list_item_ops: %w", err)
+	}
 
 	// =========================================================================
 	// SAVED LISTS
@@ -249,6 +255,9 @@ func initDB(db *sql.DB) error {
 		return fmt.Errorf("creating households table: %w", err)
 	}
 	addColumnIfNotExists(db, "households", "name", "TEXT NOT NULL DEFAULT ''")
+	// The store the household last chose in Store Mode (householdSelectedStore).
+	addColumnIfNotExists(db, "households", "store_name", "TEXT NOT NULL DEFAULT ''")
+	addColumnIfNotExists(db, "households", "store_set_at", "TIMESTAMPTZ DEFAULT NULL")
 
 	_, err = db.Exec(`
 		CREATE TABLE IF NOT EXISTS household_members (
@@ -566,6 +575,9 @@ func initDB(db *sql.DB) error {
 	// deliberately repeatable.
 	createIndexIfNotExists(db, `CREATE UNIQUE INDEX IF NOT EXISTS idx_swap_events_one_accept
 		ON swap_events(user_id, deal_id) WHERE action = 'accepted'`)
+	// A list item's accepted swap (ListItem.SponsoredBrand), read with every list.
+	createIndexIfNotExists(db, `CREATE INDEX IF NOT EXISTS idx_swap_events_item_accepted
+		ON swap_events(item_id) WHERE action = 'accepted'`)
 
 	// swap_suppressions: tracks per-user deal dismissals, 3+ = permanent suppress
 	_, err = db.Exec(`

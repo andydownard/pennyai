@@ -331,11 +331,15 @@ type listStateRequest struct {
 	Checked *bool `json:"checked"`
 	Urgent  *bool `json:"urgent"`
 	Claimed *bool `json:"claimed"`
-	// OpID and Version come from the offline queue (Build req 7). OpID makes a
-	// replay apply once; Version is the item version the shopper saw, and a
-	// change made since then by someone else wins (409 with the current item).
-	OpID    string `json:"op_id"`
-	Version *int   `json:"version"`
+	// The offline queue (Build req 7) adds these to a check-off. OpID makes a
+	// replay apply once. Version is the item version the shopper saw: a change
+	// someone made since wins (409, reason "version", with the current item).
+	// UserID and HouseholdID name the account and household the op was queued
+	// in; a session that is not both refuses it (409, reason "scope").
+	OpID        string  `json:"op_id"`
+	Version     *int    `json:"version"`
+	UserID      *string `json:"user_id"`
+	HouseholdID *int64  `json:"household_id"`
 }
 
 // maxOpIDLen bounds the client's operation id (a UUID is 36 characters).
@@ -352,83 +356,155 @@ const (
 	checkOpNoop                            // already in the wanted state
 	checkOpDuplicate                       // this operation id was applied before
 	checkOpConflict                        // changed by someone since the given version
+	checkOpScope                           // queued under another account or household
 	checkOpMissing                         // not an item of the caller's household (now)
 )
 
-// applyCheckOp sets checked to target in one transaction: it records opID
-// (when given) so a replay is a no-op, rechecks that the item belongs to the
-// caller's household, refuses a stale version, and bumps the version. A
-// refused operation is not recorded.
-func (s *Server) applyCheckOp(userID string, id int, target bool, opID string, version *int, whereClause string, whereArgs []interface{}) (checkOpOutcome, error) {
+// checkOp is one "set checked" request as applyCheckOp takes it.
+type checkOp struct {
+	target      bool
+	opID        string
+	version     *int
+	userID      *string
+	householdID *int64
+}
+
+// applyCheckOp sets checked in one transaction. It locks the caller's user
+// row (a leave or join holds it FOR UPDATE, so one waits for the other),
+// refuses an op queued under another account or household, locks the item
+// and checks that its owner is the caller or a member of the caller's
+// household (locking that membership row), records the op id so a replay is
+// a no-op, refuses a stale version and bumps the version. It returns the
+// version the op committed at: for a replay, the one stored with the op, not
+// whatever a housemate made since. A refused op is not recorded.
+func (s *Server) applyCheckOp(callerID string, id int, op checkOp) (checkOpOutcome, int, error) {
 	tx, err := s.db.Begin()
 	if err != nil {
-		return 0, err
+		return 0, 0, err
 	}
 	defer tx.Rollback()
 
-	if opID != "" {
-		res, err := tx.Exec(
-			"INSERT INTO list_item_ops (user_id, op_id, item_id) VALUES (?, ?, ?) ON CONFLICT DO NOTHING",
-			userID, opID, id,
-		)
-		if err != nil {
-			return 0, err
-		}
-		if n, err := res.RowsAffected(); err != nil {
-			return 0, err
-		} else if n == 0 {
-			return checkOpDuplicate, nil
-		}
-		// Keep the table small: a user's operations older than 30 days are
-		// past any queue's life.
-		if _, err := tx.Exec("DELETE FROM list_item_ops WHERE user_id = ? AND created_at < datetime('now', '-30 days')", userID); err != nil {
-			return 0, err
-		}
+	var household sql.NullInt64
+	if err := tx.QueryRow("SELECT household_id FROM users WHERE id = ? FOR SHARE", callerID).Scan(&household); err != nil {
+		return 0, 0, err
+	}
+	if op.userID != nil && *op.userID != callerID {
+		return checkOpScope, 0, nil
+	}
+	if op.householdID != nil && (!household.Valid || household.Int64 != *op.householdID) {
+		return checkOpScope, 0, nil
 	}
 
 	var checked, current int
-	err = tx.QueryRow(
-		"SELECT checked, version FROM list_items WHERE id = ? AND "+whereClause+" FOR UPDATE",
-		append([]interface{}{id}, whereArgs...)...,
-	).Scan(&checked, &current)
+	var owner string
+	err = tx.QueryRow("SELECT checked, version, user_id FROM list_items WHERE id = ? FOR UPDATE", id).Scan(&checked, &current, &owner)
 	if err == sql.ErrNoRows {
-		return checkOpMissing, nil
+		return checkOpMissing, 0, nil
 	}
 	if err != nil {
-		return 0, err
+		return 0, 0, err
 	}
-	if (checked == 1) == target {
-		return checkOpNoop, tx.Commit()
+	if owner != callerID {
+		if !household.Valid {
+			return checkOpMissing, 0, nil
+		}
+		var one int
+		err := tx.QueryRow("SELECT 1 FROM household_members WHERE household_id = ? AND user_id = ? FOR SHARE", household.Int64, owner).Scan(&one)
+		if err == sql.ErrNoRows {
+			return checkOpMissing, 0, nil
+		}
+		if err != nil {
+			return 0, 0, err
+		}
 	}
-	if version != nil && *version != current {
-		return checkOpConflict, nil
+
+	if op.opID != "" {
+		res, err := tx.Exec(
+			"INSERT INTO list_item_ops (user_id, op_id, item_id) VALUES (?, ?, ?) ON CONFLICT DO NOTHING",
+			callerID, op.opID, id,
+		)
+		if err != nil {
+			return 0, 0, err
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return 0, 0, err
+		}
+		if n == 0 {
+			var committed sql.NullInt64
+			if err := tx.QueryRow("SELECT result_version FROM list_item_ops WHERE user_id = ? AND op_id = ?", callerID, op.opID).Scan(&committed); err != nil {
+				return 0, 0, err
+			}
+			return checkOpDuplicate, int(committed.Int64), nil
+		}
 	}
-	if target {
-		_, err = tx.Exec("UPDATE list_items SET checked = 1, checked_by = ?, checked_at = CURRENT_TIMESTAMP, version = version + 1 WHERE id = ?", userID, id)
-	} else {
-		_, err = tx.Exec("UPDATE list_items SET checked = 0, checked_by = NULL, checked_at = NULL, version = version + 1 WHERE id = ?", id)
+
+	outcome, result := checkOpNoop, current
+	if (checked == 1) != op.target {
+		if op.version != nil && *op.version != current {
+			return checkOpConflict, 0, nil
+		}
+		if op.target {
+			_, err = tx.Exec("UPDATE list_items SET checked = 1, checked_by = ?, checked_at = CURRENT_TIMESTAMP, version = version + 1 WHERE id = ?", callerID, id)
+		} else {
+			_, err = tx.Exec("UPDATE list_items SET checked = 0, checked_by = NULL, checked_at = NULL, version = version + 1 WHERE id = ?", id)
+		}
+		if err != nil {
+			return 0, 0, err
+		}
+		outcome, result = checkOpApplied, current+1
 	}
-	if err != nil {
-		return 0, err
+	if op.opID != "" {
+		if _, err := tx.Exec("UPDATE list_item_ops SET result_version = ? WHERE user_id = ? AND op_id = ?", result, callerID, op.opID); err != nil {
+			return 0, 0, err
+		}
 	}
-	return checkOpApplied, tx.Commit()
+	return outcome, result, tx.Commit()
 }
 
-// readListStateRequest reads the optional body leniently: an empty, oversized
-// or invalid body yields the zero struct (legacy flip), never a 400.
+// pruneListItemOps drops delivered check-off ops older than 30 days, past any
+// offline queue's life. The hourly cleanup job runs it.
+func pruneListItemOps(db dbExecer) {
+	if _, err := db.Exec("DELETE FROM list_item_ops WHERE created_at < datetime('now', '-30 days')"); err != nil {
+		log.Printf("[list-ops] prune failed: %v", err)
+	}
+}
+
+// readListStateRequest reads the optional body of /urgent and /claim
+// leniently: an empty, oversized or invalid body yields the zero struct
+// (legacy flip), never a 400.
 func readListStateRequest(w http.ResponseWriter, r *http.Request) listStateRequest {
+	req, _ := readListStateRequestStrict(w, r)
+	return req
+}
+
+// readListStateRequestStrict reads the body of a check-off. No body, or {},
+// is the legacy flip. A body that is not a JSON object, a field of the wrong
+// type, or an op field without "checked" is not ok: the caller answers 400
+// rather than flip, because a retried flip undoes itself.
+func readListStateRequestStrict(w http.ResponseWriter, r *http.Request) (listStateRequest, bool) {
 	var req listStateRequest
 	if r.Body == nil {
-		return req
+		return req, true
 	}
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1024))
-	if err != nil || len(bytes.TrimSpace(body)) == 0 {
-		return listStateRequest{}
+	if err != nil {
+		return listStateRequest{}, false
+	}
+	body = bytes.TrimSpace(body)
+	if len(body) == 0 {
+		return req, true
+	}
+	if body[0] != '{' {
+		return listStateRequest{}, false
 	}
 	if err := json.Unmarshal(body, &req); err != nil {
-		return listStateRequest{}
+		return listStateRequest{}, false
 	}
-	return req
+	if req.Checked == nil && (req.OpID != "" || req.Version != nil || req.UserID != nil || req.HouseholdID != nil) {
+		return listStateRequest{}, false
+	}
+	return req, true
 }
 
 // setListItemFlag atomically sets an integer flag column (checked or urgent)
@@ -461,9 +537,9 @@ func (s *Server) handleListToggle(w http.ResponseWriter, r *http.Request, id int
 	if !ok {
 		return
 	}
-	req := readListStateRequest(w, r)
-	if len(req.OpID) > maxOpIDLen {
-		writeBadRequest(w, "Invalid op_id")
+	req, ok := readListStateRequestStrict(w, r)
+	if !ok || len(req.OpID) > maxOpIDLen {
+		writeBadRequest(w, "Invalid request")
 		return
 	}
 	if checkRateLimitBucket(&s.parseLimiter, "list-toggle:"+session.UserID, time.Minute, checkOpsPerMinute) {
@@ -471,12 +547,12 @@ func (s *Server) handleListToggle(w http.ResponseWriter, r *http.Request, id int
 		return
 	}
 
-	// The household is read on every request, so a replay from someone who
-	// has since left the household finds nothing (404).
-	whereClause, whereArgs := householdItemsWhereClause(s.db, session.UserID)
 	changed := true
+	var opVersion *int
 	var err error
 	if req.Checked == nil {
+		// Legacy flip. The household is read on every request.
+		whereClause, whereArgs := householdItemsWhereClause(s.db, session.UserID)
 		toggleArgs := append([]interface{}{id}, whereArgs...)
 		_, err = s.db.Exec(
 			"UPDATE list_items SET checked = 1 - checked, version = version + 1, "+
@@ -487,11 +563,20 @@ func (s *Server) handleListToggle(w http.ResponseWriter, r *http.Request, id int
 		)
 	} else {
 		var outcome checkOpOutcome
-		outcome, err = s.applyCheckOp(session.UserID, id, *req.Checked, req.OpID, req.Version, whereClause, whereArgs)
+		var committed int
+		outcome, committed, err = s.applyCheckOp(session.UserID, id, checkOp{
+			target: *req.Checked, opID: req.OpID, version: req.Version, userID: req.UserID, householdID: req.HouseholdID,
+		})
 		if err == nil {
 			switch outcome {
 			case checkOpMissing:
 				writeNotFound(w, "Item not found")
+				return
+			case checkOpScope:
+				writeJSON(w, http.StatusConflict, map[string]interface{}{
+					"error":  "This change was made for another account or household.",
+					"reason": "scope",
+				})
 				return
 			case checkOpConflict:
 				current, gerr := getItemByID(s.db, id, session.UserID)
@@ -500,12 +585,16 @@ func (s *Server) handleListToggle(w http.ResponseWriter, r *http.Request, id int
 					return
 				}
 				writeJSON(w, http.StatusConflict, map[string]interface{}{
-					"error": "This item changed on another phone.",
-					"item":  current,
+					"error":  "This item changed on another phone.",
+					"reason": "version",
+					"item":   current,
 				})
 				return
 			}
 			changed = outcome == checkOpApplied
+			if req.OpID != "" || req.Version != nil {
+				opVersion = &committed
+			}
 		}
 	}
 	if err != nil {
@@ -553,6 +642,7 @@ func (s *Server) handleListToggle(w http.ResponseWriter, r *http.Request, id int
 		}(s.db, session.UserID, item.Department)
 	}
 
+	item.OpVersion = opVersion
 	writeJSON(w, http.StatusOK, item)
 	s.goBroadcastListUpdate(getUserHouseholdID(s.db, session.UserID), session.UserID)
 }
