@@ -272,6 +272,17 @@ func TestExtractEmail_UnparseableDisplayNameFallsBackToAngleAddr(t *testing.T) {
 		{"Bob <bob@example.com>, Eve <eve@example.com>", ""},
 		{"Müller, Hans <h@x.com> trailing", ""},
 		{"Müller, Hans <<h@x.com>", ""},
+		// Only a display-name failure is recovered: malformed headers stay "".
+		{`"Bob <bob@example.com>`, ""},
+		{`"Bob, Jr <bob@example.com>`, ""},
+		{"Bob (comment <bob@example.com>", ""},
+		{"Bob; <bob@example.com>", ""},
+		{`Bob\ <bob@example.com>`, ""},
+		{"Bob: <bob@example.com>", ""},
+		{"Bob\x00 <bob@example.com>", ""},
+		{"Bob <bob@example.com>>", ""},
+		{"Bob <bob@@example.com>", ""},
+		{", <bob@example.com>", "bob@example.com"},
 	}
 	for _, c := range cases {
 		if got := extractEmail(c.in); got != c.want {

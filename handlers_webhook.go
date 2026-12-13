@@ -13,6 +13,7 @@ import (
 	"net/mail"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 )
 
@@ -24,8 +25,10 @@ import (
 // quoted display name cannot stand in for the address) and lowercases it.
 // Anything that does not parse as exactly one address yields "".
 // If only the display name is unreadable (an RFC 2047 charset Go does not
-// know, an unquoted comma), the address in the closing <...> is used, as long
-// as the name holds no '@' or brackets that could hide a second mailbox.
+// know, an unquoted comma), the address in the closing <...> is used. That
+// recovery needs the <...> part to parse on its own and the name to be plain
+// phrase text: no quotes, comments, escapes, group or route syntax, brackets,
+// '@' or control characters, so a malformed header is still refused.
 func extractEmail(from string) string {
 	from = strings.TrimSpace(from)
 	addr, err := mail.ParseAddress(from)
@@ -33,7 +36,7 @@ func extractEmail(from string) string {
 		return strings.ToLower(addr.Address)
 	}
 	lt := strings.LastIndex(from, "<")
-	if lt < 0 || !strings.HasSuffix(from, ">") || strings.ContainsAny(from[:lt], "@<>") {
+	if lt < 0 || !strings.HasSuffix(from, ">") || !plainDisplayName(from[:lt]) {
 		return ""
 	}
 	addr, err = mail.ParseAddress(from[lt:])
@@ -41,6 +44,18 @@ func extractEmail(from string) string {
 		return ""
 	}
 	return strings.ToLower(addr.Address)
+}
+
+// plainDisplayName reports whether name holds only phrase text a sender's
+// mail client might fail to encode: no RFC 5322 specials other than ',' and
+// '.', and no control characters.
+func plainDisplayName(name string) bool {
+	for _, r := range name {
+		if unicode.IsControl(r) || strings.ContainsRune(`"()<>@\;:[]`, r) {
+			return false
+		}
+	}
+	return true
 }
 
 // emailDomain is the lowercased part after the last '@', or "" if none.
