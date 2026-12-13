@@ -29,8 +29,6 @@ function setup() {
     typePennyHome: vi.fn(),
     showToast: vi.fn(),
     handleSessionExpired: vi.fn(),
-    setEarningsTotalCents: vi.fn(),
-    setShowFireworks: vi.fn(),
   }
   const hook = renderHook(() => useSwapState(opts))
   return { opts, ...hook }
@@ -62,15 +60,15 @@ describe('useSwapState initial state', () => {
     expect(result.current.hasReviewedRef.current).toBe(false)
     expect(result.current.pennyDisambig).toEqual([])
     expect(result.current.pennyDisambigIndex).toBe(0)
-    expect(result.current.postSwapShare).toBeNull()
   })
 })
 
 describe('brand swap accept', () => {
-  it('posts the accept, removes the card, and tells Penny', async () => {
+  it('posts the accept, removes the card, and tells Penny the receipt deadline', async () => {
     fetchMock.mockResolvedValue(jsonRes(200, { updated: [mkItem(2, 'Magic Spoon')], swap_credits_cents: 150 }))
     const { result, opts } = setup()
-    act(() => result.current.setSwapsByItemId({ 2: swap, 3: { ...swap, item_id: 3 } }))
+    const withDeadline = { ...swap, receipt_by: '2026-12-19T12:00:00Z' }
+    act(() => result.current.setSwapsByItemId({ 2: withDeadline, 3: { ...swap, item_id: 3 } }))
 
     await act(async () => { await result.current.handleSwapAccept(7, 2) })
 
@@ -80,8 +78,8 @@ describe('brand swap accept', () => {
     expect(init.method).toBe('POST')
     expect(JSON.parse(init.body)).toEqual({ text: 'accept_swap', swap_deal_id: 7, swap_item_id: 2 })
     expect(Object.keys(result.current.swapsByItemId)).toEqual(['3'])
-    expect(opts.typePennyHome).toHaveBeenCalledWith('Nice swap!')
-    expect(opts.setEarningsTotalCents).toHaveBeenCalledWith(150)
+    expect(opts.typePennyHome).toHaveBeenCalledTimes(1)
+    expect(opts.typePennyHome).toHaveBeenCalledWith('Swapped to Magic Spoon. Add your receipt by Sat, Dec 19 to get up to $1.50 back.')
     expect(opts.setItems).toHaveBeenCalledTimes(1)
     // the updater merges the server's updated item over the existing one
     const updater = opts.setItems.mock.calls[0][0] as (p: ListItem[]) => ListItem[]
@@ -90,94 +88,52 @@ describe('brand swap accept', () => {
     expect(opts.sortItems).toHaveBeenCalled()
   })
 
-  it('does not set earnings when the server omits swap_credits_cents', async () => {
+  // FIX_LIST 46: nothing is celebrated at accept. No confetti, no share card,
+  // no first-swap line, and the header number is not touched.
+  it('celebrates nothing at accept', async () => {
+    vi.useFakeTimers()
+    fetchMock.mockResolvedValue(jsonRes(200, { swap_credits_cents: 150 }))
+    const { result, opts } = setup()
+    act(() => result.current.setSwapsByItemId({ 2: swap }))
+    await act(async () => { await result.current.handleSwapAccept(7, 2) })
+    expect(opts.typePennyHome).toHaveBeenCalledTimes(1)
+    expect(opts.typePennyHome).not.toHaveBeenCalledWith(expect.stringMatching(/first swap|nice save|saved/i))
+    expect(track).not.toHaveBeenCalledWith('first_swap_celebration', expect.anything())
+    expect(track).not.toHaveBeenCalledWith('post_swap_share_shown', expect.anything())
+    expect('postSwapShare' in result.current).toBe(false)
+    expect(localStorage.getItem('groflo_first_swap')).toBeNull()
+  })
+
+  it('says take a photo of your receipt when the offer has no deadline', async () => {
     fetchMock.mockResolvedValue(jsonRes(200, {}))
     const { result, opts } = setup()
+    act(() => result.current.setSwapsByItemId({ 2: swap }))
     await act(async () => { await result.current.handleSwapAccept(7, 2) })
-    expect(opts.setEarningsTotalCents).not.toHaveBeenCalled()
-    expect(opts.setItems).not.toHaveBeenCalled()
+    expect(opts.typePennyHome).toHaveBeenCalledWith('Swapped to Magic Spoon. Take a photo of your receipt to get up to $1.50 back.')
   })
 
-  it('sets earnings even when credits are zero', async () => {
-    fetchMock.mockResolvedValue(jsonRes(200, { swap_credits_cents: 0 }))
+  it('uses the fully free rebate cap as the amount back', async () => {
+    fetchMock.mockResolvedValue(jsonRes(201, { penny_line: 'server line' }))
     const { result, opts } = setup()
+    act(() => result.current.setSwapsByItemId({ 2: { ...swap, deal_type: 'fully_free', discount_cents: 0, max_rebate_cents: 349 } }))
     await act(async () => { await result.current.handleSwapAccept(7, 2) })
-    expect(opts.setEarningsTotalCents).toHaveBeenCalledWith(0)
+    expect(opts.typePennyHome).toHaveBeenCalledWith('Swapped to Magic Spoon. Take a photo of your receipt to get up to $3.49 back.')
   })
 
-  it('celebrates the first swap once and records it', async () => {
-    fetchMock.mockResolvedValue(jsonRes(200, {}))
-    const { result, opts } = setup()
-    await act(async () => { await result.current.handleSwapAccept(7, 2) })
-    expect(localStorage.getItem('groflo_first_swap')).toBe('1')
-    expect(opts.setShowFireworks).toHaveBeenCalledWith(true)
-    expect(opts.typePennyHome).toHaveBeenCalledWith('Your first swap — nice save!')
-    expect(track).toHaveBeenCalledWith('first_swap_celebration', { deal_id: 7, offer_brand: '' })
-
-    opts.setShowFireworks.mockClear()
-    await act(async () => { await result.current.handleSwapAccept(8, 3) })
-    expect(opts.setShowFireworks).not.toHaveBeenCalled()
-  })
-
-  // PANEL-C C: the server's penny_line (fully_free accepts only) is typed in
-  // place of "Nice swap!", and is the last line typed, after the first-swap
-  // celebration.
-  const FF_LINE = 'Nice swap! Snap your receipt within 24 hours to get your rebate.'
-
-  it('types the server penny_line instead of Nice swap!', async () => {
-    localStorage.setItem('groflo_first_swap', '1')
+  it('falls back to the server penny_line when the offer is not on screen', async () => {
+    const FF_LINE = 'Nice swap! Snap your receipt within 24 hours to get your rebate.'
     fetchMock.mockResolvedValue(jsonRes(201, { message: FF_LINE, penny_line: FF_LINE }))
     const { result, opts } = setup()
     await act(async () => { await result.current.handleSwapAccept(7, 2) })
     expect(opts.typePennyHome).toHaveBeenCalledWith(FF_LINE)
-    expect(opts.typePennyHome).not.toHaveBeenCalledWith('Nice swap!')
-    expect(opts.typePennyHome).toHaveBeenLastCalledWith(FF_LINE)
   })
 
-  it('keeps the penny_line last on a first swap', async () => {
-    fetchMock.mockResolvedValue(jsonRes(201, { message: FF_LINE, penny_line: FF_LINE }))
-    const { result, opts } = setup()
-    await act(async () => { await result.current.handleSwapAccept(7, 2) })
-    expect(opts.setShowFireworks).toHaveBeenCalledWith(true)
-    expect(opts.typePennyHome).toHaveBeenLastCalledWith(FF_LINE)
-  })
-
-  it('still types Nice swap! when the server message is not a penny_line', async () => {
-    localStorage.setItem('groflo_first_swap', '1')
-    fetchMock.mockResolvedValue(jsonRes(201, { message: 'Swapped! You save $1.50. ($1.50 total saved!)' }))
-    const { result, opts } = setup()
-    await act(async () => { await result.current.handleSwapAccept(7, 2) })
-    expect(opts.typePennyHome).toHaveBeenCalledTimes(1)
-    expect(opts.typePennyHome).toHaveBeenCalledWith('Nice swap!')
-  })
-
-  it('does not celebrate again when the legacy first-swap key exists', async () => {
-    localStorage.setItem('thriftly_first_swap', '1')
+  it('says Swapped when neither the offer nor a penny_line is known', async () => {
     fetchMock.mockResolvedValue(jsonRes(200, {}))
     const { result, opts } = setup()
-    await act(async () => { await result.current.handleSwapAccept(7, 2) })
-    expect(opts.setShowFireworks).not.toHaveBeenCalled()
-    expect(localStorage.getItem('groflo_first_swap')).toBeNull()
-  })
-
-  it('shows the post-swap share prompt for 8 seconds when the deal saved money', async () => {
-    localStorage.setItem('groflo_first_swap', '1')
-    fetchMock.mockResolvedValue(jsonRes(200, {}))
-    const { result } = setup()
-    act(() => result.current.setSwapsByItemId({ 2: swap }))
-    vi.useFakeTimers()
-    await act(async () => { await result.current.handleSwapAccept(7, 2) })
-    expect(result.current.postSwapShare).toEqual({ brand: 'Magic Spoon', savings: 150 })
-    expect(track).toHaveBeenCalledWith('post_swap_share_shown', { deal_id: 7, offer_brand: 'Magic Spoon' })
-    act(() => { vi.advanceTimersByTime(8000) })
-    expect(result.current.postSwapShare).toBeNull()
-  })
-
-  it('shows no share prompt when no swap offer is known for the item', async () => {
-    fetchMock.mockResolvedValue(jsonRes(200, {}))
-    const { result } = setup()
     await act(async () => { await result.current.handleSwapAccept(7, 99) })
-    expect(result.current.postSwapShare).toBeNull()
+    expect(opts.typePennyHome).toHaveBeenCalledWith('Swapped.')
+    expect(opts.setItems).not.toHaveBeenCalled()
   })
 
   it('expires the session on 401 and keeps the card so it can be tapped again', async () => {
@@ -199,8 +155,6 @@ describe('brand swap accept', () => {
     expect(opts.showToast).toHaveBeenCalledWith('Deal expired', 'error')
     expect(result.current.swapsByItemId[2]).toBeDefined()
     expect(opts.typePennyHome).not.toHaveBeenCalled()
-    expect(localStorage.getItem('groflo_first_swap')).toBeNull()
-    expect(opts.setShowFireworks).not.toHaveBeenCalled()
   })
 
   it('falls back to a generic message when the error body is not JSON', async () => {
@@ -229,7 +183,7 @@ describe('brand swap accept', () => {
     expect(result.current.swapsByItemId[2]).toBeDefined()
     await act(async () => { await result.current.handleSwapAccept(7, 2) })
     expect(result.current.swapsByItemId[2]).toBeUndefined()
-    expect(opts.typePennyHome).toHaveBeenCalledWith('Nice swap!')
+    expect(opts.typePennyHome).toHaveBeenCalledWith(expect.stringMatching(/^Swapped to Magic Spoon\./))
   })
 })
 
@@ -303,6 +257,38 @@ describe('brand swap decline', () => {
     const { result } = setup()
     await act(async () => { await result.current.handleSwapDecline(7, 42) })
     expect(result.current.swapsByItemId).toEqual({})
+  })
+})
+
+describe('turn off sponsored deals', () => {
+  it('saves the setting, clears every offer, and tells Penny', async () => {
+    vi.mocked(fetchAction).mockResolvedValue({ ok: true, status: 200 })
+    const { result, opts } = setup()
+    act(() => result.current.setSwapsByItemId({ 2: swap, 3: { ...swap, item_id: 3 } }))
+    await act(async () => { await result.current.turnOffSponsored() })
+    const [url, init] = vi.mocked(fetchAction).mock.calls[0]
+    expect(url).toBe('/api/settings')
+    expect(init!.method).toBe('PATCH')
+    expect(JSON.parse(init!.body as string)).toEqual({ penny_deals: false })
+    expect(result.current.swapsByItemId).toEqual({})
+    expect(opts.typePennyHome).toHaveBeenCalledWith('Sponsored deals are off.')
+  })
+
+  it('keeps the offers and says so when the save fails', async () => {
+    vi.mocked(fetchAction).mockResolvedValue({ ok: false, status: 500 })
+    const { result, opts } = setup()
+    act(() => result.current.setSwapsByItemId({ 2: swap }))
+    await act(async () => { await result.current.turnOffSponsored() })
+    expect(result.current.swapsByItemId[2]).toBeDefined()
+    expect(opts.showToast).toHaveBeenCalledWith("Couldn't turn off sponsored deals. Try again.", 'error')
+    expect(opts.typePennyHome).not.toHaveBeenCalled()
+  })
+
+  it('stays quiet on 401', async () => {
+    vi.mocked(fetchAction).mockResolvedValue({ ok: false, status: 401 })
+    const { result, opts } = setup()
+    await act(async () => { await result.current.turnOffSponsored() })
+    expect(opts.showToast).not.toHaveBeenCalled()
   })
 })
 

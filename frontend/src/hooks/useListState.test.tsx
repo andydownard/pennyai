@@ -23,7 +23,7 @@ function setup(over: Record<string, unknown> = {}) {
     lastAdded: [] as ListItem[], setLastAdded: vi.fn(),
     lastSkipped: [] as never[], setLastSkipped: vi.fn(),
     setShowReviewSheet: vi.fn(),
-    setShowDoneToast: vi.fn(), setShowFireworks: vi.fn(), setShowDoneOverlay: vi.fn(),
+    setShowDoneToast: vi.fn(),
     setPennyChimeIn: vi.fn(),
     pushModalState: vi.fn(), popModalState: vi.fn(),
     ...over,
@@ -329,7 +329,6 @@ describe('useListState delete and clear', () => {
     expect(r.result.current.items.map(i => i.id)).toEqual([2])
     expect(r.result.current.expandedDepts.size).toBe(0)
     expect(r.opts.setShowDoneToast).toHaveBeenCalledWith(false)
-    expect(r.opts.setShowFireworks).toHaveBeenCalledWith(false)
     expect(r.opts.setPennyChimeIn).toHaveBeenCalledWith(null)
     expect(r.opts.typePennyHome).toHaveBeenCalledWith(expect.stringContaining('List cleared'))
   })
@@ -401,7 +400,9 @@ describe('useListState toggle', () => {
     expect(r.opts.showToast).toHaveBeenCalledTimes(2)
   })
 
-  it('celebrates once the last item is checked', async () => {
+  // One interruption at a time: the done message is Penny's line only. No
+  // confetti, no overlay (owner decision, prototype v2).
+  it('tells Penny once the last item is checked', async () => {
     vi.useFakeTimers()
     const r = setup()
     await act(async () => {
@@ -411,9 +412,8 @@ describe('useListState toggle', () => {
     await act(async () => { await r.result.current.handleToggle(2) })
     expect(r.opts.setShowDoneToast).not.toHaveBeenCalled()
     act(() => { vi.advanceTimersByTime(300) })
+    expect(r.opts.setShowDoneToast).toHaveBeenCalledTimes(1)
     expect(r.opts.setShowDoneToast).toHaveBeenCalledWith(true)
-    expect(r.opts.setShowFireworks).toHaveBeenCalledWith(true)
-    expect(r.opts.setShowDoneOverlay).toHaveBeenCalledWith(true)
   })
 
   it('checkAllDone does nothing for an empty or partly checked list', () => {

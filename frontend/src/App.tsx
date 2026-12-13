@@ -31,22 +31,18 @@ import { useListStream } from './hooks/useListStream'
 import { PennyAvatar } from './components/PennyAvatar'
 import { ActionSheet } from './components/ActionSheet'
 import { ConfirmModal } from './components/ConfirmModal'
-import { Confetti } from './components/Confetti'
 import { ErrorBoundary } from './components/ErrorBoundary'
 import { type SwapOffer } from './components/SwapCard'
 import { ItemRow, type ListItem } from './components/ItemRow'
 import { PennyBar } from './components/PennyBar'
-import { NPSSurveyModal } from './components/NPSSurveyModal'
 import { track, identify } from './analytics'
-import { TripPlannerSheet, type ShoppingTrip } from './components/TripPlannerSheet'
+import { type ShoppingTrip } from './types'
 import { DietarySheet } from './components/DietarySheet'
 import { ItemEditSheet } from './components/ItemEditSheet'
 import { SettingsScreen } from './components/SettingsScreen'
 import { PageIcon } from './components/PageIcon'
 import { SavingsBadge } from './components/SavingsBadge'
 import { ReviewSheet } from './components/ReviewSheet'
-import { WrappedCard } from './components/WrappedCard'
-import { MilestoneCard } from './components/MilestoneCard'
 import { initialsOf } from './avatarStore'
 import { NavMenu, AvatarMenuButton, type NavScreen } from './components/NavMenu'
 import { ScreenTransition, useScreenTransition } from './components/ScreenTransition'
@@ -55,7 +51,6 @@ import { claimPendingReferral, consumeLanding, pendingPromptSource, rememberDest
 import { FeedbackWidget } from './components/FeedbackWidget'
 import { DoneSummaryModal } from './components/DoneSummaryModal'
 import { JoinPrompt } from './components/JoinPrompt'
-import { PostSwapShareCard } from './components/PostSwapShareCard'
 import { ToggleSwitch } from './components/ToggleSwitch'
 import { WebcamCapture } from './components/WebcamCapture'
 
@@ -356,18 +351,14 @@ function AppInner() {
 
   // --- Done toast state ---
   const [showDoneToast, setShowDoneToast] = useState(false)
-  const [showFireworks, setShowFireworks] = useState(false)
-  const [showDoneOverlay, setShowDoneOverlay] = useState(false)
   const [showDoneSummary, setShowDoneSummary] = useState(false)
   const [doneSummaryData, setDoneSummaryData] = useState<{ checkedCount: number; totalCount: number; tripStartedAt: string } | null>(null)
 
   // --- Floating label animation state ---
   const [floatingLabels, setFloatingLabels] = useState<Array<{ text: string; key: number }>>([])
 
-  // --- Shopping trip planner state ---
+  // --- Household trips (the Trip Planner is removed; Store Mode replaces it) ---
   const [trips, setTrips] = useState<ShoppingTrip[]>([])
-  const [showTripSheet, setShowTripSheet] = useState(false)
-  const [tripSuggestionDismissed, setTripSuggestionDismissed] = useState(() => sessionStorage.getItem('groflo_trip_dismissed') === '1')
 
   // --- Saved lists state ---
   const [showSaveSheet, setShowSaveSheet] = useState(false)
@@ -395,9 +386,6 @@ function AppInner() {
   const [isAdmin, setIsAdmin] = useState(false)
   const [canSubmitFeedback, setCanSubmitFeedback] = useState(false)
   const [currentUserId, setCurrentUserId] = useState<string | null>(null)
-
-  // --- NPS state ---
-  const [showNPS, setShowNPS] = useState(false)
 
   // --- Onboarding overlay state ---
 
@@ -518,8 +506,6 @@ function AppInner() {
     setLastSkipped: (...args) => setLastSkippedRef.current(...args),
     setShowReviewSheet: (...args) => setShowReviewSheetRef.current(...args),
     setShowDoneToast,
-    setShowFireworks,
-    setShowDoneOverlay,
     setPennyChimeIn,
     pushModalState: () => {
       const path = SCREEN_PATHS[screen] || '/'
@@ -543,13 +529,16 @@ function AppInner() {
     }).catch(() => { usualCheckedRef.current = false })
   }, [screen, items.length])
 
-  // Refresh pending earnings whenever we land on home, so the receipt nudge
-  // reflects server truth (pending drops to 0 once receipts are verified).
+  // Refresh pending and available earnings whenever we land on home, so the
+  // receipt nudge and the header reflect server truth. The header shows the
+  // available balance only (FIX_LIST 46).
+  const [availableCents, setAvailableCents] = useState(0)
   useEffect(() => {
     if (screen !== 'home') return
     fetchAPI('/api/earnings').then(data => {
-      const p = (data as { pending_cents?: number } | null)?.pending_cents
-      if (typeof p === 'number') setEarningsPendingCents(p)
+      const d = data as { pending_cents?: number; available_cents?: number } | null
+      if (typeof d?.pending_cents === 'number') setEarningsPendingCents(d.pending_cents)
+      if (typeof d?.available_cents === 'number') setAvailableCents(d.available_cents)
     }).catch(() => {})
   }, [screen])
 
@@ -562,8 +551,7 @@ function AppInner() {
     hasReviewedRef,
     pennyDisambig, setPennyDisambig,
     pennyDisambigIndex, setPennyDisambigIndex,
-    postSwapShare, setPostSwapShare,
-    handleSwapAccept, handleSwapDecline,
+    handleSwapAccept, handleSwapDecline, turnOffSponsored,
     handleBrandPick, advanceDisambig,
   } = useSwapState({
     setItems,
@@ -571,8 +559,6 @@ function AppInner() {
     typePennyHome: (...args) => typePennyHomeRef.current(...args),
     showToast: (msg, type) => _showToast(msg, type),
     handleSessionExpired: () => handleSessionExpiredRef.current(),
-    setEarningsTotalCents,
-    setShowFireworks,
   })
 
   // Wire refs after list + swap hooks are initialized
@@ -582,9 +568,6 @@ function AppInner() {
   lastSkippedRef.current = lastSkipped
   setLastSkippedRef.current = setLastSkipped
   setShowReviewSheetRef.current = setShowReviewSheet
-
-  // Potential savings from active swaps on the list
-  const potentialSavingsCents = Object.values(swapsByItemId).reduce((s, sw) => s + (sw.discount_cents || 0), 0)
 
   // Ref for handleLoadSavedList (defined later but only called from effects/handlers)
   const handleLoadSavedListRef = useRef<(id: number, mode: 'merge' | 'overwrite') => Promise<void>>(async () => {})
@@ -640,7 +623,7 @@ function AppInner() {
     // UI state
     pendingImages, setPendingImages,
     setFloatingLabels,
-    setShowDoneToast, setShowFireworks,
+    setShowDoneToast,
     receiptInputRef,
     setEarningsTotalCents,
   })
@@ -682,9 +665,6 @@ function AppInner() {
     if (flags.ob_link_email) { onboardingLinkEmailMentioned.current = true; localStorage.setItem('ob_link_email', '1') }
     if (flags.ob_diet) { onboardingDietAsked.current = true; localStorage.setItem('ob_diet', '1') }
   }
-
-  const [showWrapped, setShowWrapped] = useState(false)
-  const [milestoneData, setMilestoneData] = useState<{ cents: number; dollars: string; share_text: string; total_cents: number } | null>(null)
 
   // pennyChimeIn, chimeInTimer — moved before useListState
   const prevCheckedRef = useRef(-1)
@@ -796,8 +776,6 @@ function AppInner() {
     // Reset done state if items are no longer all checked (e.g., new items added)
     if (showDoneToast && !(items.length > 0 && items.every(i => i.checked))) {
       setShowDoneToast(false)
-      setShowFireworks(false)
-      setShowDoneOverlay(false)
     }
     prevDeptDoneRef.current = nowDone
     prevCheckedRef.current = checked
@@ -826,18 +804,6 @@ function AppInner() {
       if (newItemTimerRef.current) clearTimeout(newItemTimerRef.current)
     }
   }, [])
-
-  // Check for savings milestones when earnings screen opens
-  useEffect(() => {
-    if (screen !== 'earnings') return
-    fetchAPI('/api/milestones/check').then(d => {
-      if (d && !Array.isArray(d) && d.milestone) {
-        const m = d.milestone as { cents: number; dollars: string; share_text: string; total_cents: number }
-        setMilestoneData(m)
-        track('milestone_reached', { cents: m.cents, total_cents: m.total_cents })
-      }
-    }).catch(() => {})
-  }, [screen]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // phoneInputRef and codeInputRefs — extracted to useAuthState hook
 
@@ -911,7 +877,6 @@ function AppInner() {
         setSelectedItem(null)
         setShowReviewSheet(false)
         setShowSaveSheet(false)
-        setShowTripSheet(false)
 
       } else {
         // No state — resolve from URL
@@ -926,7 +891,6 @@ function AppInner() {
           setSelectedItem(null)
           setShowReviewSheet(false)
           setShowSaveSheet(false)
-          setShowTripSheet(false)
     
         }
       }
@@ -1157,7 +1121,6 @@ function AppInner() {
     }
   }
 
-  const npsCheckedRef = useRef(false)
   useEffect(() => {
     if (screen !== 'home') return
     reloadList().catch(e => { console.warn('[load] list failed:', e); setListLoading(false) })
@@ -1165,22 +1128,6 @@ function AppInner() {
     loadStoreLists().catch(e => console.warn('[load] store lists failed:', e))
     loadRestockNudges().catch(e => console.warn('[load] nudges failed:', e))
     loadStoreDeptOrder(activeStore).catch(e => console.warn('[load] dept order failed:', e))
-    // Only check NPS once per session — dismiss expires after 90 days
-    if (!npsCheckedRef.current) {
-      const dismissedAt = localStorage.getItem('nps_dismissed_at')
-      const dismissDays = 90
-      const isRecentlyDismissed = dismissedAt && (Date.now() - Number(dismissedAt)) < dismissDays * 86400000
-      if (!isRecentlyDismissed) {
-        npsCheckedRef.current = true
-        localStorage.removeItem('nps_dismissed_at')
-        localStorage.removeItem('nps_dismissed')
-        fetchAPI('/api/nps/check')
-          .then(data => { if (data && !Array.isArray(data) && data.show_nps) setShowNPS(true) })
-          .catch(e => console.warn('[load] nps check failed:', e))
-      } else {
-        npsCheckedRef.current = true
-      }
-    }
   }, [screen])
 
   // Reload department order when active store changes
@@ -1373,22 +1320,6 @@ function AppInner() {
 
   const activeTrips = trips.filter(t => !isTripExpired(t))
 
-  const handleSetTrip = async (day: string, timeLbl: string, exactTime: string) => {
-    if (!day) return
-    const timeMap: Record<string, string> = { morning: '09:00', afternoon: '14:00', evening: '18:00' }
-    const tripTime = timeLbl === 'exact' ? exactTime : (timeMap[timeLbl] || '')
-    const timeLabel = timeLbl && timeLbl !== 'exact' ? timeLbl : ''
-    const data = await fetchAPI('/api/trips', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ trip_date: day, trip_time: tripTime, time_label: timeLabel }),
-    })
-    if (!data) { showToast('Couldn\'t save your trip — please try again', 'error'); return }
-    setShowTripSheet(false)
-    loadTrips()
-    typePennyHome('Trip added! Everyone will see it.')
-  }
-
   const handleCancelTrip = async () => {
     const data = await fetchAPI('/api/trips', { method: 'DELETE' })
     if (!data) { showToast('Couldn\'t cancel your trip — please try again', 'error'); return }
@@ -1396,28 +1327,7 @@ function AppInner() {
     typePennyHome('Trip cancelled.')
   }
 
-  const getDayOptions = () => {
-    const options: { label: string; value: string }[] = []
-    const now = new Date()
-    for (let i = 2; i <= 7; i++) {
-      const d = new Date(now)
-      d.setDate(d.getDate() + i)
-      options.push({
-        label: d.toLocaleDateString('en-US', { weekday: 'long', month: 'short', day: 'numeric' }),
-        value: fmtDate(d),
-      })
-    }
-    return options
-  }
-
   const fmtDate = (d: Date) => d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0')
-  const todayStr = fmtDate(new Date())
-  const tomorrowDate = new Date()
-  tomorrowDate.setDate(tomorrowDate.getDate() + 1)
-  const tomorrowStr = fmtDate(tomorrowDate)
-  const satDate = new Date()
-  satDate.setDate(satDate.getDate() + (6 - satDate.getDay() || 7))
-  const satStr = fmtDate(satDate)
 
   // Show Penny chime-in when a household member has a trip planned (only for users who have added items)
   const tripChimeShown = useRef(false)
@@ -1459,13 +1369,20 @@ function AppInner() {
       if (pennyChimeIn) { setPennyChimeIn(null); if (chimeInTimer.current) { clearTimeout(chimeInTimer.current); chimeInTimer.current = null } }
       const shownChecked = checkedIds(items)
       const doneBtns = [
-        { label: 'Save List', onClick: () => { setShowDoneToast(false); setShowFireworks(false); setSaveNameInput(''); pushModalState(); setShowSaveSheet(true) } },
+        { label: 'Save List', onClick: () => { setShowDoneToast(false); setSaveNameInput(''); pushModalState(); setShowSaveSheet(true) } },
         // Checked items only. These buttons stay in Penny's bar after a housemate adds an item,
         // and "clear all" would delete that item too. In the done state every item is checked, so
         // clearing the checked ones is the same list. Only the items checked when Penny said so are
         // sent: one a housemate checks off later is not deleted unseen.
-        { label: 'Clear checked items', onClick: () => { setShowDoneToast(false); setShowFireworks(false); handleClearList(false, shownChecked) } },
+        { label: 'Clear checked items', onClick: () => { setShowDoneToast(false); handleClearList(false, shownChecked) } },
       ]
+      // Swaps on this trip: Penny's line asks for the receipt (it replaces the old done overlay).
+      const backCents = items.reduce((s, i) => s + (i.swap_savings_cents || 0), 0)
+      if (backCents > 0) {
+        typePennyHome(`All checked off. Take a photo of your receipt to get up to $${(backCents / 100).toFixed(2)} back.`,
+          [{ label: 'Take a photo of your receipt', onClick: () => receiptInputRef.current?.click() }, ...doneBtns])
+        return
+      }
       fetch(`/api/penny/quote?context=done${settingsFirstName ? '&name=' + encodeURIComponent(settingsFirstName) : ''}`)
         .then(r => r.ok ? r.json() : null)
         .then(data => typePennyHome(data?.quote || "You're done!", doneBtns))
@@ -1854,28 +1771,6 @@ function AppInner() {
 
   // handleSendChat — extracted to useChatState hook
 
-  const handleNPSSubmit = async (score: number, comment: string) => {
-    const result = await fetchAction('/api/nps', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ score, comment }),
-    })
-    if (result.ok) {
-      showToast('Thanks for your feedback!')
-      setShowNPS(false)
-      localStorage.setItem('nps_dismissed_at', Date.now().toString())
-    } else if (result.status !== 401) {
-      showToast('Couldn\'t save feedback — please try again', 'error')
-    }
-  }
-
-  const closeNPS = () => {
-    setShowNPS(false)
-    localStorage.setItem('nps_dismissed_at', Date.now().toString())
-    // Server-side dismiss guard — survives localStorage clears
-    fetchAPI('/api/nps/dismiss', { method: 'POST' }).catch(() => {})
-  }
-
   const handleFeedbackSubmit = async (body: string, type: string, urgency: string): Promise<boolean> => {
     try {
       // Append device context for debugging
@@ -1931,7 +1826,6 @@ function AppInner() {
       if (e.key !== 'Escape') return
       if (showDoneSummary) { setShowDoneSummary(false); return }
       if (selectedItem) { closeEditSheet(); return }
-      if (showTripSheet) { popModalState(); setShowTripSheet(false); return }
       if (showReviewSheet) { popModalState(); setShowReviewSheet(false); setLastAdded([]); setLastSkipped([]); return }
       if (showSaveSheet) { popModalState(); setShowSaveSheet(false); return }
     }
@@ -2178,7 +2072,7 @@ function AppInner() {
             position: 'absolute', left: '50%', top: '50%', transform: 'translate(-50%, -50%)', maxWidth: '60%', whiteSpace: 'nowrap', margin: 0,
           }}>{pageIcons[pageName]}{pageName}</span>
           {/* Savings badge — upper right */}
-          <SavingsBadge potentialSavingsCents={potentialSavingsCents} earningsTotalCents={earningsTotalCents} onOpen={() => setScreen('earnings')} />
+          <SavingsBadge availableCents={availableCents} onOpen={() => setScreen('earnings')} />
         </div>
       </div>
     )
@@ -2427,22 +2321,6 @@ function AppInner() {
       <div style={listStyles.page}>
         {renderPageHeader('Savings', 'earnings')}
         <div style={{ flex: 1, overflowY: 'auto', overscrollBehavior: 'none', WebkitOverflowScrolling: 'touch' }}>
-          {/* Groflo Wrapped CTA */}
-          <div
-            onClick={() => setShowWrapped(true)}
-            style={{
-              margin: '12px 16px', padding: '14px 16px', borderRadius: '12px', cursor: 'pointer',
-              background: 'linear-gradient(135deg, #35644F 0%, #2D8B5E 100%)',
-              display: 'flex', alignItems: 'center', gap: '12px',
-            }}
-          >
-            <span style={{ fontSize: '24px' }}>🎁</span>
-            <div style={{ flex: 1 }}>
-              <div style={{ fontFamily: FONT, fontSize: FONT_BASE, fontWeight: 600, color: '#FFF' }}>Your Monthly Wrapped</div>
-              <div style={{ fontFamily: FONT, fontSize: FONT_2XS, color: 'rgba(255,255,255,0.8)' }}>See your savings recap — share it!</div>
-            </div>
-            <span style={{ color: 'rgba(255,255,255,0.7)', fontSize: '1.25rem' }}>→</span>
-          </div>
           <EarningsScreen
             onBack={() => setScreen('home')}
 
@@ -2453,8 +2331,6 @@ function AppInner() {
         </div>
         {renderNavMenu()}
       </div>
-      {showWrapped && <WrappedCard onClose={() => setShowWrapped(false)} />}
-      {milestoneData && <MilestoneCard milestone={milestoneData} onClose={() => setMilestoneData(null)} />}
       </ScreenTransition>
     )
   }
@@ -2554,7 +2430,7 @@ function AppInner() {
             >{pageIcons['Shopping List']} {listName || 'Shopping List'}</span>
           )}
           {/* Savings badge — upper right */}
-          <SavingsBadge potentialSavingsCents={potentialSavingsCents} earningsTotalCents={earningsTotalCents} onOpen={() => setScreen('earnings')} />
+          <SavingsBadge availableCents={availableCents} onOpen={() => setScreen('earnings')} />
         </div>
         {/* Progress bar */}
         {items.length > 0 && (() => {
@@ -2647,7 +2523,7 @@ function AppInner() {
           >
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="var(--brand)" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z"/><circle cx="12" cy="13" r="3"/></svg>
             <span style={{ fontFamily: FONT, fontSize: FONT_2XS, color: 'var(--text)', lineHeight: 1.45 }}>
-              <strong>${(earningsPendingCents / 100).toFixed(2)} pending.</strong> Snap your receipt to get paid.
+              <strong>Up to ${(earningsPendingCents / 100).toFixed(2)} coming.</strong> Take a photo of your receipt.
             </span>
           </button>
           <button
@@ -2963,6 +2839,7 @@ function AppInner() {
                     onLongPress={handleUrgentToggle}
                     onSwapAccept={handleSwapAccept}
                     onSwapDecline={handleSwapDecline}
+                    onTurnOffSponsored={turnOffSponsored}
                   />
                 ))}
               </div>
@@ -2972,42 +2849,6 @@ function AppInner() {
         )}
       </div>
 
-
-      {/* Trip planner suggestion — once per session, 5+ unchecked items, no active trip, not for brand-new users */}
-      {hasEverAddedItems && !tripSuggestionDismissed && activeTrips.length === 0 && items.filter(i => !i.checked).length >= 5 && (
-        <div style={{
-          flexShrink: 0, padding: '8px 16px', backgroundColor: 'var(--surface)',
-          borderTop: '1px solid var(--border)',
-          display: 'flex', alignItems: 'center', gap: '10px',
-        }}>
-          <span style={{ flex: 1, fontFamily: FONT, fontSize: FONT_SM, color: 'var(--text)' }}>
-            Ready to shop? <button
-              onClick={() => { pushModalState(); setShowTripSheet(true) }}
-              style={{
-                background: 'none', border: 'none', color: 'var(--brand)', fontFamily: FONT,
-                fontSize: FONT_SM, fontWeight: 600, cursor: 'pointer', padding: 0,
-                textDecoration: 'underline', textUnderlineOffset: '2px',
-              }}
-            >Plan a trip</button>
-          </span>
-          <button
-            onClick={() => { setTripSuggestionDismissed(true); sessionStorage.setItem('groflo_trip_dismissed', '1') }}
-            aria-label="Dismiss trip suggestion"
-            style={{
-              background: 'none', border: 'none', cursor: 'pointer', padding: '4px',
-              color: 'var(--text-secondary)', display: 'flex', minWidth: '44px', minHeight: '44px',
-              alignItems: 'center', justifyContent: 'center',
-            }}
-          >
-            <svg width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden="true">
-              <path d="M1 1l10 10M11 1L1 11" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round"/>
-            </svg>
-          </button>
-        </div>
-      )}
-
-      {/* Confetti on list completion */}
-      {showFireworks && <Confetti onComplete={() => setShowFireworks(false)} />}
 
       {/* Done Shopping Summary */}
       {showDoneSummary && doneSummaryData && (
@@ -3023,62 +2864,15 @@ function AppInner() {
           handleCancelTrip={handleCancelTrip}
           handleClearList={handleClearList}
           onClose={() => { setShowDoneSummary(false); setDoneSummaryData(null) }}
-          onFinish={(firstTrip) => {
+          onFinish={() => {
             setShowDoneSummary(false)
             setDoneSummaryData(null)
-            if (firstTrip) setShowFireworks(true)
             typePennyHome('Trip complete — great job!')
           }}
           onSnapReceipt={() => receiptInputRef.current?.click()}
           hasSwapsToClaim={earningsTotalCents > 0}
         />
       )}
-
-      {/* "You're done!" overlay */}
-      {showDoneOverlay && !showDoneSummary && (() => {
-        const tripSavings = items.reduce((s, i) => s + (i.swap_savings_cents || 0), 0)
-        if (tripSavings > 0) {
-          // A solid card with a next step. It stays until dismissed or acted on.
-          return (
-            <div style={{ position: 'fixed', inset: 0, zIndex: 9998, backgroundColor: 'var(--overlay, rgba(0,0,0,0.4))', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '20px' }}>
-              <div role="dialog" aria-label="Trip done" style={{ width: '100%', maxWidth: '360px', backgroundColor: 'var(--brand)', color: '#fff', borderRadius: '20px', padding: '28px 24px', display: 'flex', flexDirection: 'column', gap: '12px', fontFamily: FONT, textAlign: 'left' }}>
-                <div style={{ fontSize: FONT_XS, fontWeight: 600, letterSpacing: '0.5px', textTransform: 'uppercase' }}>Saved this trip</div>
-                <div style={{ fontSize: '1.5rem', fontWeight: 600, lineHeight: 1.1, fontVariantNumeric: 'tabular-nums' }}>${(tripSavings / 100).toFixed(2)}</div>
-                <div style={{ fontSize: FONT_BASE, lineHeight: 1.4 }}>You're done! Snap your receipt to claim your savings.</div>
-                <button
-                  onClick={() => { setShowDoneOverlay(false); receiptInputRef.current?.click() }}
-                  style={{ minHeight: '44px', marginTop: '4px', border: 'none', borderRadius: '12px', backgroundColor: 'var(--surface)', color: 'var(--brand)', fontFamily: FONT, fontSize: FONT_LG, fontWeight: 600, cursor: 'pointer' }}
-                >Snap receipt</button>
-                <button
-                  onClick={() => setShowDoneOverlay(false)}
-                  style={{ minHeight: '44px', border: 'none', background: 'none', color: '#fff', fontFamily: FONT, fontSize: FONT_BASE, fontWeight: 600, cursor: 'pointer' }}
-                >Later</button>
-              </div>
-            </div>
-          )
-        }
-        return (
-          <div
-            style={{
-              position: 'fixed', inset: 0, zIndex: 9998,
-              display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: '8px',
-              backgroundColor: 'rgba(0,0,0,0.3)',
-              animation: 'done-overlay 3s ease forwards',
-              pointerEvents: 'none',
-            }}
-            onAnimationEnd={() => setShowDoneOverlay(false)}
-          >
-            <span style={{ fontSize: '2.25rem', fontWeight: 700, color: '#fff', fontFamily: FONT, textShadow: '0 2px 12px rgba(0,0,0,0.3)' }}>
-              You're done! 🎉
-            </span>
-            {tripSavings > 0 && (
-              <span style={{ fontSize: '1.125rem', fontWeight: 600, color: '#fff', fontFamily: FONT, textShadow: '0 2px 8px rgba(0,0,0,0.3)', opacity: 0.9 }}>
-                Saved ${(tripSavings / 100).toFixed(2)} this trip
-              </span>
-            )}
-          </div>
-        )
-      })()}
 
       {/* Floating "+N ItemName" drift animations */}
       {floatingLabels.map((label, i) => (
@@ -3150,16 +2944,6 @@ function AppInner() {
         />
       )}
 
-      {/* Post-swap share prompt — floating card after swap accept */}
-      {postSwapShare && (
-        <PostSwapShareCard
-          brand={postSwapShare.brand}
-          savings={postSwapShare.savings}
-          showToast={showToast}
-          onDismiss={() => setPostSwapShare(null)}
-        />
-      )}
-
       {/* Penny text + disambiguation + chat input */}
       <PennyBar
         pennyText={homePennyText}
@@ -3207,23 +2991,6 @@ function AppInner() {
 
       {renderNavMenu()}
 
-      {/* Trip planner bottom sheet */}
-      {showTripSheet && (
-        <TripPlannerSheet
-          activeTrips={activeTrips}
-          onClose={() => { popModalState(); setShowTripSheet(false) }}
-          onSaveTrip={handleSetTrip}
-          onCancelTrip={handleCancelTrip}
-          formatTripTime={formatTripTime}
-          isTripInProgress={isTripInProgress}
-          getDayOptions={getDayOptions}
-          todayStr={todayStr}
-          tomorrowStr={tomorrowStr}
-          satStr={satStr}
-          listStyles={listStyles}
-        />
-      )}
-
       {/* Allergies and diets: "Yes" on Penny's allergy question (G30) */}
       <DietarySheet
         open={dietarySheetOpen}
@@ -3231,11 +2998,6 @@ function AppInner() {
         onSaved={handleDietarySaved}
         onFailed={handleDietaryFailed}
       />
-
-      {/* NPS Survey Modal — Penny asks */}
-      {showNPS && (
-        <NPSSurveyModal onClose={closeNPS} onSubmit={handleNPSSubmit} />
-      )}
 
       {/* Join prompt: a /join link or a shared-list link asks before it moves anyone */}
       {showJoinPrompt && (
@@ -3831,13 +3593,6 @@ const globalCSS = `
     to { transform: translateY(0); opacity: 1; }
   }
 
-  @keyframes done-overlay {
-    0% { opacity: 0; }
-    15% { opacity: 1; }
-    70% { opacity: 1; }
-    100% { opacity: 0; }
-  }
-
   @keyframes skeleton-shimmer {
     0% { background-position: -200% 0; }
     100% { background-position: 200% 0; }
@@ -3860,14 +3615,6 @@ const globalCSS = `
   button:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }
 
   .sr-only { position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);border:0; }
-
-  @keyframes confetti-fall {
-    0% { transform: translateY(-10px) translateX(0) rotate(0deg); opacity: 1; }
-    25% { transform: translateY(25vh) translateX(15px) rotate(120deg); opacity: 1; }
-    50% { transform: translateY(50vh) translateX(-10px) rotate(240deg); opacity: 0.8; }
-    75% { transform: translateY(75vh) translateX(12px) rotate(360deg); opacity: 0.4; }
-    100% { transform: translateY(100vh) translateX(-5px) rotate(480deg); opacity: 0; }
-  }
 `
 
 // Inject the global styles into the document head.

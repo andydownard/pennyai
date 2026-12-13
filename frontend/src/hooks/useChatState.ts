@@ -66,7 +66,6 @@ interface UseChatStateOptions {
   setPendingImages: React.Dispatch<React.SetStateAction<string[]>>
   setFloatingLabels: React.Dispatch<React.SetStateAction<Array<{ text: string; key: number }>>>
   setShowDoneToast: React.Dispatch<React.SetStateAction<boolean>>
-  setShowFireworks: React.Dispatch<React.SetStateAction<boolean>>
   receiptInputRef: React.RefObject<HTMLInputElement | null>
   setEarningsTotalCents: React.Dispatch<React.SetStateAction<number>>
 }
