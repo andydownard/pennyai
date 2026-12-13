@@ -759,17 +759,7 @@ function AppInner() {
           .catch(() => showChimeIn(pickRandom(CHIME_IN_MESSAGES), 5000, { ambient: true }))
       }
     }
-    // Auto-expand departments that were done but now have unchecked items (user unchecked something)
-    if (checked < prevCheckedRef.current && prevCheckedRef.current > 0) {
-      const reopened = [...prevDeptDoneRef.current].filter(d => !nowDone.has(d))
-      if (reopened.length > 0) {
-        setExpandedDepts(prev => {
-          const next = new Set(prev)
-          reopened.forEach(d => next.add(d))
-          return next
-        })
-      }
-    }
+    // A done department reopens when it has an unchecked item again: useListState does that.
     // Reset done state if items are no longer all checked (e.g., new items added)
     if (showDoneToast && !(items.length > 0 && items.every(i => i.checked))) {
       setShowDoneToast(false)

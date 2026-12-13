@@ -33,6 +33,28 @@ test.describe('List operations', () => {
     await expect(page.getByRole('button', { name: 'Check off Milk' })).toBeVisible()
   })
 
+  // PR 167 review #2: a department that closed itself when done reopens when an unchecked item
+  // arrives in it, whether a housemate adds it or an edit moves it there.
+  test('a done department reopens when an unchecked item arrives in it', async ({ page }) => {
+    await addItemViaAPI(page, { name: 'Milk', department: 'Dairy & Eggs' })
+    await addItemViaAPI(page, { name: 'Bread', department: 'Bakery & Deli' })
+    await page.reload()
+    const dairy = page.getByRole('button', { name: /^Dairy & Eggs,/ })
+    await page.getByRole('button', { name: 'Check off Milk' }).click()
+    await expect(dairy).toHaveAttribute('aria-expanded', 'false')
+
+    await addItemViaAPI(page, { name: 'Eggs', department: 'Dairy & Eggs' })
+    await expect(page.getByRole('button', { name: 'Check off Eggs' })).toBeVisible({ timeout: 5_000 })
+
+    await page.getByRole('button', { name: 'Check off Eggs' }).click()
+    await expect(dairy).toHaveAttribute('aria-expanded', 'false')
+    await page.getByRole('button', { name: 'Edit Bread' }).click()
+    const sheet = page.getByRole('dialog', { name: 'Edit item' })
+    await sheet.getByRole('combobox', { name: 'Department' }).selectOption('Dairy & Eggs')
+    await sheet.getByRole('button', { name: 'Save' }).click()
+    await expect(page.getByRole('button', { name: 'Check off Bread' })).toBeVisible()
+  })
+
   test('toggle item checked via API', async ({ page }) => {
     await addItemViaAPI(page, { name: 'Milk', department: 'Dairy & Eggs' })
     await page.reload()
