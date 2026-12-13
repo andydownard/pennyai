@@ -68,7 +68,7 @@ describe('DietarySheet', () => {
     fireEvent.change(screen.getByLabelText('Anything else to avoid?'), { target: { value: 'Mustard, corn' } })
     fireEvent.click(save())
     await waitFor(() => expect(fetchAction).toHaveBeenCalled())
-    expect(patchBody()).toEqual({ allergens: ['Mustard', ' corn'], diets: [] })
+    expect(patchBody()).toEqual({ allergens: ['Mustard', ' corn'] })
   })
 
   it('pre-fills from GET: chips selected, other allergens in the field, other diets kept', async () => {
@@ -79,7 +79,7 @@ describe('DietarySheet', () => {
     fireEvent.click(chip('Halal'))
     fireEvent.click(save())
     await waitFor(() => expect(fetchAction).toHaveBeenCalled())
-    expect(patchBody()).toEqual({ allergens: ['peanut', 'mustard'], diets: ['vegan', 'halal', 'keto'] })
+    expect(patchBody()).toEqual({ diets: ['vegan', 'halal', 'keto'] })
   })
 
   it('matches stored values in any case, so un-toggling a "Vegan" chip removes it', async () => {
@@ -90,7 +90,7 @@ describe('DietarySheet', () => {
     fireEvent.click(chip('Vegan'))
     fireEvent.click(save())
     await waitFor(() => expect(fetchAction).toHaveBeenCalled())
-    expect(patchBody()).toEqual({ allergens: ['peanut'], diets: [] })
+    expect(patchBody()).toEqual({ diets: [] })
   })
 
   it('a failed save calls onFailed and keeps the choices', async () => {
@@ -121,6 +121,33 @@ describe('DietarySheet', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
     expect(props.onClose).toHaveBeenCalledTimes(1)
     expect(fetchAction).not.toHaveBeenCalled()
+  })
+
+  // Release review #3: a stale sheet must not erase an allergy saved elsewhere.
+  it('sends only the changed field and the revision GET returned', async () => {
+    renderSheet({ allergens: ['peanut'], diets: [], avoid_brands: [], revision: 4 })
+    await waitFor(() => expect(chip('Peanuts').getAttribute('aria-pressed')).toBe('true'))
+    fireEvent.click(chip('Vegan'))
+    fireEvent.click(save())
+    await waitFor(() => expect(fetchAction).toHaveBeenCalled())
+    expect(patchBody()).toEqual({ diets: ['vegan'], revision: 4 })
+  })
+
+  it('a 409 says the settings changed elsewhere and reloads them, without onSaved or onFailed', async () => {
+    vi.mocked(fetchAction).mockResolvedValue({ ok: false, status: 409 })
+    const props = renderSheet({ allergens: [], diets: [], avoid_brands: [], revision: 1 })
+    await waitFor(() => expect(fetchAPI).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect((save() as HTMLButtonElement).disabled).toBe(true))
+    // Another device saved peanuts meanwhile.
+    vi.mocked(fetchAPI).mockResolvedValue({ allergens: ['peanut'], diets: [], avoid_brands: [], revision: 2 })
+    fireEvent.click(chip('Vegan'))
+    fireEvent.click(save())
+    await waitFor(() => expect(screen.getByRole('alert').textContent).toBe('Your dietary settings changed on another device. Check them and save again.'))
+    await waitFor(() => expect(chip('Peanuts').getAttribute('aria-pressed')).toBe('true'))
+    expect(fetchAPI).toHaveBeenCalledTimes(2)
+    expect(chip('Vegan').getAttribute('aria-pressed')).toBe('false')
+    expect(props.onSaved).not.toHaveBeenCalled()
+    expect(props.onFailed).not.toHaveBeenCalled()
   })
 
   it('uses no forbidden vocabulary in its copy', async () => {

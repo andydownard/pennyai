@@ -255,7 +255,10 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 }
 
 // listItemColumns is the shared SELECT column list for list_items queries.
-const listItemColumns = "li.id, li.name, li.brand, li.department, li.quantity, li.size, li.notes, li.source, li.checked, li.urgent, li.created_at, COALESCE(u.name,''), li.claimed_by, COALESCE(cu.name,''), li.swap_savings_cents, li.emoji, ckb.id, ckb.name"
+// The last column is the row's version: Postgres gives a row a new xmin on
+// every UPDATE, so a client can send back the version it saw and the server
+// can refuse a write once the row has changed (release review #7).
+const listItemColumns = "li.id, li.name, li.brand, li.department, li.quantity, li.size, li.notes, li.source, li.checked, li.urgent, li.created_at, COALESCE(u.name,''), li.claimed_by, COALESCE(cu.name,''), li.swap_savings_cents, li.emoji, ckb.id, ckb.name, li.xmin::text"
 
 // listItemJoins is the shared FROM/JOIN clause for list_items queries.
 const listItemJoins = "list_items li JOIN users u ON u.id = li.user_id LEFT JOIN users cu ON cu.id = li.claimed_by" +
