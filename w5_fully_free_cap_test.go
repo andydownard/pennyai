@@ -156,10 +156,10 @@ func TestBR5_SkuSwapUnaffected(t *testing.T) {
 		"offer_brand":        "SwapCo",
 		"offer_product":      "SwapCo Cola 12pk",
 		"discount_cents":     150,
-		"daily_budget_cents": 150,
+		"daily_budget_cents": 300,
 	})
 	if code != http.StatusCreated {
-		t.Fatalf("sku_swap budget = discount: got %d %v, want 201", code, body)
+		t.Fatalf("sku_swap budget = discount + fee: got %d %v, want 201", code, body)
 	}
 }
 

@@ -66,11 +66,9 @@ func (s *Server) checkDealsForItems(userID string, addedItems []ListItem) *Pendi
 		return nil
 	}
 
-	// With BRAND_FUNDS_REQUIRED, deals whose brand cannot pay fee + rebate pause.
-	fundedFilter := ""
-	if s.config.BrandFundsRequired {
-		fundedFilter = "AND " + dealFundedSQL
-	}
+	// Offer only a deal with budget room for one full accept and, with
+	// BRAND_FUNDS_REQUIRED, brand funds for it.
+	fundedFilter := "AND " + s.dealOfferableSQL("brand_deals")
 
 	// Load active deals with price comparison & why data
 	rows, err := s.db.Query(`

@@ -56,9 +56,49 @@ var errLedgerNoFunds = errors.New("brand funds cannot cover the fee and rebate")
 // dealFundedSQL is true for a brand_deals row (unaliased) whose owner's
 // available funds cover the fee plus one rebate cap (the same amount the
 // accept debits), or that has no owner.
-var dealFundedSQL = `(brand_deals.brand_user_id IS NULL OR EXISTS (SELECT 1 FROM brand_balance bb
-	WHERE bb.brand_user_id = brand_deals.brand_user_id
-	  AND bb.balance_cents >= ` + strconv.Itoa(swapAcceptFeeCents) + ` + CASE WHEN brand_deals.deal_type = 'fully_free' THEN brand_deals.max_rebate_cents ELSE brand_deals.discount_cents END))`
+var dealFundedSQL = dealFundedSQLFor("brand_deals")
+
+// dealFundedSQLFor is dealFundedSQL for a brand_deals row aliased a.
+func dealFundedSQLFor(a string) string {
+	return `(` + a + `.brand_user_id IS NULL OR EXISTS (SELECT 1 FROM brand_balance bb
+	WHERE bb.brand_user_id = ` + a + `.brand_user_id
+	  AND bb.balance_cents >= ` + strconv.Itoa(swapAcceptFeeCents) + ` + CASE WHEN ` + a + `.deal_type = 'fully_free' THEN ` + a + `.max_rebate_cents ELSE ` + a + `.discount_cents END))`
+}
+
+// dealAcceptCostSQL is what one accept takes from the deal's budget (a is the
+// brand_deals alias): a fully_free fee plus its max rebate; a brand-owned
+// swap's fee plus its discount; a house swap's discount.
+func dealAcceptCostSQL(a string) string {
+	fee := strconv.Itoa(swapAcceptFeeCents)
+	return `(CASE WHEN ` + a + `.deal_type = 'fully_free' THEN ` + a + `.max_rebate_cents + ` + fee +
+		` WHEN ` + a + `.brand_user_id IS NOT NULL THEN ` + a + `.discount_cents + ` + fee +
+		` ELSE ` + a + `.discount_cents END)`
+}
+
+// dealHasRoomSQL is true when the deal's budget (unlimited at 0) has room for
+// one full accept, so a shopper is never offered a swap whose tap would only
+// meet "Deal budget exhausted".
+func dealHasRoomSQL(a string) string {
+	return `(` + a + `.total_budget_cents = 0 OR ` + a + `.total_budget_cents - ` + a + `.budget_spent_cents - ` + a +
+		`.budget_reserved_cents >= ` + dealAcceptCostSQL(a) + `)`
+}
+
+// autoPauseDealSQL pauses an active deal (one placeholder: its id) whose
+// spent budget leaves less than one full accept. Reserved money is not
+// counted as gone: an expired reservation gives it back.
+var autoPauseDealSQL = `UPDATE brand_deals SET status = 'paused'
+	WHERE id = ? AND status = 'active' AND total_budget_cents > 0
+	  AND total_budget_cents - budget_spent_cents < ` + dealAcceptCostSQL("brand_deals")
+
+// dealOfferableSQL is the money side of offering a deal: room in its budget
+// and, with BRAND_FUNDS_REQUIRED, brand funds for one accept.
+func (s *Server) dealOfferableSQL(a string) string {
+	q := dealHasRoomSQL(a)
+	if s.config.BrandFundsRequired {
+		q += " AND " + dealFundedSQLFor(a)
+	}
+	return q
+}
 
 // openHoldSQL is true for a rebate_hold row aliased h with no release yet.
 const openHoldSQL = `h.type = 'rebate_hold' AND NOT EXISTS (SELECT 1 FROM brand_transactions r
@@ -182,6 +222,21 @@ func initBrandLedgerSchema(db dbExecer) {
 	)`)
 }
 
+// brandLedgerLockClass namespaces the per-brand ledger advisory lock.
+const brandLedgerLockClass = 7301
+
+// lockBrandLedger serialises one brand's ledger writes for the rest of tx.
+// Every path that adds a fee, rebate payment or deposit row takes it before
+// it inserts, so markFundedRebates always sees every earlier row committed
+// (review: two concurrent settlements could each fund against the same
+// deposit). Taken before any brand_balance row lock in the same tx.
+func lockBrandLedger(q dbExecer, brandUserID int) error {
+	if _, err := q.Exec("SELECT pg_advisory_xact_lock(?, ?)", brandLedgerLockClass, brandUserID); err != nil {
+		return fmt.Errorf("lock brand %d ledger: %w", brandUserID, err)
+	}
+	return nil
+}
+
 // ledgerDebit takes cents from the brand's balance in tx. With enforce, a
 // balance that cannot cover it refuses (false); without, the balance may go
 // negative (owed).
@@ -207,6 +262,9 @@ func ledgerDebit(tx *PGTx, brandUserID, cents int, enforce bool) (bool, error) {
 func ledgerHoldAtAccept(tx *PGTx, brandUserID, dealID, swapEventID, capCents int, window time.Duration, enforce bool) error {
 	if capCents < 0 {
 		return fmt.Errorf("negative rebate cap %d", capCents)
+	}
+	if err := lockBrandLedger(tx, brandUserID); err != nil {
+		return err
 	}
 	ok, err := ledgerDebit(tx, brandUserID, swapAcceptFeeCents+capCents, enforce)
 	if err != nil {
@@ -249,6 +307,9 @@ func ledgerSettle(tx *PGTx, swapEventID, provenCents int, enforce bool) (ledgerO
 	}
 	if err != nil {
 		return 0, 0, fmt.Errorf("load hold: %w", err)
+	}
+	if err := lockBrandLedger(tx, brandUserID); err != nil {
+		return 0, 0, err
 	}
 	// The hold carries the terms accepted; a negative proof means "all of it".
 	paid := provenCents
@@ -309,7 +370,8 @@ func markFundedRebates(q dbExecer, brandUserID int) error {
 		WHERE p.brand_user_id = ? AND p.type = 'rebate_paid' AND p.funded_at IS NULL
 		  AND (SELECT COALESCE(SUM(d.amount_cents), 0) FROM brand_transactions d WHERE d.brand_user_id = p.brand_user_id AND d.type = 'deposit')
 		   >= (SELECT COALESCE(SUM(f.amount_cents), 0) FROM brand_transactions f WHERE f.brand_user_id = p.brand_user_id AND f.type = 'swap_fee')
-		    + (SELECT COALESCE(SUM(e.amount_cents), 0) FROM brand_transactions e WHERE e.brand_user_id = p.brand_user_id AND e.type = 'rebate_paid' AND e.id <= p.id)`,
+		    + (SELECT COALESCE(SUM(e.amount_cents), 0) FROM brand_transactions e WHERE e.brand_user_id = p.brand_user_id AND e.type = 'rebate_paid'
+		         AND (e.id <= p.id OR e.funded_at IS NOT NULL))`,
 		brandUserID)
 	if err != nil {
 		return fmt.Errorf("mark funded rebates: %w", err)

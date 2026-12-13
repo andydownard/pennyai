@@ -130,8 +130,10 @@ func TestREB10_ConcurrentAcceptsReserveOnlyWhatBudgetCovers(t *testing.T) {
 		case http.StatusCreated:
 			won++
 		case http.StatusBadRequest:
-			if bodies[i]["error"] != "Deal budget exhausted" {
-				t.Errorf("accept %d: refusal %v, want \"Deal budget exhausted\"", i, bodies[i]["error"])
+			// A loser sees the budget exhausted, or the deal already paused
+			// (the winner's accept left no room for another).
+			if e := bodies[i]["error"]; e != "Deal budget exhausted" && e != "Deal no longer available" {
+				t.Errorf("accept %d: refusal %v, want budget exhausted or no longer available", i, e)
 			}
 		default:
 			t.Errorf("accept %d: got %d, want 201 or 400", i, c)

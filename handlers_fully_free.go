@@ -317,14 +317,11 @@ func (s *Server) verifyFullyFreeRebate(userID string, rebateID int) (ffVerifyRes
 		return s.endFullyFreeRebateAfterRefusal(rebateID, userID, dealID)
 	}
 
-	// Auto-pause deal if budget now exhausted
-	var newBudgetSpent int
-	tx.QueryRow("SELECT budget_spent_cents FROM brand_deals WHERE id = ?", dealID).Scan(&newBudgetSpent)
-	if budgetTotal > 0 && newBudgetSpent >= budgetTotal {
-		if _, err := tx.Exec("UPDATE brand_deals SET status = 'paused' WHERE id = ?", dealID); err != nil {
-			return ffVerifyResult{}, fmt.Errorf("auto-pause deal %d: %w", dealID, err)
-		}
-		log.Printf("[fully_free] deal %d auto-paused: budget exhausted", dealID)
+	// Auto-pause the deal once its spent budget leaves no room for one accept.
+	if res, err := tx.Exec(autoPauseDealSQL, dealID); err != nil {
+		return ffVerifyResult{}, fmt.Errorf("auto-pause deal %d: %w", dealID, err)
+	} else if n, _ := res.RowsAffected(); n > 0 {
+		log.Printf("[fully_free] deal %d auto-paused: budget left is below one accept", dealID)
 	}
 
 	if err := tx.Commit(); err != nil {

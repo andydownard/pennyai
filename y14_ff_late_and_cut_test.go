@@ -598,7 +598,7 @@ func TestY14_B_BrandPutHighestFloorNamed(t *testing.T) {
 	sku := createTestDeal(t, server, cookie) // discount 150
 	server.db.Exec("UPDATE brand_deals SET budget_spent_cents = 100 WHERE id = ?", sku)
 	if code, body := brn9Put(server, cookie, sku, map[string]interface{}{"daily_budget_cents": 120}); code != 400 ||
-		body["error"] != "Budget must be at least the discount." {
+		body["error"] != "Budget must be at least the discount plus the $1.50 fee." {
 		t.Errorf("sku PUT 120 (discount $1.50 > committed $1.00): %d %v", code, body)
 	}
 	server.db.Exec("UPDATE brand_deals SET budget_spent_cents = 900 WHERE id = ?", sku)

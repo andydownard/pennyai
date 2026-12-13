@@ -363,18 +363,14 @@ func (s *Server) handleSwapAction(w http.ResponseWriter, req ParseAndAddRequest,
 			}
 		}
 
-		// Auto-pause deal if budget now exhausted (not applicable for fully_free since budget debit is deferred)
-		if !isFullyFree {
-			var newBudgetSpent int
-			tx.QueryRow("SELECT budget_spent_cents FROM brand_deals WHERE id = ?", req.SwapDealID).Scan(&newBudgetSpent)
-			if budgetTotal > 0 && newBudgetSpent >= budgetTotal {
-				if _, err := tx.Exec("UPDATE brand_deals SET status = 'paused' WHERE id = ?", req.SwapDealID); err != nil {
-					log.Printf("[swaps] failed to auto-pause deal %d: %v", req.SwapDealID, err)
-					writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to process swap"})
-					return // deferred tx.Rollback() discards every write above
-				}
-				log.Printf("[swaps] deal %d auto-paused: budget exhausted", req.SwapDealID)
-			}
+		// Auto-pause the deal once its spent budget leaves no room for one more
+		// full accept. Reserved money is not counted: it may come back.
+		if res, err := tx.Exec(autoPauseDealSQL, req.SwapDealID); err != nil {
+			log.Printf("[swaps] failed to auto-pause deal %d: %v", req.SwapDealID, err)
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to process swap"})
+			return // deferred tx.Rollback() discards every write above
+		} else if n, _ := res.RowsAffected(); n > 0 {
+			log.Printf("[swaps] deal %d auto-paused: budget left is below one accept", req.SwapDealID)
 		}
 
 		if err := tx.Commit(); err != nil {

@@ -113,12 +113,7 @@ func (s *Server) sendBrandDigest(brandUserID string, email, companyName string) 
 		acceptRate = totalAccepted * 100 / totalOffered
 	}
 
-	var spentCents int
-	s.db.QueryRow(`
-		SELECT COALESCE(SUM(bd.discount_cents), 0) FROM swap_events se
-		JOIN brand_deals bd ON bd.id = se.deal_id
-		WHERE bd.brand_user_id = ? AND se.action = 'accepted' AND se.created_at >= ? AND se.created_at < ?
-	`, brandUserID, weekStart, weekEnd).Scan(&spentCents)
+	spentCents := s.brandLedgerSpendCents(brandUserID, weekStart, weekEnd)
 
 	var verifiedPurchases, pendingClaims int
 	s.db.QueryRow(`
@@ -198,8 +193,8 @@ func (s *Server) sendBrandDigest(brandUserID string, email, companyName string) 
 
 // buildBrandDigestHTML generates the HTML email body for the weekly brand digest.
 func buildBrandDigestHTML(d brandDigestData) string {
-	spent := fmt.Sprintf("$%d.%02d", d.SpentCentsThisWeek/100, d.SpentCentsThisWeek%100)
-	balance := fmt.Sprintf("$%d.%02d", d.BalanceCents/100, d.BalanceCents%100)
+	spent := signedDollars(d.SpentCentsThisWeek)
+	balance := signedDollars(d.BalanceCents)
 
 	return fmt.Sprintf(`<!DOCTYPE html>
 <html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head>
@@ -382,4 +377,25 @@ func (s *Server) handleBrandUnsubscribe(w http.ResponseWriter, r *http.Request) 
 	<p>You'll stop receiving weekly performance summaries.</p>
 	<form method="POST"><button type="submit" style="background:#35644F;color:#fff;border:none;padding:12px 32px;border-radius:8px;font-size:15px;cursor:pointer;">Unsubscribe</button></form>
 	</body></html>`))
+}
+
+// signedDollars formats cents as dollars with a leading minus for a negative
+// amount: -150 is "-$1.50", never "$-1.-50".
+func signedDollars(cents int) string {
+	sign := ""
+	if cents < 0 {
+		sign = "-"
+		cents = -cents
+	}
+	return fmt.Sprintf("%s$%d.%02d", sign, cents/100, cents%100)
+}
+
+// brandLedgerSpendCents is what the ledger charged the brand in [start, end):
+// swap fees plus rebates paid. Holds are not spent; released holds came back.
+func (s *Server) brandLedgerSpendCents(brandUserID, start, end string) int {
+	var cents int
+	s.db.QueryRow(`SELECT COALESCE(SUM(amount_cents), 0) FROM brand_transactions
+		WHERE brand_user_id = ? AND type IN ('swap_fee', 'rebate_paid') AND created_at >= ? AND created_at < ?`,
+		brandUserID, start, end).Scan(&cents)
+	return cents
 }

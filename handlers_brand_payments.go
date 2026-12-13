@@ -200,6 +200,11 @@ func (s *Server) creditTestDepositToDeal(brandUserID string, amountCents, dealID
 		return fmt.Errorf("starting transaction: %w", err)
 	}
 	defer tx.Rollback()
+	if id, err := strconv.Atoi(brandUserID); err == nil {
+		if err := lockBrandLedger(tx, id); err != nil {
+			return err
+		}
+	}
 
 	res, err := tx.Exec(`INSERT INTO brand_balance (brand_user_id, balance_cents, last_deposit_at)
 		VALUES (?, ?, CURRENT_TIMESTAMP)
@@ -522,6 +527,12 @@ func (s *Server) creditBrandDeposit(brandUserID, stripeID string, amountCents, d
 		return fmt.Errorf("starting transaction: %w", err)
 	}
 	defer tx.Rollback()
+
+	if id, err := strconv.Atoi(brandUserID); err == nil {
+		if err := lockBrandLedger(tx, id); err != nil {
+			return err
+		}
+	}
 
 	// Claim the payment_intent. Losers of the race affect zero rows.
 	res, err := tx.Exec(`INSERT INTO brand_transactions (brand_user_id, type, amount_cents, description, stripe_id, deal_id)

@@ -18,7 +18,7 @@ const (
 	brn9MsgStatus      = "Status must be active or paused."
 	brn9MsgMixed       = "Change status and content in separate requests."
 	brn9MsgDiscountCap = "Discount cannot exceed $100.00."
-	brn9MsgBudgetLow   = "Budget must be at least the discount."
+	brn9MsgBudgetLow   = "Budget must be at least the discount plus the $1.50 fee."
 	brn9MsgBudgetCap   = "Budget cannot exceed $1,000,000.00."
 	brn9MsgPauseResume = "Deal cannot be paused or resumed from its current status."
 	brn9MsgClosed      = "Deal can no longer be edited."
@@ -157,18 +157,18 @@ func TestUpdateDeal_MergedMoneyValidation(t *testing.T) {
 	cookie := brn9Brand(t, server, "MergeCo")
 	dealID := createTestDeal(t, server, cookie) // discount 150, budget 10000
 
-	// Budget-only edit below the stored discount.
-	if code, body := brn9Put(server, cookie, dealID, map[string]interface{}{"daily_budget_cents": 149}); code != http.StatusBadRequest || body["error"] != brn9MsgBudgetLow {
-		t.Errorf("budget 149 under stored discount 150: got %d %v, want 400 %q", code, body, brn9MsgBudgetLow)
+	// Budget-only edit below the stored discount plus the $1.50 fee.
+	if code, body := brn9Put(server, cookie, dealID, map[string]interface{}{"daily_budget_cents": 299}); code != http.StatusBadRequest || body["error"] != brn9MsgBudgetLow {
+		t.Errorf("budget 299 under stored discount 150 + fee 150: got %d %v, want 400 %q", code, body, brn9MsgBudgetLow)
 	}
-	// Discount-only edit above the stored budget.
-	if code, _ := brn9Put(server, cookie, dealID, map[string]interface{}{"daily_budget_cents": 200}); code != http.StatusOK {
-		t.Fatalf("budget 200: got %d, want 200", code)
+	// Discount-only edit above the stored budget less the fee.
+	if code, _ := brn9Put(server, cookie, dealID, map[string]interface{}{"daily_budget_cents": 350}); code != http.StatusOK {
+		t.Fatalf("budget 350: got %d, want 200", code)
 	}
 	if code, body := brn9Put(server, cookie, dealID, map[string]interface{}{"discount_cents": 300}); code != http.StatusBadRequest || body["error"] != brn9MsgBudgetLow {
-		t.Errorf("discount 300 over stored budget 200: got %d %v, want 400 %q", code, body, brn9MsgBudgetLow)
+		t.Errorf("discount 300 + fee over stored budget 350: got %d %v, want 400 %q", code, body, brn9MsgBudgetLow)
 	}
-	if r := brn9Load(t, server, dealID); r.discount != 150 || r.budget != 200 || r.status != "active" {
+	if r := brn9Load(t, server, dealID); r.discount != 150 || r.budget != 350 || r.status != "active" {
 		t.Errorf("row after refused discount: %+v", r)
 	}
 
