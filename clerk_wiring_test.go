@@ -183,8 +183,8 @@ func TestRequireSession_PreservesLegacy401Messages(t *testing.T) {
 // future edit alters a directive, this test fails and the author has to decide
 // deliberately rather than drift.
 const (
-	wantEmbedCSP = "default-src 'self'; script-src 'self' https://www.googletagmanager.com; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; connect-src 'self' https://www.google-analytics.com https://www.googletagmanager.com; frame-src 'self'; frame-ancestors 'self' https://vibeflourishing.com https://vibeflourishing-production.up.railway.app https://deck.groflo.io https://deck.thrift.ly https://localhost:5173"
-	wantAppCSP   = "default-src 'self'; script-src 'self' https://www.googletagmanager.com; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; connect-src 'self' https://*.ingest.us.sentry.io https://us.i.posthog.com https://www.google-analytics.com https://www.googletagmanager.com https://penny.rallytasks.com; frame-src 'self'; frame-ancestors 'self' https://penny.rallytasks.com; font-src 'self'"
+	wantEmbedCSP = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; connect-src 'self'; frame-src 'self'; frame-ancestors 'self' https://vibeflourishing.com https://vibeflourishing-production.up.railway.app https://deck.groflo.io https://deck.thrift.ly https://localhost:5173"
+	wantAppCSP   = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; connect-src 'self' https://*.ingest.us.sentry.io https://us.i.posthog.com https://penny.rallytasks.com; frame-src 'self'; frame-ancestors 'self' https://penny.rallytasks.com; font-src 'self'"
 )
 
 func TestAPIConfig_ShapeIsClerkEnabledOnly(t *testing.T) {

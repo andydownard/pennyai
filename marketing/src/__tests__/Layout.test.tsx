@@ -2,6 +2,8 @@ import { render, screen } from '@testing-library/react'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import Layout from '../components/Layout'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 
 // We need to mock sub-components that are imported by Layout
 // to keep tests focused on Layout's own behavior
@@ -119,47 +121,20 @@ describe('Layout component', () => {
     })
   })
 
-  // ===== GA4 TRACKING =====
-  describe('GA4 page view tracking', () => {
-    it('calls gtag page_view event when gtag exists', () => {
-      const gtagMock = vi.fn()
-      ;(window as unknown as { gtag: typeof gtagMock }).gtag = gtagMock
-      renderLayout('/')
-      const pageViewCalls = gtagMock.mock.calls.filter(
-        c => c[0] === 'event' && c[1] === 'page_view'
-      )
-      expect(pageViewCalls.length).toBeGreaterThan(0)
-      delete (window as unknown as { gtag?: unknown }).gtag
-    })
-
-    it('does not throw when gtag is not defined', () => {
-      delete (window as unknown as { gtag?: unknown }).gtag
-      expect(() => renderLayout('/')).not.toThrow()
-    })
-
-    it('includes page_path in gtag event', () => {
+  // ===== NO GOOGLE ANALYTICS =====
+  // Owner decision 2026-12-12 (FIX_LIST row 51): no Google Analytics anywhere.
+  describe('no Google Analytics', () => {
+    it('never calls gtag, even if a gtag function exists', () => {
       const gtagMock = vi.fn()
       ;(window as unknown as { gtag: typeof gtagMock }).gtag = gtagMock
       renderLayout('/test')
-      const pageViewCalls = gtagMock.mock.calls.filter(
-        c => c[0] === 'event' && c[1] === 'page_view'
-      )
-      expect(pageViewCalls.length).toBeGreaterThan(0)
-      const eventData = pageViewCalls[0][2]
-      expect(eventData.page_path).toBe('/test')
+      expect(gtagMock).not.toHaveBeenCalled()
       delete (window as unknown as { gtag?: unknown }).gtag
     })
 
-    it('includes page_title in gtag event', () => {
-      const gtagMock = vi.fn()
-      ;(window as unknown as { gtag: typeof gtagMock }).gtag = gtagMock
-      renderLayout('/')
-      const pageViewCalls = gtagMock.mock.calls.filter(
-        c => c[0] === 'event' && c[1] === 'page_view'
-      )
-      const eventData = pageViewCalls[0][2]
-      expect(eventData.page_title).toBeDefined()
-      delete (window as unknown as { gtag?: unknown }).gtag
+    it('index.html loads no Google Analytics', () => {
+      const html = readFileSync(join(__dirname, '..', '..', 'index.html'), 'utf8')
+      expect(html).not.toMatch(/googletagmanager|google-analytics|gtag/)
     })
   })
 
@@ -234,40 +209,6 @@ describe('Layout component', () => {
     })
   })
 
-  // ===== GA4 TRACKING DETAILS =====
-  describe('GA4 tracking details', () => {
-    it('sends page_view event with correct page_path for root', () => {
-      const gtagMock = vi.fn()
-      ;(window as unknown as { gtag: typeof gtagMock }).gtag = gtagMock
-      renderLayout('/')
-      const pageViewCalls = gtagMock.mock.calls.filter(
-        c => c[0] === 'event' && c[1] === 'page_view'
-      )
-      expect(pageViewCalls[0][2].page_path).toBe('/')
-      delete (window as unknown as { gtag?: unknown }).gtag
-    })
-
-    it('sends page_view event with correct page_path for /test', () => {
-      const gtagMock = vi.fn()
-      ;(window as unknown as { gtag: typeof gtagMock }).gtag = gtagMock
-      renderLayout('/test')
-      const pageViewCalls = gtagMock.mock.calls.filter(
-        c => c[0] === 'event' && c[1] === 'page_view'
-      )
-      expect(pageViewCalls[0][2].page_path).toBe('/test')
-      delete (window as unknown as { gtag?: unknown }).gtag
-    })
-
-    it('gtag event uses "event" as first argument', () => {
-      const gtagMock = vi.fn()
-      ;(window as unknown as { gtag: typeof gtagMock }).gtag = gtagMock
-      renderLayout('/')
-      const firstCall = gtagMock.mock.calls.find(c => c[1] === 'page_view')
-      expect(firstCall?.[0]).toBe('event')
-      delete (window as unknown as { gtag?: unknown }).gtag
-    })
-  })
-
   // ===== COMPONENT INTEGRATION =====
   describe('component integration', () => {
     it('renders all 3 layout components (Header, main, Footer)', () => {
@@ -303,9 +244,5 @@ describe('Layout component', () => {
       expect(screen.getByTestId('home-page')).toBeInTheDocument()
     })
 
-    it('renders without gtag defined (no error)', () => {
-      delete (window as unknown as { gtag?: unknown }).gtag
-      expect(() => renderLayout('/')).not.toThrow()
-    })
   })
 })

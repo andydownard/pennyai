@@ -24,8 +24,8 @@ export async function login(page: Page, name?: string): Promise<void> {
   const res = await page.request.post('/auth/test-login', { data: name ? { name } : {} })
   expect(res.status(), 'POST /auth/test-login (is the server running with TEST_MODE=true?)').toBe(200)
 
-  // 'domcontentloaded', not 'load': index.html pulls gtag from googletagmanager.com, and a slow
-  // or blocked third-party request would otherwise stall 'load' for the whole test timeout.
+  // 'domcontentloaded', not 'load': a slow or blocked third-party request (Sentry, PostHog)
+  // would otherwise stall 'load' for the whole test timeout.
   await page.goto('/', { waitUntil: 'domcontentloaded' })
   await expect(homeInput(page)).toBeVisible({ timeout: 10_000 })
 }

@@ -2,13 +2,16 @@
 // words the brand forbids (CLAUDE.md vocabulary table). Run: npm run lint:vocab
 //
 // "User-facing" means string literals and JSX text. Comments and test files are
-// not checked.
+// not checked. index.html and public/manifest.json (link previews and the
+// install sheet) are checked as plain text, HTML comments aside.
 import { readdirSync, readFileSync, statSync } from 'node:fs'
 import { join, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 export const FORBIDDEN = [
-  { re: /\bAI assistant\b/i, label: 'AI assistant' },
+  { re: /\bAI\b/, label: 'AI' },
+  { re: /\bassistant\b/i, label: 'assistant' },
+  { re: /\bcarts?\b/i, label: 'cart' },
   { re: /\bchatbot\b/i, label: 'chatbot' },
   { re: /\bbot\b/i, label: 'bot' },
   { re: /\bThriftly\b/i, label: 'Thriftly' },
@@ -81,6 +84,16 @@ export function findViolations(source) {
   return out
 }
 
+// Plain-text files: every line counts except HTML comments.
+export function findTextViolations(text) {
+  const out = []
+  const lines = text.replace(/<!--[\s\S]*?-->/g, (c) => c.replace(/[^\n]/g, ' ')).split('\n')
+  lines.forEach((t, i) => {
+    for (const f of FORBIDDEN) if (f.re.test(t)) out.push({ line: i + 1, label: f.label, text: t.trim().slice(0, 80) })
+  })
+  return out
+}
+
 const isTestFile = (p) => /\.(test|spec)\.[tj]sx?$/.test(p) || /(^|\/)test-setup\.[tj]s$/.test(p) || /(^|\/)__tests__\//.test(p)
 
 function* walk(dir) {
@@ -100,6 +113,12 @@ function main() {
     for (const v of findViolations(readFileSync(file, 'utf8'))) {
       failures++
       console.error(`src/${rel}:${v.line}: forbidden word "${v.label}" in user-facing text: ${v.text}`)
+    }
+  }
+  for (const f of ['index.html', 'public/manifest.json']) {
+    for (const v of findTextViolations(readFileSync(fileURLToPath(new URL(`../${f}`, import.meta.url)), 'utf8'))) {
+      failures++
+      console.error(`${f}:${v.line}: forbidden word "${v.label}": ${v.text}`)
     }
   }
   if (failures) {
