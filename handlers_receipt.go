@@ -13,18 +13,17 @@ import (
 	"time"
 )
 
-// Receipt rate limiters, per user. A slot is a scan that used the verdict:
-// receiptSlotsPerDay a day and receiptSlotsPerWeek a week. A scan whose
-// verdict failed on the provider's side (receipt_unverified) gives its slot
-// back, so the attempt limiters bound the AI calls themselves: at most
-// receiptAttemptsPerDay verdict calls a day and receiptAttemptsPerWeek a week,
-// whatever their outcome, so a burst of scans that each fail verification
-// still stops.
+// Receipt rate limiters, per user, keyed "receipt_"+userID. A slot is a scan
+// that used the verdict: receiptSlotsPerDay a day and receiptSlotsPerWeek a
+// week. A scan whose verdict failed on the provider's side
+// (receipt_unverified) gives its slot back, so the attempt limiter bounds the
+// AI calls themselves: at most receiptAttemptsPerDay verdict calls a day and
+// receiptAttemptsPerWeek a week, whatever their outcome, so a burst of scans
+// that each fail verification still stops. Each bucket is checked against
+// both its day and its week window.
 var (
-	receiptDayLimiter         sync.Map
-	receiptWeekLimiter        sync.Map
-	receiptAttemptLimiter     sync.Map
-	receiptAttemptWeekLimiter sync.Map
+	receiptSlotLimiter    sync.Map
+	receiptAttemptLimiter sync.Map
 )
 
 const (
@@ -674,43 +673,24 @@ type receiptSlot struct {
 	released bool
 }
 
-// recentTimes returns key's entries in store younger than window.
-func recentTimes(store *sync.Map, key string, window time.Duration, now time.Time) []time.Time {
-	raw, ok := store.Load(key)
-	if !ok {
-		return nil
-	}
-	times := raw.([]time.Time)
-	recent := make([]time.Time, 0, len(times))
-	for _, t := range times {
-		if now.Sub(t) < window {
-			recent = append(recent, t)
-		}
-	}
-	return recent
-}
-
-// reserveReceiptSlot checks the attempt and slot limits together and,
-// only when all three allow the scan, records it in each, under one lock, so
-// concurrent scans cannot pass a limit between check and record. It returns
-// the reservation, or blocked = true.
+// reserveReceiptSlot checks the attempt and slot limits together and, only
+// when all four allow the scan, records it as an attempt and a slot, under
+// both buckets' locks, so concurrent scans cannot pass a limit between check
+// and record. It returns the reservation, or blocked = true.
 func reserveReceiptSlot(userID string) (*receiptSlot, bool) {
+	const day, week = 24 * time.Hour, 7 * 24 * time.Hour
 	key := fmt.Sprintf("receipt_%s", userID)
-	rateLimitMu.Lock()
-	defer rateLimitMu.Unlock()
+	attempts := lockedBucket(&receiptAttemptLimiter, key)
+	defer attempts.mu.Unlock()
+	slots := lockedBucket(&receiptSlotLimiter, key)
+	defer slots.mu.Unlock()
 	now := time.Now()
-	attempts := recentTimes(&receiptAttemptLimiter, key, 24*time.Hour, now)
-	weekAttempts := recentTimes(&receiptAttemptWeekLimiter, key, 7*24*time.Hour, now)
-	day := recentTimes(&receiptDayLimiter, key, 24*time.Hour, now)
-	week := recentTimes(&receiptWeekLimiter, key, 7*24*time.Hour, now)
-	if len(attempts) >= receiptAttemptsPerDay || len(weekAttempts) >= receiptAttemptsPerWeek ||
-		len(day) >= receiptSlotsPerDay || len(week) >= receiptSlotsPerWeek {
+	if attempts.trim(now, week) >= receiptAttemptsPerWeek || attempts.count(now, day) >= receiptAttemptsPerDay ||
+		slots.trim(now, week) >= receiptSlotsPerWeek || slots.count(now, day) >= receiptSlotsPerDay {
 		return nil, true
 	}
-	receiptAttemptLimiter.Store(key, append(attempts, now))
-	receiptAttemptWeekLimiter.Store(key, append(weekAttempts, now))
-	receiptDayLimiter.Store(key, append(day, now))
-	receiptWeekLimiter.Store(key, append(week, now))
+	attempts.times = append(attempts.times, now)
+	slots.times = append(slots.times, now)
 	return &receiptSlot{at: now}, false
 }
 
@@ -733,31 +713,22 @@ func receiptFailureIsProviderSide(err error) bool {
 	return errors.As(err, &ne)
 }
 
-// releaseReceiptSlot gives back a day and week slot taken by
-// reserveReceiptSlot, once. The attempt stays counted.
+// releaseReceiptSlot gives back the slot taken by reserveReceiptSlot, once.
+// The attempt stays counted.
 func releaseReceiptSlot(userID string, slot *receiptSlot) {
 	if slot == nil {
 		return
 	}
-	key := fmt.Sprintf("receipt_%s", userID)
-	rateLimitMu.Lock()
-	defer rateLimitMu.Unlock()
+	slots := lockedBucket(&receiptSlotLimiter, fmt.Sprintf("receipt_%s", userID))
+	defer slots.mu.Unlock()
 	if slot.released {
 		return
 	}
 	slot.released = true
-	for _, store := range []*sync.Map{&receiptDayLimiter, &receiptWeekLimiter} {
-		raw, ok := store.Load(key)
-		if !ok {
-			continue
-		}
-		times := raw.([]time.Time)
-		for i, t := range times {
-			if t.Equal(slot.at) {
-				kept := append(append(make([]time.Time, 0, len(times)-1), times[:i]...), times[i+1:]...)
-				store.Store(key, kept)
-				break
-			}
+	for i, t := range slots.times {
+		if t.Equal(slot.at) {
+			slots.times = append(slots.times[:i], slots.times[i+1:]...)
+			return
 		}
 	}
 }

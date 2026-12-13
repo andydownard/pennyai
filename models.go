@@ -160,12 +160,6 @@ type cachedLogo struct {
 	contentType string
 }
 
-// rateBucket is a thread-safe sliding window rate limiter bucket.
-type rateBucket struct {
-	mu    sync.Mutex
-	times []time.Time
-}
-
 // sseClient represents a connected SSE client listening for list updates.
 type sseClient struct {
 	householdID int64
@@ -205,16 +199,16 @@ type Server struct {
 	earningsUploadLimiter sync.Map
 	// Per-user NPS submit rate limiter: userID -> *rateBucket (3 submissions/hour)
 	npsSubmitLimiter sync.Map
-	// Household invite limiter: "inviter:<userID>" -> []time.Time. Caps how many
+	// Household invite limiter: "inviter:<userID>" -> *rateBucket. Caps how many
 	// invite links one user can mint per day.
 	inviteLimiter sync.Map
-	// Per-IP Rally sign-in exchange limiter: IP -> []time.Time (20 req/10min)
+	// Per-IP Rally sign-in exchange limiter: IP -> *rateBucket (20 req/10min)
 	clerkExchangeIPLimiter sync.Map
 	// Per-user Google Places limiter: userID -> *rateBucket (60/min) and
 	// "day:"+userID -> *rateBucket (500/day), shared by autocomplete and detail.
 	placesLimiter sync.Map
 	// Per-IP limiter on Logo.dev fetches made by the public /api/logo proxy:
-	// IP -> []time.Time (60/min). Cached and stored logos are never limited.
+	// IP -> *rateBucket (60/min). Cached and stored logos are never limited.
 	logoFetchLimiter sync.Map
 	// Logo.dev misses: lower-cased domain -> time.Time of the miss. A miss
 	// younger than logoMissTTL answers 404 without another fetch.

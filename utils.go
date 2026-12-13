@@ -139,94 +139,86 @@ func decodeJSON(w http.ResponseWriter, r *http.Request, v interface{}) bool {
 	return true
 }
 
-// checkRateLimit checks a sync.Map-based sliding window rate limiter.
-// Values are stored as []time.Time. Returns true if the request should be blocked.
-// rateLimitMu makes checkRateLimit's read-count-then-record atomic. Without it,
-// concurrent requests all read the same count and all slip under the limit.
-// One process-wide lock is fine: the critical section is a few slice ops.
-var rateLimitMu sync.Mutex
+// Every in-memory rate limit is one sliding-window limiter: a sync.Map of
+// key -> *rateBucket. checkRateLimitBucket checks and records a hit,
+// pruneBucketLimiter drops idle keys, and the limits with an extra rule (the
+// brand login backoff, receipt slots) build on lockedBucket.
 
-func checkRateLimit(store *sync.Map, key string, window time.Duration, maxCount int) bool {
-	rateLimitMu.Lock()
-	defer rateLimitMu.Unlock()
-	now := time.Now()
-	if raw, ok := store.Load(key); ok {
-		times := raw.([]time.Time)
-		recent := make([]time.Time, 0, len(times))
-		for _, t := range times {
-			if now.Sub(t) < window {
-				recent = append(recent, t)
-			}
-		}
-		if len(recent) >= maxCount {
-			store.Store(key, recent)
-			return true
-		}
-		store.Store(key, append(recent, now))
-	} else {
-		store.Store(key, []time.Time{now})
-	}
-	return false
+// rateBucket holds one key's recent hits.
+type rateBucket struct {
+	mu    sync.Mutex
+	times []time.Time
+	// pruned marks a bucket pruneBucketLimiter removed from its map; a hit
+	// recorded in it would be lost, so lockedBucket never returns one.
+	pruned bool
 }
 
-// checkRateLimitBucket checks a rateBucket-based rate limiter with mutex.
-// Returns true if the request should be blocked.
-func checkRateLimitBucket(store *sync.Map, key any, window time.Duration, maxCount int) bool {
-	now := time.Now()
-	val, _ := store.LoadOrStore(key, &rateBucket{})
-	bucket := val.(*rateBucket)
-	bucket.mu.Lock()
-	defer bucket.mu.Unlock()
-	recent := make([]time.Time, 0, len(bucket.times))
-	for _, t := range bucket.times {
+// lockedBucket returns key's bucket in store, locked; the caller unlocks it.
+// A bucket pruned while the caller waited for its lock is skipped for a fresh
+// one, so a hit is never recorded in a bucket no longer in the map.
+func lockedBucket(store *sync.Map, key any) *rateBucket {
+	for {
+		val, _ := store.LoadOrStore(key, &rateBucket{})
+		b := val.(*rateBucket)
+		b.mu.Lock()
+		if !b.pruned {
+			return b
+		}
+		b.mu.Unlock()
+	}
+}
+
+// count returns how many hits are younger than window. The caller holds b.mu.
+func (b *rateBucket) count(now time.Time, window time.Duration) int {
+	n := 0
+	for _, t := range b.times {
 		if now.Sub(t) < window {
-			recent = append(recent, t)
+			n++
 		}
 	}
-	if len(recent) >= maxCount {
-		bucket.times = recent
+	return n
+}
+
+// trim drops the hits older than window and returns how many are left. The
+// caller holds b.mu.
+func (b *rateBucket) trim(now time.Time, window time.Duration) int {
+	kept := b.times[:0]
+	for _, t := range b.times {
+		if now.Sub(t) < window {
+			kept = append(kept, t)
+		}
+	}
+	b.times = kept
+	return len(kept)
+}
+
+// checkRateLimitBucket records a hit for key in store unless maxCount hits
+// already fall within window, and reports whether the request is blocked.
+// The check and the record happen under the bucket's lock, so concurrent
+// requests cannot all slip under the limit.
+func checkRateLimitBucket(store *sync.Map, key any, window time.Duration, maxCount int) bool {
+	b := lockedBucket(store, key)
+	defer b.mu.Unlock()
+	now := time.Now()
+	if b.trim(now, window) >= maxCount {
 		return true
 	}
-	bucket.times = append(recent, now)
+	b.times = append(b.times, now)
 	return false
 }
 
-// pruneTimeLimiter removes stale entries from a sync.Map-based []time.Time rate limiter.
-func pruneTimeLimiter(store *sync.Map, maxAge time.Duration) {
-	rateLimitMu.Lock()
-	defer rateLimitMu.Unlock()
-	cutoff := time.Now().Add(-maxAge)
-	store.Range(func(key, val any) bool {
-		times := val.([]time.Time)
-		recent := 0
-		for _, t := range times {
-			if t.After(cutoff) {
-				recent++
-			}
-		}
-		if recent == 0 {
-			store.Delete(key)
-		}
-		return true
-	})
-}
-
-// pruneBucketLimiter removes stale entries from a sync.Map-based *rateBucket rate limiter.
+// pruneBucketLimiter removes the buckets in store with no hit younger than
+// maxAge, marking each pruned under its lock first (see lockedBucket).
 func pruneBucketLimiter(store *sync.Map, maxAge time.Duration) {
-	cutoff := time.Now().Add(-maxAge)
+	now := time.Now()
 	store.Range(func(key, val any) bool {
-		rb := val.(*rateBucket)
-		rb.mu.Lock()
-		recent := 0
-		for _, t := range rb.times {
-			if t.After(cutoff) {
-				recent++
-			}
+		b := val.(*rateBucket)
+		b.mu.Lock()
+		if b.count(now, maxAge) == 0 {
+			b.pruned = true
+			store.CompareAndDelete(key, b)
 		}
-		rb.mu.Unlock()
-		if recent == 0 {
-			store.Delete(key)
-		}
+		b.mu.Unlock()
 		return true
 	})
 }

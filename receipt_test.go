@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"hash/crc32"
 	"net/http"
-	"sync"
 	"testing"
 
 	"github.com/google/uuid"
@@ -667,8 +666,8 @@ func TestReceiptConfirm_TriggersSwapVerification(t *testing.T) {
 func TestReceiptRateLimit_DailyLimit(t *testing.T) {
 	// checkReceiptRateLimit uses global sync.Maps, so we test the function directly
 	// Reset the limiters for this test
-	receiptDayLimiter = sync.Map{}
-	receiptWeekLimiter = sync.Map{}
+	receiptAttemptLimiter.Clear()
+	receiptSlotLimiter.Clear()
 
 	userID := "user-99999" // Use a unique ID to avoid collisions
 
@@ -686,8 +685,8 @@ func TestReceiptRateLimit_DailyLimit(t *testing.T) {
 }
 
 func TestReceiptRateLimit_DifferentUsersIndependent(t *testing.T) {
-	receiptDayLimiter = sync.Map{}
-	receiptWeekLimiter = sync.Map{}
+	receiptAttemptLimiter.Clear()
+	receiptSlotLimiter.Clear()
 
 	// User A uses 3 (max daily)
 	for i := 0; i < 3; i++ {

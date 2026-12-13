@@ -1462,7 +1462,7 @@ func (s *Server) handleShareList(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if checkRateLimit(&s.inviteLimiter, "share:"+session.UserID, inviteLinkWindow, shareLinksPerUserPerDay) {
+	if checkRateLimitBucket(&s.inviteLimiter, "share:"+session.UserID, inviteLinkWindow, shareLinksPerUserPerDay) {
 		writeJSON(w, http.StatusTooManyRequests, map[string]string{
 			"error": "You've shared a lot of links today. Try again tomorrow.",
 		})

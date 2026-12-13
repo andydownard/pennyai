@@ -66,20 +66,11 @@ func brandLoginDelay(n int) time.Duration {
 // records the attempt as a failure up front (so a parallel burst cannot all
 // pass one check); brandLoginBackoffClear forgets them all on success.
 func brandLoginBackoffReserve(store *sync.Map, email string) time.Duration {
-	val, _ := store.LoadOrStore(brandLoginBackoffPrefix+email, &rateBucket{})
-	b := val.(*rateBucket)
-	b.mu.Lock()
+	b := lockedBucket(store, brandLoginBackoffPrefix+email)
 	defer b.mu.Unlock()
 	now := brandLoginNow()
-	recent := b.times[:0]
-	for _, t := range b.times {
-		if now.Sub(t) < brandLoginWindow {
-			recent = append(recent, t)
-		}
-	}
-	b.times = recent
-	if n := len(recent); n > 0 {
-		if wait := recent[n-1].Add(brandLoginDelay(n)).Sub(now); wait > 0 {
+	if n := b.trim(now, brandLoginWindow); n > 0 {
+		if wait := b.times[n-1].Add(brandLoginDelay(n)).Sub(now); wait > 0 {
 			return wait
 		}
 	}
@@ -459,7 +450,7 @@ func (s *Server) handleBrandLogin(w http.ResponseWriter, r *http.Request) {
 	}
 
 	clientIP := getClientIP(r)
-	if checkRateLimit(&brandLoginIPLimiter, clientIP, 10*time.Minute, 10) {
+	if checkRateLimitBucket(&brandLoginIPLimiter, clientIP, 10*time.Minute, 10) {
 		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "Too many login attempts"})
 		return
 	}

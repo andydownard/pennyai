@@ -517,9 +517,13 @@ func TestReceiptSlot_WeeklyAttemptCap(t *testing.T) {
 	for i := 0; i < receiptAttemptsPerWeek-1; i++ {
 		times = append(times, old.Add(time.Duration(i)*time.Second))
 	}
-	rateLimitMu.Lock()
-	receiptAttemptWeekLimiter.Store(key, times)
-	rateLimitMu.Unlock()
+	t.Cleanup(func() {
+		receiptAttemptLimiter.Delete(key)
+		receiptSlotLimiter.Delete(key)
+	})
+	b := lockedBucket(&receiptAttemptLimiter, key)
+	b.times = times
+	b.mu.Unlock()
 
 	slot, blocked := reserveReceiptSlot(user)
 	if blocked {
