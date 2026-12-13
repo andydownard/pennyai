@@ -87,6 +87,24 @@ func initABTables(db dbExecer) error {
 	return nil
 }
 
+// abHouseholdRestart names the one-time data migration that restarted the A/B
+// tests live when assignment moved to households (FIX_LIST row 54; decided for
+// Andy 2026-12-13). Their events from the old per-person split are kept but
+// renamed (":old_split"), so they no longer count as the key metric, and the
+// measurement window starts again at the deploy.
+const abHouseholdRestart = "restart_ab_tests_household_split_2026_12_13"
+
+func restartABTestsForHouseholdSplit(db *sql.DB) error {
+	return runDataMigrationOnce(db, abHouseholdRestart, `
+		WITH restarted AS (
+			UPDATE ab_tests SET created_at = NOW()
+			WHERE status = 'active' AND name IN ('onboarding_v2', 'swap_cta_copy')
+			RETURNING name
+		)
+		UPDATE ab_events SET event = event || ':old_split'
+		WHERE test_name IN (SELECT name FROM restarted)`)
+}
+
 // ABTest represents an active A/B test
 type ABTest struct {
 	ID                  int       `json:"id"`

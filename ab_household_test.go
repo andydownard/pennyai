@@ -190,3 +190,70 @@ func TestABEvent_ZeroValueIsStoredAsZero(t *testing.T) {
 		t.Errorf("value 0 stored as %v, want 0", got)
 	}
 }
+
+// Coordinator decision (2026-12-13, for Andy): the A/B tests that were live
+// when assignment moved to households restart at the deploy, once. Their old
+// events are kept but renamed, so they no longer count as the key metric, and
+// the measurement window starts again. A finished test is left alone, and a
+// later boot changes nothing.
+func TestABRestart_LiveTestsRestartOnceForTheHouseholdSplit(t *testing.T) {
+	rawDB, pgdb := openTestDB(t)
+	mustExec := func(q string, args ...interface{}) {
+		t.Helper()
+		if _, err := pgdb.Exec(q, args...); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	mustExec(`UPDATE ab_tests SET created_at = NOW() - INTERVAL '30 days' WHERE name IN ('onboarding_v2', 'swap_cta_copy')`)
+	mustExec(`INSERT INTO ab_events (test_name, user_id, variant, event, value) VALUES
+		('onboarding_v2', 'old-1', 'control', 'items_added_day1', 3),
+		('swap_cta_copy', 'old-1', 'try_it', 'swap_accepted', 1)`)
+	mustExec(`INSERT INTO ab_tests (name, variants, key_metric, status, winner, created_at)
+		VALUES ('finished', '["a","b"]', 'm', 'resolved', 'a', NOW() - INTERVAL '30 days')`)
+	mustExec(`INSERT INTO ab_events (test_name, user_id, variant, event, value) VALUES ('finished', 'old-1', 'a', 'm', 1)`)
+	mustExec("DELETE FROM data_migrations WHERE name = ?", abHouseholdRestart)
+
+	if err := restartABTestsForHouseholdSplit(rawDB); err != nil {
+		t.Fatalf("restart: %v", err)
+	}
+
+	for _, c := range []struct{ test, event string }{
+		{"onboarding_v2", "items_added_day1:old_split"},
+		{"swap_cta_copy", "swap_accepted:old_split"},
+		{"finished", "m"},
+	} {
+		var n int
+		pgdb.QueryRow("SELECT COUNT(*) FROM ab_events WHERE test_name = ? AND event = ?", c.test, c.event).Scan(&n)
+		if n != 1 {
+			t.Errorf("%s: %d events named %q, want 1", c.test, n, c.event)
+		}
+	}
+	var restarted, finishedUntouched int
+	pgdb.QueryRow(`SELECT COUNT(*) FROM ab_tests WHERE name IN ('onboarding_v2', 'swap_cta_copy') AND created_at > NOW() - INTERVAL '1 hour'`).Scan(&restarted)
+	pgdb.QueryRow(`SELECT COUNT(*) FROM ab_tests WHERE name = 'finished' AND created_at < NOW() - INTERVAL '29 days'`).Scan(&finishedUntouched)
+	if restarted != 2 || finishedUntouched != 1 {
+		t.Errorf("measurement windows: %d live tests restarted (want 2), finished test untouched %d (want 1)", restarted, finishedUntouched)
+	}
+	analysis, err := analyzeABTest(pgdb, "onboarding_v2")
+	if err != nil {
+		t.Fatalf("analyze: %v", err)
+	}
+	for _, r := range analysis.Results {
+		if r.Count != 0 {
+			t.Errorf("variant %s still counts %d events from the old split", r.Variant, r.Count)
+		}
+	}
+
+	// Once only: a later boot leaves events recorded since alone.
+	mustExec(`INSERT INTO ab_events (test_name, user_id, variant, event, value) VALUES ('onboarding_v2', 'new-1', 'control', 'items_added_day1', 2)`)
+	for i := 0; i < 2; i++ {
+		if err := restartABTestsForHouseholdSplit(rawDB); err != nil {
+			t.Fatalf("re-run %d: %v", i, err)
+		}
+	}
+	var kept int
+	pgdb.QueryRow(`SELECT COUNT(*) FROM ab_events WHERE test_name = 'onboarding_v2' AND user_id = 'new-1' AND event = 'items_added_day1'`).Scan(&kept)
+	if kept != 1 {
+		t.Errorf("an event recorded after the restart was renamed by a later boot")
+	}
+}
