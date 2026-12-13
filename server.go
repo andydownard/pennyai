@@ -703,6 +703,8 @@ func pruneLimiters(server *Server) {
 	pruneBucketLimiter(&abEventLimiter, abEventWindow)
 	pruneBucketLimiter(&brandDepositLimiter, brandDepositWindow)
 	pruneBucketLimiter(&adminPayoutLimiter, adminPayoutWindow)
+	pruneBucketLimiter(&cashOutLimiter, cashOutWindow)
+	pruneBucketLimiter(&venmoSaveLimiter, cashOutWindow)
 	server.pruneLogoMisses()
 }
 
