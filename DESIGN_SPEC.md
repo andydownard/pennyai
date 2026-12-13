@@ -30,7 +30,7 @@ Settings is its own screen, reached from the Settings item in the menu (gear ico
 
 Autotune ON → slider hidden. Autotune OFF → slider appears with CSS transition (max-height 0.3s + opacity 0.25s). Do NOT use display:none toggling.
 
-**Your data** (build requirement 6) closes the screen: "Download my data", then "Delete my account" (red outline). Download asks the server for a file; the row reads "Preparing your file." (with "We'll email it to you." only when the server will email the link) and then becomes "Download ready", a link to the file that works for 24 hours. Delete asks first in an alert, "Delete your account?", with Cancel and a red Delete. The server writes its text: "You have $X to cash out. Do that first. Money still coming can't be paid after you delete." when money is available, then "Your list and history are deleted within 30 days." Delete signs the person out.
+**Your data** (build requirement 6) closes the screen: "Download my data", then "Delete my account" (red outline). Download asks the server for a file; the row reads "Preparing your file." (with "We'll email it to you." only when the server will email the link) and then becomes "Download ready", a link to the file that works for 24 hours. Delete asks first in an alert, "Delete your account?", with Cancel and a red Delete. The server writes its text: "You have $X to cash out. Do that first. Money still coming can't be paid after you delete." when money is available, then "Your list and history are deleted within 30 days." While the server deletes, the button reads "Deleting your account…"; then the person is signed out. Help answers "How do I get a copy of my data?" and "How do I delete my account?" with the same two rows.
 
 ### Edit Item (short form)
 
