@@ -141,10 +141,7 @@ func (s *Server) sendBrandDigest(brandUserID string, email, companyName string) 
 	s.db.QueryRow(`SELECT COUNT(*) FROM brand_deals WHERE brand_user_id = ? AND status = 'active'`,
 		brandUserID).Scan(&activeDeals)
 
-	dashURL := "https://brands.groflo.io"
-	if s.config.WebhookBaseURL == "" {
-		dashURL = "http://localhost:" + s.config.Port
-	}
+	dashURL := s.brandPortalURL()
 
 	data := brandDigestData{
 		CompanyName:        companyName,

@@ -1,14 +1,15 @@
 # Groflo Brand Portal (frontend-brand)
 
-> The B2B dashboard (no host attached as of 2026-10-03; previously `brands.groflo.io`) where CPG brand managers create deals, view competitive intel, and fund their accounts.
+> The B2B dashboard, served at `https://groflo.rallytasks.com/brand/` (`{APP_BASE_URL}/brand/`, owner decision 2026-12-13), where CPG brand managers create deals, view competitive intel, and fund their accounts.
 
 ## Architecture
 
 - **Frontend**: React/TypeScript single-page app (`App.tsx` + components), Vite build
 - **Backend**: Same Go server as consumer app, routes prefixed with `/brand/`
 - **Auth**: Email/password with `brand_users` table (separate from consumer `users`)
-- **Build output**: `../static-brand/` (served by Go from the brand-portal host; none is attached as of 2026-10-03)
-- **Dev server**: `http://localhost:5174`, proxies `/brand/*` to Go backend at `:8080`
+- **Build output**: `../static-brand/`, built with Vite `base: '/brand/'` and served by Go under `/brand/` (`registerBrandPortal` in `brand_portal_static.go`): files as-is, other extensionless paths get `index.html`, dot paths and missing files get 404. Brand API routes are registered more specifically and always win. A `brand(s).*` host, if ever attached, still serves the portal at its root.
+- **Session cookie**: `brand_session`, `Path=/brand`, so the consumer app on the same host never receives it.
+- **Dev server**: `http://localhost:5174/brand/`, proxies the brand API paths to the Go backend at `:8080`
 
 ## Relationship to Consumer App (`frontend/`)
 

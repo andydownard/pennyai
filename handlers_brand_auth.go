@@ -92,11 +92,16 @@ func (s *Server) getBrandSession(token string) (BrandSession, bool) {
 	return bs, true
 }
 
+// brandCookiePath scopes the brand session to /brand: the portal and every
+// brand API route live there, and the consumer app on the same host never
+// receives the brand cookie (its own cookie is named "session").
+const brandCookiePath = "/brand"
+
 func setBrandSessionCookie(w http.ResponseWriter, cfg Config, token string) {
 	http.SetCookie(w, &http.Cookie{
 		Name:     "brand_session",
 		Value:    token,
-		Path:     "/",
+		Path:     brandCookiePath,
 		HttpOnly: true,
 		Secure:   cfg.SecureCookies,
 		SameSite: http.SameSiteLaxMode,
@@ -498,13 +503,18 @@ func (s *Server) handleBrandLogout(w http.ResponseWriter, r *http.Request) {
 	if err == nil {
 		s.db.Exec("DELETE FROM brand_sessions WHERE token = ?", cookie.Value)
 	}
-	http.SetCookie(w, &http.Cookie{
-		Name:     "brand_session",
-		Value:    "",
-		Path:     "/",
-		HttpOnly: true,
-		MaxAge:   -1,
-	})
+	// Clear the /brand cookie and any older one set at "/".
+	for _, p := range []string{brandCookiePath, "/"} {
+		http.SetCookie(w, &http.Cookie{
+			Name:     "brand_session",
+			Value:    "",
+			Path:     p,
+			HttpOnly: true,
+			Secure:   s.config.SecureCookies,
+			SameSite: http.SameSiteLaxMode,
+			MaxAge:   -1,
+		})
+	}
 	writeJSON(w, http.StatusOK, map[string]string{"success": "true"})
 }
 

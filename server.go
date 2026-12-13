@@ -521,11 +521,14 @@ func main() {
 
 	// Serve the React frontends. Two separate SPAs:
 	// - Consumer app (static/) at app.groflo.io
-	// - Brand portal (static-brand/) at brands.groflo.io
+	// - Brand portal (static-brand/) at {APP_BASE_URL}/brand/ (registerBrandPortal)
+	//   and, if a brand(s).* host is ever attached, at that host's root
 	// Known files are served directly, everything else gets index.html for SPA routing.
 	// /r/{code} referral links and /join/:code inject dynamic OG tags for social previews.
 	consumerFS := http.FileServer(http.Dir("static"))
 	brandFS := http.FileServer(http.Dir("static-brand"))
+	// The brand portal at {APP_BASE_URL}/brand/ (owner decision 2026-12-13).
+	registerBrandPortal(http.DefaultServeMux, "static-brand")
 	http.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		// Return 404 JSON for unknown /api/ paths (don't fall through to SPA)
 		if strings.HasPrefix(r.URL.Path, "/api/") {

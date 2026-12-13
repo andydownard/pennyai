@@ -246,10 +246,10 @@ func (s *Server) handleBrandDeposit(w http.ResponseWriter, r *http.Request) {
 	// If Stripe is configured, create a Checkout Session (redirect flow).
 	// Otherwise, fall back to direct credit (dev/test mode).
 	if s.config.StripeSecretKey != "" {
-		// Stripe must redirect back to the BRAND PORTAL.
-		// Hardcode to the known working domain — Origin header is unreliable
-		// (may be empty behind proxies, or may contain a non-resolving subdomain).
-		baseURL := "https://brands.groflo.io"
+		// Stripe must redirect back to the BRAND PORTAL, served at
+		// {APP_BASE_URL}/brand/. The Origin header is not used: it is
+		// unreliable (may be empty behind proxies).
+		baseURL := s.brandPortalURL()
 		log.Printf("[stripe] deposit: using baseURL=%s (origin was %q)", baseURL, r.Header.Get("Origin"))
 
 		form := buildDepositCheckoutForm(bs.BrandUserID, req.AmountCents, baseURL)
