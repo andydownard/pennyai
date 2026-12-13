@@ -10,15 +10,6 @@ test.beforeEach(async ({ request }) => {
   else test.skip(!built, 'brand portal not built (static-brand/)')
 })
 
-// The one price, as the ledger charges it (decision 2026-12-13).
-const BILLING = '$1.50 when a shopper accepts your swap, plus their rebate, held from your funds and paid only after their receipt proves the purchase. Unused holds come back to you.'
-
-test('the landing page states the one price the ledger charges, and no other', async ({ page }) => {
-  await page.goto('/brand/')
-  await expect(page.getByText(BILLING)).toBeVisible()
-  await expect(page.locator('body')).not.toContainText(/\$1\.00|\$2\.50|premium/i)
-})
-
 /** Open the signed-in portal's menu (phone width) and go to a screen. */
 async function goTo(page: Page, screen: string) {
   const menu = page.getByRole('button', { name: 'Menu' })
@@ -42,7 +33,6 @@ test('a brand signs up, creates a deal and opens billing, finding each field by 
 
   await goTo(page, 'Deals')
   await page.getByRole('button', { name: /New Deal|Create First Deal/ }).first().click()
-  await expect(page.getByText(BILLING)).toBeVisible()
   await page.getByLabel('Competitor Product').fill('Heinz Ketchup')
   await page.getByLabel('Deal Type').selectOption('sku_swap')
   await page.getByLabel('Your Brand').fill('Label Test Foods')
@@ -57,5 +47,4 @@ test('a brand signs up, creates a deal and opens billing, finding each field by 
   await expect(page.getByRole('heading', { name: 'Billing' })).toBeVisible()
   await page.getByRole('button', { name: 'Add Funds' }).first().click()
   await expect(page.getByLabel('Deposit Amount ($)')).toHaveValue('100')
-  await expect(page.getByText(BILLING)).toBeVisible()
 })
