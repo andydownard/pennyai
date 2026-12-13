@@ -11,12 +11,14 @@ describe('PageIcon', () => {
     expect(container.innerHTML).not.toContain('M12 2l1.09 3.26')
   })
 
-  it('nav Settings uses the same icon as the page title', () => {
-    const title = render(<PageIcon name="settings" size={20} />).container.innerHTML
+  // Share opens Share & Earn, whose title draws the share icon (decision 2026-12-13).
+  it.each([['Settings', 'settings'], ['Share', 'share']] as const)('nav %s uses the same icon as the page title', (label, name) => {
+    const title = render(<PageIcon name={name} size={20} />).container.innerHTML
     const nav = render(
       <NavMenu open active="home" isAdmin={false} userId="u1" initials="AD" displayName="A D" onNavigate={() => {}} onLogout={() => {}} onClose={() => {}} />,
     ).container
-    const btn = Array.from(nav.querySelectorAll('button')).find(b => b.textContent === 'Settings')!
-    expect(btn.querySelector('svg')!.outerHTML.replace(/ stroke="[^"]*"/, '')).toBe(title.replace(/ stroke="[^"]*"/, ''))
+    const btn = Array.from(nav.querySelectorAll('button')).find(b => b.textContent === label)
+    expect(btn, `a ${label} item in the menu`).toBeTruthy()
+    expect(btn!.querySelector('svg')!.outerHTML.replace(/ stroke="[^"]*"/, '')).toBe(title.replace(/ stroke="[^"]*"/, ''))
   })
 })

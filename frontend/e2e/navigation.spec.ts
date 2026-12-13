@@ -8,7 +8,7 @@ test.describe('Navigation', () => {
 
   test('navigation menu lists every screen', async ({ page }) => {
     const nav = await openNavMenu(page)
-    for (const label of ['Shopping List', 'My Lists', 'Settings', 'Profile']) {
+    for (const label of ['Shopping List', 'My Lists', 'Share', 'Settings', 'Profile']) {
       await expect(nav.getByRole('button', { name: label })).toBeVisible()
     }
     await expect(nav.getByRole('button', { name: 'Penny' })).toHaveCount(0)
@@ -22,6 +22,14 @@ test.describe('Navigation', () => {
     await navigateTo(page, 'Profile')
     await expect(page.getByPlaceholder('First')).toBeVisible()
     await expect(page.getByText('Learn from my choices')).toHaveCount(0)
+  })
+
+  // Decision 2026-12-13: household invite, members and Leave live on Share & Earn, which was
+  // reachable only from Penny's prompts or its address.
+  test('Share in the menu opens Share & Earn, where the household lives', async ({ page }) => {
+    await navigateTo(page, /^Share$/)
+    await expect(page).toHaveURL(/\/share$/)
+    await expect(page.getByRole('button', { name: 'Invite someone to this list' })).toBeVisible({ timeout: 10_000 })
   })
 
   test('the share screen is still reachable by its address', async ({ page }) => {

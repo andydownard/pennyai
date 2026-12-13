@@ -91,6 +91,13 @@ func loadConfig() Config {
 			npsInterval = parsed
 		}
 	}
+	testMode := os.Getenv("TEST_MODE") == "true"
+	// TEST_MODE never sends email: a test server (the Playwright suite registers brands, which
+	// mails a verify link) must not reach SendGrid, even with a real key in a developer's .env.
+	sendGridKey := os.Getenv("SENDGRID_API_KEY")
+	if testMode {
+		sendGridKey = ""
+	}
 
 	return Config{
 					AnthropicAPIKey:     os.Getenv("ANTHROPIC_API_KEY"),
@@ -105,9 +112,9 @@ func loadConfig() Config {
 		VAPID:               vapidFromEnv(os.Getenv),
 		AppBaseURL:          appBaseURL(os.Getenv),
 		SecureCookies:       os.Getenv("RAILWAY_ENVIRONMENT_NAME") != "",
-		TestMode:            os.Getenv("TEST_MODE") == "true",
+		TestMode:            testMode,
 		BrandFundsRequired:  os.Getenv("BRAND_FUNDS_REQUIRED") == "1",
-		SendGridAPIKey:      os.Getenv("SENDGRID_API_KEY"),
+		SendGridAPIKey:      sendGridKey,
 		BlueCartAPIKey:      os.Getenv("BLUECART_API_KEY"),
 			GitHubPAT:           os.Getenv("GH_PAT"),
 		GitHubRepo:          os.Getenv("GH_REPO"),
@@ -348,6 +355,7 @@ func main() {
 		tickLoop("cleanExpiredSessions", ticker.C, func() {
 			server.sessions.CleanExpired()
 			cleanExpiredBrandSessions(pgdb)
+			pruneListItemOps(pgdb)
 		})
 	}()
 
@@ -462,6 +470,7 @@ func main() {
 	http.HandleFunc("/api/preferences", server.handleDietaryPreferences)
 	http.HandleFunc("/api/preferences/reset", server.handlePreferenceReset)
 	http.HandleFunc("/api/household/dietary", server.handleHouseholdDietary)
+	http.HandleFunc("/api/household/store", server.handleHouseholdStore)
 	http.HandleFunc("/api/stores", server.handleStores)
 	http.HandleFunc("/api/stores/", server.handleStoreSubroute)
 	http.HandleFunc("/api/price-compare", server.handlePriceComparison)

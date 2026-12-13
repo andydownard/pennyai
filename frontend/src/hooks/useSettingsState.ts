@@ -52,6 +52,8 @@ export function useSettingsState(options: UseSettingsStateOptions) {
   const [inviteSharing, setInviteSharing] = useState(false)
   const sharingRef = useRef(false)
   const [showInviteSheet, setShowInviteSheet] = useState(false)
+  // Why the last mint failed. The sheet shows it with Try again: it covers Penny's own message.
+  const [inviteError, setInviteError] = useState<string | null>(null)
   // The household join link the invite sheet shows as a QR code and the button
   // shares. Minting one is a server mutation (an invites row, counted against
   // the daily invite limit), so it is minted once when the sheet opens and kept
@@ -187,11 +189,12 @@ export function useSettingsState(options: UseSettingsStateOptions) {
   }
 
   // Mint one invite link, or join the request already in flight. Resolves the
-  // link, or null after toasting why there is none.
+  // link, or null after setting inviteError to why there is none.
   const mintInviteLink = (): Promise<string | null> => {
     const user = inviteUserRef.current
     if (mintRef.current && mintRef.current.user === user) return mintRef.current.promise
     setInviteMinting(true)
+    setInviteError(null)
     const mint: { user: string | null; promise: Promise<string | null> } = { user, promise: Promise.resolve(null) }
     mint.promise = (async () => {
       try {
@@ -201,7 +204,7 @@ export function useSettingsState(options: UseSettingsStateOptions) {
           body: JSON.stringify({}),
         })
         if (!data || Array.isArray(data) || !data.link) {
-          showToastRef.current('Couldn\'t create invite link — please try again', 'error')
+          setInviteError('Couldn\'t create invite link — please try again')
           return null
         }
         // The person changed while this ran: the link is not theirs to see.
@@ -211,7 +214,7 @@ export function useSettingsState(options: UseSettingsStateOptions) {
         setInviteLink({ link, user })
         return link
       } catch {
-        showToastRef.current('Couldn\'t connect — check your connection and try again', 'error')
+        setInviteError('Couldn\'t connect — check your connection and try again')
         return null
       } finally {
         if (mintRef.current === mint) {
@@ -341,6 +344,7 @@ export function useSettingsState(options: UseSettingsStateOptions) {
     // Invite state
     inviteLoading: inviteMinting || inviteSharing,
     inviteLink,
+    inviteError,
     showInviteSheet, setShowInviteSheet,
 
     // Referral state

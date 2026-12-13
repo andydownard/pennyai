@@ -104,6 +104,18 @@ type ListItem struct {
 	// Version changes whenever the row changes. DELETE /api/list/{id}?version=
 	// deletes the item only while it is unchanged.
 	Version string `json:"version"`
+	// CheckVersion (list_items.version) counts changes to Checked. The
+	// offline queue sends it back as "version" on a check-off so the server
+	// can refuse a replay made against an older state (Build req 7).
+	CheckVersion int `json:"check_version"`
+	// OpVersion is set only on a check-off answer that carried op_id or
+	// version: the check version that op committed at (for a replay, the one
+	// it committed then, not a newer one). The queue bases the next op for
+	// this item on it.
+	OpVersion *int `json:"op_version,omitempty"`
+	// SponsoredBrand names the brand of the paid swap accepted for this item
+	// ("" when none), so every surface can show "Sponsored · Brand".
+	SponsoredBrand string `json:"sponsored_brand"`
 }
 
 // SkippedItem represents a parsed item that was not added. Reason indicates why:

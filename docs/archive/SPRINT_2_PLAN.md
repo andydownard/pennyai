@@ -1,5 +1,7 @@
 # Sprint 2: Discoverability & Clarity
 
+> **Archived 2026-12-13** (backlog-prune panel). Every item is done or was voided by later owner decisions. The one open piece, sending a long receipt as more than one photo, moved to [BACKLOG.md](../../BACKLOG.md).
+
 **Duration:** 2 weeks
 **Theme:** Make existing features findable, comprehensible, and trustworthy. Remove confusion, surface value.
 

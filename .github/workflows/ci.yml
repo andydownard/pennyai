@@ -160,6 +160,12 @@ jobs:
       - name: Warm the Go build cache
         run: go build ./...
 
+      # brand-portal.spec.ts drives the portal at /brand/, which the server reads from
+      # static-brand/ on each request. Building it here lets that spec run instead of skip.
+      - name: Build the brand portal
+        working-directory: frontend-brand
+        run: npm ci && npm run build
+
       - name: Run Playwright
         working-directory: frontend
         run: npx playwright test

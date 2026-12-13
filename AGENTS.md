@@ -10,7 +10,7 @@ Groflo is an AI-powered grocery shopping list app with personality-driven assist
 
 **Database:** PostgreSQL owned by pennyai (Railway project `rally`, service `pennyai`; the database is fresh, the old `groflo` service and its data no longer exist). Identity is the Clerk user id in `users.clerk_user_id`; pennyai mints its own `users.id` (a TEXT UUID). All penny-specific tables (list_items, brand_deals, etc.) FK to local `users(id)`. SQL compatibility wrapper (`pgcompat.go`) auto-converts legacy SQLite-dialect SQL at runtime.
 
-**Brand history:** Rebranded from "Thriftly" to "Groflo" on 2026-04-07 (sprint plan: `GROFLO_REBRAND_SPRINT.md`). Migrated from SQLite to PostgreSQL on 2026-04-13.
+**Brand history:** Rebranded from "Thriftly" to "Groflo" on 2026-04-07 (sprint plan, archived: `docs/archive/GROFLO_REBRAND_SPRINT.md`). Migrated from SQLite to PostgreSQL on 2026-04-13.
 
 **Git branching:** `main` → `staging` → `production`. All code reaches main through a PR. **NEVER promote staging→production without groflo.io green on staging.** Verify healthcheck passes on staging before any production merge. **As of 2026-10-03 Railway deploys `main` directly** (service `pennyai`), so this promotion model no longer matches the deploy; which model to use is a decision Andy still has to make.
 
@@ -187,4 +187,4 @@ Every behavior-changing PR updates affected markdown. PRs touching `handlers_*.g
 | Roadmap & bugs | [ROADMAP.md](./ROADMAP.md) |
 | Current sprint | [CURRENT_SPRINT.md](./CURRENT_SPRINT.md) |
 | Focus groups & user research | [FOCUS_GROUPS.md](./FOCUS_GROUPS.md) |
-| Rebrand sprint (Thriftly→Groflo) | [GROFLO_REBRAND_SPRINT.md](./GROFLO_REBRAND_SPRINT.md) |
+| Rebrand sprint (Thriftly→Groflo), archived | [docs/archive/GROFLO_REBRAND_SPRINT.md](./docs/archive/GROFLO_REBRAND_SPRINT.md) |

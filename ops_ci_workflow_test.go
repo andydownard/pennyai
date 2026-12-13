@@ -179,3 +179,25 @@ func TestCIWorkflow_KeepsExistingGates(t *testing.T) {
 		}
 	}
 }
+
+// brand-portal.spec.ts drives the portal at /brand/, which the server reads from
+// static-brand/. The e2e job builds the portal before Playwright runs, so that spec runs in
+// CI instead of skipping (decision 2026-12-13).
+func TestCIWorkflow_E2EBuildsBrandPortal(t *testing.T) {
+	built, ranPlaywright := false, false
+	for _, s := range opsSteps(opsJob(t, opsCIWorkflow(t), "e2e")) {
+		cmd := opsStepField(s, "run")
+		if cmd == "npx playwright test" {
+			ranPlaywright = true
+			if !built {
+				t.Error("the e2e job runs Playwright before it builds the brand portal")
+			}
+		}
+		if opsStepField(s, "working-directory") == "frontend-brand" && strings.Contains(cmd, "npm ci") && strings.Contains(cmd, "npm run build") {
+			built = true
+		}
+	}
+	if !built || !ranPlaywright {
+		t.Errorf("the e2e job needs a frontend-brand step that runs npm ci and npm run build before npx playwright test (built=%v, playwright=%v)", built, ranPlaywright)
+	}
+}

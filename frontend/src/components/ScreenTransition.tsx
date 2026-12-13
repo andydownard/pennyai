@@ -10,12 +10,13 @@ import { useRef, useEffect, useState, type ReactNode, type CSSProperties } from 
 
 type Screen = 'login' | 'home' | 'settings' | 'profile' | 'settings-share'
   | 'admin' | 'shared-list' | 'help' | 'earnings' | 'receipts'
-  | 'saved-lists'
+  | 'saved-lists' | 'store'
 
 // Screens that are "children" of a parent tab screen
 const SUB_SCREEN_PARENTS: Partial<Record<Screen, Screen>> = {
   earnings: 'home',
   receipts: 'home',
+  store: 'home',
   help: 'profile',
   admin: 'profile',
 }
