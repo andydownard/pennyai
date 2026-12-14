@@ -589,4 +589,3 @@ func (s *Server) handleSharedSavedListAddToList(w http.ResponseWriter, r *http.R
 		"message":         msg,
 	})
 }
-
