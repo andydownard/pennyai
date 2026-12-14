@@ -84,7 +84,7 @@ All routes prefixed with `/brand/`:
 | GET, POST | `/brand/verify?token=` | From the verify email: GET shows a "Confirm my email" button, POST confirms |
 | POST | `/brand/verify/resend` | Resend the verify email (signed in; 3 per hour, not within 10 minutes) |
 | GET, POST | `/brand/unsubscribe?b=&s=` | Signed recap unsubscribe, no login: GET shows the button, POST opts out |
-| GET | `/brand/dashboard` | Aggregate metrics (deals, swaps, spend) |
+| GET | `/brand/dashboard` | Aggregate metrics (deals, swaps, spend). `?days=` is `7`, `30`, `90` or `all` (all time, also the default); anything else is 400 |
 | GET | `/brand/deals` | List brand's deals with stats |
 | POST | `/brand/deals` | Create a deal |
 | PUT | `/brand/deals/:id` | Update deal (status, fields) |
