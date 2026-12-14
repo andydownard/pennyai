@@ -1454,6 +1454,10 @@ func initDB(db *sql.DB) error {
 	}
 	db.Exec("CREATE INDEX IF NOT EXISTS idx_category_alerts_type ON category_alerts(alert_type)")
 	db.Exec("CREATE INDEX IF NOT EXISTS idx_category_alerts_category ON category_alerts(category_id)")
+	// The brand account that may read the alert: set only for an alert from
+	// that account's live deals behind the five-shopper floor
+	// (processCategoryAlerts). NULL is admin only, older alerts included.
+	addColumnIfNotExists(db, "category_alerts", "brand_user_id", "INTEGER DEFAULT NULL")
 
 	// =========================================================================
 	// FEEDBACK SYSTEM

@@ -265,17 +265,22 @@ func TestFloor_WeeklyRecap(t *testing.T) {
 }
 
 // Category alerts name one brand and give that brand's own rate, so a brand
-// sees only alerts about its own deals' brand. Alerts about a rival, and
-// category-wide alerts (which one rival's volume can drive), are admin only.
+// sees only the alerts keyed to its own account (security review 2026-12-14:
+// never matched by the free-text brand name). Alerts about a rival, unkeyed
+// alerts (under the floor, or raised before the key existed) and
+// category-wide alerts are admin only.
 func TestFloor_CategoryAlertsOnlyOwnBrand(t *testing.T) {
 	server := newTestServer(t)
-	cookie, _, dealID := floorBrandWithDeal(t, server, "floor-alert-own@camp.com")
-	_, _, rivalID := floorBrandWithDeal(t, server, "floor-alert-rival@camp.com")
+	cookie, ownBrand, dealID := floorBrandWithDeal(t, server, "floor-alert-own@camp.com")
+	_, rivalBrand, rivalID := floorBrandWithDeal(t, server, "floor-alert-rival@camp.com")
 	server.db.Exec(`UPDATE brand_deals SET offer_brand = 'OwnCo', category_id = 7 WHERE id = ?`, dealID)
 	server.db.Exec(`UPDATE brand_deals SET offer_brand = 'RivalCo', category_id = 7 WHERE id = ?`, rivalID)
-	for _, b := range []string{"OwnCo", "RivalCo", ""} {
-		if _, err := server.db.Exec(`INSERT INTO category_alerts (alert_type, brand, category_id, severity, message, data_json) VALUES ('rate_drop', ?, 7, 'high', ?, '{}')`, b, b+" alert"); err != nil {
-			t.Fatalf("seed alert %q: %v", b, err)
+	for _, a := range []struct {
+		brand string
+		owner interface{}
+	}{{"OwnCo", ownBrand}, {"RivalCo", rivalBrand}, {"", nil}, {"OwnCo", nil}} {
+		if _, err := server.db.Exec(`INSERT INTO category_alerts (alert_type, brand, category_id, severity, message, data_json, brand_user_id) VALUES ('rate_drop', ?, 7, 'high', ?, '{}', ?)`, a.brand, a.brand+" alert", a.owner); err != nil {
+			t.Fatalf("seed alert %q: %v", a.brand, err)
 		}
 	}
 	rr := doRequest(server.handleCategoryAlerts, "GET", "/brand/category-alerts", nil, []*http.Cookie{cookie})
