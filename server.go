@@ -599,8 +599,52 @@ func main() {
 		})
 	})
 
-	// Wrap with panic recovery and request/response logging
-	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	// Panic recovery, legacy-host redirects, security headers and request
+	// logging around every route (appHandler).
+	handler := server.appHandler(http.DefaultServeMux)
+
+	safeGo("warmLogoCache", server.warmLogoCache)
+
+	// Prune stale rate-limiter entries every 5 minutes
+	go tickLoop("pruneLimiters", time.Tick(5*time.Minute), func() { pruneLimiters(server) })
+
+	// Weekly brand email digest (checks hourly, sends every 7 days per brand)
+	safeGo("brandDigestLoop", server.runBrandDigestLoop)
+
+	// Learning loop: derives insights from raw signals every 6 hours
+	safeGo("learningLoop", server.runLearningLoop)
+
+	// Daily metrics aggregation: deal performance, category insights, business metrics
+	safeGo("dailyMetricsLoop", server.runDailyMetricsLoop)
+
+	// Keep-alive: self-ping every 4 minutes to prevent Railway from sleeping the container
+	go func() {
+		time.Sleep(30 * time.Second) // Wait for server to be ready
+		for {
+			time.Sleep(4 * time.Minute)
+			safely("keepalive", func() {
+				resp, err := http.Get("http://localhost:" + cfg.Port + "/health")
+				if err != nil {
+					log.Printf("[keepalive] self-ping failed: %v", err)
+				} else {
+					resp.Body.Close()
+					if resp.StatusCode != 200 {
+						log.Printf("[keepalive] self-ping returned %d", resp.StatusCode)
+					}
+				}
+			})
+		}
+	}()
+
+	log.Printf("Groflo is running on http://localhost:%s", cfg.Port)
+	log.Fatal(newHTTPServer(":"+cfg.Port, handler).ListenAndServe())
+}
+
+// appHandler wraps mux with what every request gets: panic recovery, the
+// legacy thrift.ly redirects, the security headers (CSP, framing, HSTS, the
+// /embed CORS answer) and request logging. main serves it; tests drive it.
+func (s *Server) appHandler(mux http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		defer func() {
 			if rv := recover(); rv != nil {
 				log.Printf("[panic] %s %s: %v", r.Method, r.URL.Path, rv)
@@ -662,52 +706,16 @@ func main() {
 			w.Header().Set("X-Frame-Options", "DENY")
 			w.Header().Set("Content-Security-Policy", cspHeader(r.URL.Path))
 		}
-		if server.config.SecureCookies {
+		if s.config.SecureCookies {
 			w.Header().Set("Strict-Transport-Security", "max-age=63072000; includeSubDomains")
 		}
 		log.Printf("[req] %s %s (Content-Length: %d)", r.Method, r.URL.Path, r.ContentLength)
 		rec := &statusRecorder{ResponseWriter: w, statusCode: 200}
-		http.DefaultServeMux.ServeHTTP(rec, r)
+		mux.ServeHTTP(rec, r)
 		if strings.HasPrefix(r.URL.Path, "/api/") {
 			log.Printf("[res] %s %s → %d", r.Method, r.URL.Path, rec.statusCode)
 		}
 	})
-
-	safeGo("warmLogoCache", server.warmLogoCache)
-
-	// Prune stale rate-limiter entries every 5 minutes
-	go tickLoop("pruneLimiters", time.Tick(5*time.Minute), func() { pruneLimiters(server) })
-
-	// Weekly brand email digest (checks hourly, sends every 7 days per brand)
-	safeGo("brandDigestLoop", server.runBrandDigestLoop)
-
-	// Learning loop: derives insights from raw signals every 6 hours
-	safeGo("learningLoop", server.runLearningLoop)
-
-	// Daily metrics aggregation: deal performance, category insights, business metrics
-	safeGo("dailyMetricsLoop", server.runDailyMetricsLoop)
-
-	// Keep-alive: self-ping every 4 minutes to prevent Railway from sleeping the container
-	go func() {
-		time.Sleep(30 * time.Second) // Wait for server to be ready
-		for {
-			time.Sleep(4 * time.Minute)
-			safely("keepalive", func() {
-				resp, err := http.Get("http://localhost:" + cfg.Port + "/health")
-				if err != nil {
-					log.Printf("[keepalive] self-ping failed: %v", err)
-				} else {
-					resp.Body.Close()
-					if resp.StatusCode != 200 {
-						log.Printf("[keepalive] self-ping returned %d", resp.StatusCode)
-					}
-				}
-			})
-		}
-	}()
-
-	log.Printf("Groflo is running on http://localhost:%s", cfg.Port)
-	log.Fatal(newHTTPServer(":"+cfg.Port, handler).ListenAndServe())
 }
 
 // pruneLimiters drops stale entries from every rate-limiter map and from the
