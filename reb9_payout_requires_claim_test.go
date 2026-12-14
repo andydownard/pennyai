@@ -28,7 +28,9 @@ func seedPayoutClaim(t *testing.T, server *Server, rebateID int64, status, heldU
 	seedSwapClaim(t, server, userID, swapEventID, dealID, status, heldUntil)
 }
 
-// seedSwapClaim adds a receipt and a swap_claims row for one swap event.
+// seedSwapClaim adds a receipt and a swap_claims row for one swap event, as
+// the verified-line matcher writes it (line_proof = 1): only such a claim
+// pays a shopper (provenClaimSQL).
 func seedSwapClaim(t *testing.T, server *Server, userID string, swapEventID, dealID int64, status, heldUntil string) {
 	t.Helper()
 	ensureTestVenmo(t, server, userID)
@@ -38,8 +40,8 @@ func seedSwapClaim(t *testing.T, server *Server, userID string, swapEventID, dea
 		t.Fatalf("insert receipt: %v", err)
 	}
 	receiptID, _ := receiptRes.LastInsertId()
-	if _, err := server.db.Exec(`INSERT INTO swap_claims (receipt_id, swap_event_id, deal_id, user_id, status, verified_at, payout_held_until)
-		VALUES (?, ?, ?, ?, ?, CURRENT_TIMESTAMP, datetime('now', ?))`,
+	if _, err := server.db.Exec(`INSERT INTO swap_claims (receipt_id, swap_event_id, deal_id, user_id, status, verified_at, payout_held_until, line_proof)
+		VALUES (?, ?, ?, ?, ?, CURRENT_TIMESTAMP, datetime('now', ?), 1)`,
 		receiptID, swapEventID, dealID, userID, status, heldUntil); err != nil {
 		t.Fatalf("insert swap claim: %v", err)
 	}

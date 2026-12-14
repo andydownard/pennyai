@@ -350,7 +350,7 @@ func TestFable_TripIDZeroIsNotLegacy(t *testing.T) {
 	f := newReceiptFixture(t)
 	f.accept(t, f.userID, f.deal(t, "Oatly", "Oat Milk", "", "sku_swap", 0))
 	var receiptID int
-	f.server.db.QueryRow(`INSERT INTO receipts (user_id, image_hash, transaction_date, trip_id) VALUES (?, 'zero-trip', ?, 0) RETURNING id`,
+	f.server.db.QueryRow(`INSERT INTO receipts (user_id, image_hash, transaction_date, total_cents, trip_id) VALUES (?, 'zero-trip', ?, 2345, 0) RETURNING id`,
 		f.userID, todayUTC()).Scan(&receiptID)
 	f.line(t, receiptID, "OATLY OAT MILK", 400)
 	if n := f.server.verifySwapPurchases(f.userID, receiptID); n != 0 {
@@ -495,9 +495,14 @@ func TestFable_MigrationSupersedesUnsettledLegacyClaimsOnce(t *testing.T) {
 	f.pendingRebate(t, f.userID, pendingEv, dealID)
 	paidEv := f.accept(t, f.userID, f.deal(t, "Siete", "Chips", "", "fully_free", 1000))
 	paidRebate := f.pendingRebate(t, f.userID, paidEv, dealID)
-	f.server.db.Exec("UPDATE swap_rebates SET status = 'verified' WHERE id = ?", paidRebate)
+	f.server.db.Exec("UPDATE swap_rebates SET status = 'paid' WHERE id = ?", paidRebate)
+	// A verified fully_free rebate has not reached the shopper: its claim is
+	// set aside too (ChatGPT re-check item 1).
+	verifiedEv := f.accept(t, f.userID, f.deal(t, "Siete", "Salsa", "", "fully_free", 1000))
+	verifiedRebate := f.pendingRebate(t, f.userID, verifiedEv, dealID)
+	f.server.db.Exec("UPDATE swap_rebates SET status = 'verified' WHERE id = ?", verifiedRebate)
 	receiptID := f.receipt(t, "", todayUTC())
-	for _, ev := range []int{pendingEv, paidEv} {
+	for _, ev := range []int{pendingEv, paidEv, verifiedEv} {
 		f.server.db.Exec(`INSERT INTO swap_claims (receipt_id, swap_event_id, deal_id, user_id, status, verified_at)
 			VALUES (?, ?, ?, ?, 'verified', NOW())`, receiptID, ev, dealID, f.userID)
 	}
@@ -514,7 +519,10 @@ func TestFable_MigrationSupersedesUnsettledLegacyClaimsOnce(t *testing.T) {
 		t.Fatalf("unsettled legacy claim = %q, want superseded", status(pendingEv))
 	}
 	if status(paidEv) != "verified" {
-		t.Fatalf("a claim whose rebate moved = %q, want left verified", status(paidEv))
+		t.Fatalf("a claim whose rebate was paid = %q, want left verified", status(paidEv))
+	}
+	if status(verifiedEv) != "superseded" {
+		t.Fatalf("a verified fully_free rebate's legacy claim = %q, want superseded", status(verifiedEv))
 	}
 	// The acceptance can be proven again by the new matcher.
 	lineReceipt := f.receipt(t, "", todayUTC())

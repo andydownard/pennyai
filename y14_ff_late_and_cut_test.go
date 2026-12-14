@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -31,10 +32,12 @@ func y14Receipt(t *testing.T, server *Server, userID, product string, priceCents
 	t.Helper()
 	var receiptID int
 	if err := server.db.QueryRow(
-		// Dated today: a receipt proves a swap only when its purchase date is
-		// inside the deal window (PR 160). Brand and product are printed.
-		"INSERT INTO receipts (user_id, image_hash, transaction_date) VALUES (?, ?, ?) RETURNING id",
+		// Dated today with a total: a receipt proves a swap only when its
+		// purchase date is inside the deal window and it names its purchase
+		// (PR 160). Brand and product are printed.
+		"INSERT INTO receipts (user_id, image_hash, transaction_date, total_cents) VALUES (?, ?, ?, ?) RETURNING id",
 		userID, fmt.Sprintf("y14-%s-%d-%d", userID, priceCents, time.Now().UnixNano()), time.Now().UTC().Format("2006-01-02"),
+		1000+atomic.AddInt64(&fixtureReceiptTotal, 1),
 	).Scan(&receiptID); err != nil {
 		t.Fatalf("insert receipt: %v", err)
 	}
@@ -141,9 +144,10 @@ func TestY14_A0_ScanVerifiesFullyFreeRebate(t *testing.T) {
 	}
 }
 
-// A receipt whose purchase date could not be read proves nothing on its own:
-// the line goes to the shopper's review and no money moves until they confirm.
-func TestY14_A0_DatelessReceiptGoesToReview(t *testing.T) {
+// A receipt whose purchase date could not be read proves nothing, and no
+// line goes to the shopper's review: no yes could prove it (ChatGPT re-check
+// item 2). The shopper sends a clearer photo.
+func TestY14_A0_DatelessReceiptProvesNothing(t *testing.T) {
 	server := newTestServer(t)
 	dealID := createFullyFreeDeal(t, server, "Acme", "Acme Organic Milk", "milk", 500, 1200)
 	s, rebateID := y14AcceptedRebate(t, server, dealID)
@@ -157,8 +161,8 @@ func TestY14_A0_DatelessReceiptGoesToReview(t *testing.T) {
 	}
 	var flagged int
 	server.db.QueryRow("SELECT COUNT(*) FROM receipt_line_items WHERE receipt_id = ? AND review_swap_event_id IS NOT NULL", receiptID).Scan(&flagged)
-	if flagged != 1 {
-		t.Fatalf("lines flagged for review: %d, want 1", flagged)
+	if flagged != 0 {
+		t.Fatalf("lines flagged for review: %d, want 0", flagged)
 	}
 	if r := y14LoadRebate(t, server, rebateID); r.status != "pending_purchase" {
 		t.Fatalf("rebate %+v, want pending_purchase", r)

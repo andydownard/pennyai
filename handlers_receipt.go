@@ -322,55 +322,81 @@ func (s *Server) handleReceiptConfirm(w http.ResponseWriter, r *http.Request) {
 // line, so a replay, a second receipt, or a concurrent verify writes nothing
 // more. A claim is written unsettled and settled after (release review item
 // 6), so a failure between the two leaves retry work, never a stranded claim.
+// Errors are logged; verifySwapPurchasesErr returns them.
 func (s *Server) verifySwapPurchases(scannerID string, receiptID int) int {
+	verified, err := s.verifySwapPurchasesErr(scannerID, receiptID)
+	if err != nil {
+		log.Printf("[receipt] verifying swap purchases on receipt %d: %v", receiptID, err)
+	}
+	return verified
+}
+
+// verifySwapPurchasesErr is verifySwapPurchases that also returns the first
+// error that left the receipt unread or a claim or review flag unwritten, so
+// a caller that must not lose one (the deploy's recheck) can read it again.
+func (s *Server) verifySwapPurchasesErr(scannerID string, receiptID int) (int, error) {
 	swaps, err := claimableSwaps(s.db, receiptID, scannerID)
 	if err != nil {
-		log.Printf("[receipt] loading claimable swaps for receipt %d failed: %v", receiptID, err)
-		return 0
+		return 0, fmt.Errorf("loading claimable swaps: %w", err)
 	}
 
 	var rc receiptFacts
-	if err := s.db.QueryRow("SELECT store_name, transaction_date FROM receipts WHERE id = ? AND user_id = ?",
-		receiptID, scannerID).Scan(&rc.StoreName, &rc.TransactionDate); err != nil {
-		return 0
+	if err := s.db.QueryRow("SELECT store_name, transaction_date, total_cents FROM receipts WHERE id = ? AND user_id = ?",
+		receiptID, scannerID).Scan(&rc.StoreName, &rc.TransactionDate, &rc.TotalCents); err != nil {
+		return 0, fmt.Errorf("loading the receipt: %w", err)
 	}
 	// Brands the app knows: a line naming another one is never proof.
-	if brandRows, err := s.db.Query("SELECT name FROM brands"); err == nil {
-		for brandRows.Next() {
-			var b string
-			if brandRows.Scan(&b) == nil {
-				rc.KnownBrands = append(rc.KnownBrands, b)
-			}
+	brandRows, err := s.db.Query("SELECT name FROM brands")
+	if err != nil {
+		return 0, fmt.Errorf("loading brands: %w", err)
+	}
+	for brandRows.Next() {
+		var b string
+		if err := brandRows.Scan(&b); err != nil {
+			brandRows.Close()
+			return 0, fmt.Errorf("loading brands: %w", err)
 		}
-		brandRows.Close()
+		rc.KnownBrands = append(rc.KnownBrands, b)
+	}
+	brandRows.Close()
+	if err := brandRows.Err(); err != nil {
+		return 0, fmt.Errorf("loading brands: %w", err)
 	}
 
 	verified := 0
+	var firstErr error
 	var claimed []swapCandidate
 	if len(swaps) > 0 {
 		// Lines on this receipt that the shopper has not rejected and that no
 		// verified claim has used.
 		lineRows, err := s.db.Query(`
-			SELECT rli.id, rli.price_cents, rli.raw_text, rli.matched_name, rli.shopper_confirmed, COALESCE(rli.review_swap_event_id, 0)
+			SELECT rli.id, rli.price_cents, rli.quantity, rli.raw_text, rli.matched_name, rli.shopper_confirmed, COALESCE(rli.review_swap_event_id, 0)
 			FROM receipt_line_items rli
 			WHERE rli.receipt_id = ? AND rli.confidence <> 'rejected'
 			  AND NOT EXISTS (SELECT 1 FROM swap_claims sc WHERE sc.line_item_id = rli.id AND sc.status = 'verified')
 			ORDER BY rli.id`, receiptID)
 		if err != nil {
-			return 0
+			return 0, fmt.Errorf("loading lines: %w", err)
 		}
 		var lines []lineCandidate
 		for lineRows.Next() {
 			var l lineCandidate
 			var confirmed int
-			if err := lineRows.Scan(&l.ID, &l.PriceCents, &l.RawText, &l.MatchedName, &confirmed, &l.ReviewEventID); err != nil {
+			if err := lineRows.Scan(&l.ID, &l.PriceCents, &l.Quantity, &l.RawText, &l.MatchedName, &confirmed, &l.ReviewEventID); err != nil {
 				lineRows.Close()
-				return 0
+				return 0, fmt.Errorf("reading lines: %w", err)
 			}
 			l.ShopperConfirmed = confirmed == 1
 			lines = append(lines, l)
 		}
 		lineRows.Close()
+		if err := lineRows.Err(); err != nil {
+			return 0, fmt.Errorf("reading lines: %w", err)
+		}
+		// A BOGO already proven here spent its second box too.
+		if lines, err = withoutSpentUnits(s.db, receiptID, lines); err != nil {
+			return 0, fmt.Errorf("loading spent units: %w", err)
+		}
 
 		proven, review := assignLines(swaps, lines, rc)
 		for _, a := range proven {
@@ -380,7 +406,9 @@ func (s *Server) verifySwapPurchases(scannerID string, receiptID int) int {
 			// (brand_ledger.go). The claim goes to the rebate owner.
 			n, err := s.recordVerifiedClaim(receiptID, a.swap.EventID, a.swap.DealID, a.swap.OwnerID, payoutHeldUntil, a.line.ID)
 			if err != nil {
-				log.Printf("[receipt] swap claim insert failed for receipt %d: %v", receiptID, err)
+				if firstErr == nil {
+					firstErr = fmt.Errorf("writing the claim of swap event %d: %w", a.swap.EventID, err)
+				}
 				continue
 			}
 			if n != 1 {
@@ -395,8 +423,8 @@ func (s *Server) verifySwapPurchases(scannerID string, receiptID int) int {
 			label := strings.TrimSpace(strings.Join([]string{a.swap.Brand, a.swap.Product, a.swap.Size}, " "))
 			if _, err := s.db.Exec(`UPDATE receipt_line_items SET confidence = 'low', matched_name = ?, review_swap_event_id = ?
 				WHERE id = ? AND receipt_id = ? AND review_swap_event_id IS NULL AND shopper_confirmed = 0 AND confidence <> 'rejected'`,
-				label, a.swap.EventID, a.line.ID, receiptID); err != nil {
-				log.Printf("[receipt] flagging line %d for review failed: %v", a.line.ID, err)
+				label, a.swap.EventID, a.line.ID, receiptID); err != nil && firstErr == nil {
+				firstErr = fmt.Errorf("flagging line %d for review: %w", a.line.ID, err)
 			}
 		}
 	}
@@ -415,7 +443,7 @@ func (s *Server) verifySwapPurchases(scannerID string, receiptID int) int {
 	for _, sw := range claimed {
 		s.onSwapPurchaseProven(sw.OwnerID, sw.EventID)
 	}
-	return verified
+	return verified, firstErr
 }
 
 // verifyFullyFreeRebatesForEvent runs the fully_free verification for userID's

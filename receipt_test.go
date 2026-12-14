@@ -627,7 +627,8 @@ func TestReceiptConfirm_TriggersSwapVerification(t *testing.T) {
 	server.db.Exec(`INSERT INTO swap_events (user_id, deal_id, item_id, action) VALUES (?, ?, 1, 'accepted')`, userID, dealID)
 
 	// Receipt with a line item matching the swapped product
-	receiptRes, _ := server.db.Exec(`INSERT INTO receipts (user_id, image_hash, status) VALUES (?, 'verify_confirm_hash', 'processed')`, userID)
+	receiptRes, _ := server.db.Exec(`INSERT INTO receipts (user_id, image_hash, status, transaction_date, total_cents)
+		VALUES (?, 'verify_confirm_hash', 'processed', ?, 2345)`, userID, todayUTC())
 	receiptID, _ := receiptRes.LastInsertId()
 
 	liRes, _ := server.db.Exec(`INSERT INTO receipt_line_items (receipt_id, raw_text, price_cents, quantity, matched_name, confidence)

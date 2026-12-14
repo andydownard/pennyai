@@ -118,8 +118,10 @@ const dealHoldsMoneySQL = `(brand_deals.budget_reserved_cents > 0 OR EXISTS (SEL
 
 // holdProtectedSQL is true when the acceptance (swap event id expression ev)
 // has a receipt that arrived before deadline (a timestamp expression) and
-// either is still being read or already proved the purchase with a verified
-// claim (release review #4). Expiry never takes such a hold: the proof does.
+// either is still being read, already proved the purchase with a verified
+// claim (release review #4), has a line waiting for the shopper's OK, or
+// holds a claim the deploy set aside that its recheck has not read again
+// yet. Expiry never takes such a hold: the proof does.
 func holdProtectedSQL(ev, deadline string) string {
 	// The upload or receipt may be a housemate's when the acceptance is on
 	// their shared trip (receipt_trips.go).
@@ -127,7 +129,8 @@ func holdProtectedSQL(ev, deadline string) string {
 		WHERE pe.id = %[1]s AND pu.pending_until > NOW() AND pu.arrived_at < %[2]s)
 	OR EXISTS (SELECT 1 FROM swap_claims pc JOIN receipts pcr ON pcr.id = pc.receipt_id AND `+claimReceiptSQL("pc", "pcr")+`
 		WHERE pc.swap_event_id = %[1]s AND pc.status = 'verified' AND pc.line_proof = 1 AND `+receiptArrivalSQL("pcr")+` < %[2]s)
-	OR `+reviewLineProtectsSQL("%[1]s", "%[2]s")+`)`, ev, deadline)
+	OR `+reviewLineProtectsSQL("%[1]s", "%[2]s")+`
+	OR `+supersededClaimProtectsSQL("%[1]s", "%[2]s")+`)`, ev, deadline)
 }
 
 // receiptArrivalSQL is when the receipts row aliased r arrived: the upload's
@@ -595,15 +598,19 @@ func (s *Server) recordVerifiedClaim(receiptID, swapEventID, dealID int, userID,
 	// claim belongs to the acceptance's owner (userID), who may be a
 	// housemate of the receipt's scanner on the same trip (receipt_trips.go
 	// decides who may prove what). line_proof marks a claim written by the
-	// verified-line matcher: only those price a rebate (ProvenLine).
+	// verified-line matcher: only those price a rebate (ProvenLine). The
+	// deploy's recheck proving a set-aside claim again from the same receipt
+	// keeps the payout hold that claim already served.
 	res, err := tx.Exec(`INSERT INTO swap_claims (receipt_id, swap_event_id, deal_id, user_id, status, verified_at, payout_held_until, line_item_id, line_proof)
-		SELECT ?, ?, ?, ?, 'verified', CURRENT_TIMESTAMP, ?, ?, 1
+		SELECT ?, ?, ?, ?, 'verified', CURRENT_TIMESTAMP,
+		       COALESCE((SELECT MIN(ps.payout_held_until) FROM swap_claims ps
+		                 WHERE ps.swap_event_id = ? AND ps.receipt_id = ? AND ps.status = 'superseded'), ?), ?, 1
 		WHERE EXISTS (SELECT 1 FROM receipts r JOIN swap_events se ON se.id = ? AND se.user_id = ?
 		              WHERE r.id = ? AND `+receiptArrivalSQL("r")+` >= se.created_at)
 		  AND EXISTS (SELECT 1 FROM receipt_line_items li WHERE li.id = ? AND li.receipt_id = ? AND li.price_cents > 0)
 		  AND NOT `+samePurchaseClaimedSQL("?", "?", "?")+`
 		ON CONFLICT DO NOTHING`,
-		receiptID, swapEventID, dealID, userID, payoutHeldUntil, lineItemID, swapEventID, userID, receiptID, lineItemID, receiptID,
+		receiptID, swapEventID, dealID, userID, swapEventID, receiptID, payoutHeldUntil, lineItemID, swapEventID, userID, receiptID, lineItemID, receiptID,
 		receiptID, lineItemID, swapEventID)
 	if err != nil {
 		return 0, err

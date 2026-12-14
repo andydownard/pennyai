@@ -437,11 +437,11 @@ func TestLedger_ClaimSettlesAtomicallyAndNeedsLaterReceipt(t *testing.T) {
 	reb10Accept(server, dealID, s)
 	ev := mlEventID(t, server, dealID, s.id)
 	var oldReceipt, newReceipt int
-	server.db.QueryRow("INSERT INTO receipts (user_id, image_hash, arrived_at) VALUES (?, 'old', NOW() - INTERVAL '1 hour') RETURNING id", s.id).Scan(&oldReceipt)
+	server.db.QueryRow("INSERT INTO receipts (user_id, image_hash, arrived_at, transaction_date, total_cents) VALUES (?, 'old', NOW() - INTERVAL '1 hour', ?, 2001) RETURNING id", s.id, todayUTC()).Scan(&oldReceipt)
 	if n, err := server.recordVerifiedClaim(oldReceipt, ev, dealID, s.id, "2099-01-01 00:00:00", mlLine(t, server, oldReceipt, 399)); err != nil || n != 0 {
 		t.Errorf("old receipt claim: n=%d err=%v, want 0", n, err)
 	}
-	server.db.QueryRow("INSERT INTO receipts (user_id, image_hash) VALUES (?, 'new') RETURNING id", s.id).Scan(&newReceipt)
+	server.db.QueryRow("INSERT INTO receipts (user_id, image_hash, transaction_date, total_cents) VALUES (?, 'new', ?, 2002) RETURNING id", s.id, todayUTC()).Scan(&newReceipt)
 	// An unpriced line does not consume the swap's one claim.
 	if n, err := server.recordVerifiedClaim(newReceipt, ev, dealID, s.id, "2099-01-01 00:00:00", mlLine(t, server, newReceipt, 0)); err != nil || n != 0 {
 		t.Errorf("unpriced line claim: n=%d err=%v, want 0", n, err)
@@ -854,8 +854,8 @@ func TestLedger_OnTimeReceiptProtectsHold(t *testing.T) {
 	// Parsing finishes: the receipt row carries the upload's arrival and its
 	// claim proves the purchase; the upload's protection then ends.
 	var receiptID int
-	server.db.QueryRow(`INSERT INTO receipts (user_id, image_hash, arrived_at)
-		VALUES (?, 'ontime', (SELECT arrived_at FROM receipt_uploads WHERE id = ?)) RETURNING id`, a.id, uploadID).Scan(&receiptID)
+	server.db.QueryRow(`INSERT INTO receipts (user_id, image_hash, arrived_at, transaction_date, total_cents)
+		VALUES (?, 'ontime', (SELECT arrived_at FROM receipt_uploads WHERE id = ?), ?, 2003) RETURNING id`, a.id, uploadID, todayUTC()).Scan(&receiptID)
 	if n, err := server.recordVerifiedClaim(receiptID, ev, dealID, a.id, "2099-01-01 00:00:00", mlLine(t, server, receiptID, 400)); err != nil || n != 1 {
 		t.Fatalf("claim: n=%d err=%v", n, err)
 	}

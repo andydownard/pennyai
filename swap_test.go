@@ -2919,7 +2919,7 @@ func TestVerifySwapPurchases_VerifiesMatchingItems(t *testing.T) {
 	server.db.Exec(`INSERT INTO swap_events (user_id, deal_id, item_id, action) VALUES (?, ?, 1, 'accepted')`, userID, dealID)
 
 	// Create a receipt with a matching line item
-	receiptRes, _ := server.db.Exec(`INSERT INTO receipts (user_id, image_hash, status, transaction_date) VALUES (?, 'verify_hash1', 'processed', to_char(NOW(), 'YYYY-MM-DD'))`, userID)
+	receiptRes, _ := server.db.Exec(`INSERT INTO receipts (user_id, image_hash, status, transaction_date, total_cents) VALUES (?, 'verify_hash1', 'processed', to_char(NOW(), 'YYYY-MM-DD'), 2345)`, userID)
 	receiptID, _ := receiptRes.LastInsertId()
 
 	server.db.Exec(`INSERT INTO receipt_line_items (receipt_id, raw_text, price_cents, quantity, matched_name, confidence)
@@ -2966,7 +2966,7 @@ func TestVerifySwapPurchases_NoMatchReturnsZero(t *testing.T) {
 	server.db.Exec(`INSERT INTO swap_events (user_id, deal_id, item_id, action) VALUES (?, ?, 1, 'accepted')`, userID, dealID)
 
 	// Create receipt with NON-matching line items
-	receiptRes, _ := server.db.Exec(`INSERT INTO receipts (user_id, image_hash, status) VALUES (?, 'verify_hash2', 'processed')`, userID)
+	receiptRes, _ := server.db.Exec(`INSERT INTO receipts (user_id, image_hash, status, transaction_date, total_cents) VALUES (?, 'verify_hash2', 'processed', to_char(NOW(), 'YYYY-MM-DD'), 2345)`, userID)
 	receiptID, _ := receiptRes.LastInsertId()
 
 	server.db.Exec(`INSERT INTO receipt_line_items (receipt_id, raw_text, price_cents, quantity, matched_name, confidence)
@@ -3001,7 +3001,7 @@ func TestVerifySwapPurchases_AlreadyVerifiedSkipped(t *testing.T) {
 	}
 
 	// New receipt with matching item — should NOT re-verify
-	receiptRes, _ := server.db.Exec(`INSERT INTO receipts (user_id, image_hash, status) VALUES (?, 'verify_hash3', 'processed')`, userID)
+	receiptRes, _ := server.db.Exec(`INSERT INTO receipts (user_id, image_hash, status, transaction_date, total_cents) VALUES (?, 'verify_hash3', 'processed', to_char(NOW(), 'YYYY-MM-DD'), 2345)`, userID)
 	receiptID, _ := receiptRes.LastInsertId()
 
 	server.db.Exec(`INSERT INTO receipt_line_items (receipt_id, raw_text, price_cents, quantity, matched_name, confidence)
@@ -3023,7 +3023,7 @@ func TestVerifySwapPurchases_BrandNameAloneIsNotProof(t *testing.T) {
 
 	server.db.Exec(`INSERT INTO swap_events (user_id, deal_id, item_id, action) VALUES (?, ?, 1, 'accepted')`, userID, dealID)
 
-	receiptRes, _ := server.db.Exec(`INSERT INTO receipts (user_id, image_hash, status, transaction_date) VALUES (?, 'verify_hash4', 'processed', to_char(NOW(), 'YYYY-MM-DD'))`, userID)
+	receiptRes, _ := server.db.Exec(`INSERT INTO receipts (user_id, image_hash, status, transaction_date, total_cents) VALUES (?, 'verify_hash4', 'processed', to_char(NOW(), 'YYYY-MM-DD'), 2345)`, userID)
 	receiptID, _ := receiptRes.LastInsertId()
 
 	// Match by brand name "Dr Bronners" in the matched_name

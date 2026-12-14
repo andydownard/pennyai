@@ -652,8 +652,15 @@ func (s *Server) handleReceiptScan(w http.ResponseWriter, session Session, image
 	// claim from one photo. arrived_at is when the upload began (ledger).
 	receiptID, stored, insertErr := s.storeReceipt(session.UserID, imageHash, len(matchedNames), tripID, householdID, uploadID, imageKeys, imageHashes)
 	if insertErr != nil {
+		// Nothing was stored, so nothing is checked off or proven: the
+		// shopper sends it again, and the failed store does not use one of
+		// the day's slots (ChatGPT re-check item 7).
 		log.Printf("[receipt] failed to store receipt for user %s: %v", session.UserID, insertErr)
-	} else if !stored {
+		releaseReceiptSlot(session.UserID, slot)
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Couldn't save the receipt. Try again?"})
+		return
+	}
+	if !stored {
 		if !s.writeExistingReceipt(w, session.UserID, imageHash, householdID, imageKeys, imageHashes) {
 			writeJSON(w, http.StatusOK, ParseResponse{
 				Items:   []ListItem{},
@@ -688,19 +695,17 @@ func (s *Server) handleReceiptScan(w http.ResponseWriter, session Session, image
 	}
 
 	// Enhanced receipt processing (structured extraction + swap verification) — async
-	if receiptID > 0 {
-		s.db.Exec("UPDATE receipts SET items_matched = ? WHERE id = ?", len(checkedItems), receiptID)
-		enhance := s.receiptEnhancer
-		if enhance == nil {
-			enhance = s.processReceiptEnhanced
-		}
-		// The reader ends the arrival protection when it finishes.
-		handedOff = true
-		safeGo("receiptEnhancer", func() {
-			defer s.endReceiptUpload(uploadID)
-			enhance(session.UserID, receiptID, matchedNames, images)
-		})
+	s.db.Exec("UPDATE receipts SET items_matched = ? WHERE id = ?", len(checkedItems), receiptID)
+	enhance := s.receiptEnhancer
+	if enhance == nil {
+		enhance = s.processReceiptEnhanced
 	}
+	// The reader ends the arrival protection when it finishes.
+	handedOff = true
+	safeGo("receiptEnhancer", func() {
+		defer s.endReceiptUpload(uploadID)
+		enhance(session.UserID, receiptID, matchedNames, images)
+	})
 
 	resp := ParseResponse{
 		Items:     []ListItem{},

@@ -20,7 +20,7 @@ func TestReceiptScan_StaleDeviceTripIsKeptAndNewerSwapsStayProvable(t *testing.T
 		t.Fatal("the new acceptance was not snapshotted at scan time")
 	}
 	receiptID := <-enhanced
-	f.server.db.Exec("UPDATE receipts SET transaction_date = ? WHERE id = ?", todayUTC(), receiptID)
+	f.extracted(t, receiptID)
 	f.line(t, receiptID, "HELLMANNS LIGHT MAYO", 500)
 	if n := f.server.verifySwapPurchases(f.userID, receiptID); n != 1 {
 		t.Fatalf("verified %d, want the newer acceptance proven", n)

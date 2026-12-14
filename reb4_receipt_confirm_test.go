@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"net/http"
+	"sync/atomic"
 	"testing"
 )
 
@@ -29,7 +30,10 @@ func reb4SeedAcceptedSwap(t *testing.T, server *Server, userID string) int64 {
 // (receiptID, lineItemID).
 func reb4SeedReceipt(t *testing.T, server *Server, userID, hash, rawText, matchedName, confidence string) (int64, int64) {
 	t.Helper()
-	rRes, err := server.db.Exec(`INSERT INTO receipts (user_id, image_hash, status, store_name) VALUES (?, ?, 'processed', 'Kroger')`, userID, hash)
+	// Dated today with a total: since PR 160 a receipt proves a swap only
+	// when it names its purchase.
+	rRes, err := server.db.Exec(`INSERT INTO receipts (user_id, image_hash, status, store_name, transaction_date, total_cents)
+		VALUES (?, ?, 'processed', 'Kroger', ?, ?)`, userID, hash, todayUTC(), 1000+atomic.AddInt64(&fixtureReceiptTotal, 1))
 	if err != nil {
 		t.Fatalf("insert receipt: %v", err)
 	}

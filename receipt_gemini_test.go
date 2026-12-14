@@ -74,7 +74,7 @@ func TestReceiptScan_KeepsDeviceTripAndProvesEarlierTrips(t *testing.T) {
 		t.Fatalf("scan = %v, want the device's trip %d kept", out, tripB)
 	}
 	receiptID := <-enhanced
-	f.server.db.Exec("UPDATE receipts SET transaction_date = ? WHERE id = ?", todayUTC(), receiptID)
+	f.extracted(t, receiptID)
 	f.line(t, receiptID, "OATLY OAT MILK", 400)
 	f.line(t, receiptID, "HELLMANNS LIGHT MAYO", 500)
 	f.line(t, receiptID, "SIETE TORTILLA CHIPS", 300)

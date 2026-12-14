@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -29,7 +30,7 @@ func testSwapCandidate() swapCandidate {
 func TestMatchSwapLine(t *testing.T) {
 	sw := testSwapCandidate()
 	with := func(f func(*swapCandidate)) swapCandidate { s := sw; f(&s); return s }
-	good := receiptFacts{StoreName: "KROGER #412", TransactionDate: "2026-12-11", KnownBrands: []string{"Silk", "Oatly", "All"}}
+	good := receiptFacts{StoreName: "KROGER #412", TransactionDate: "2026-12-11", TotalCents: 2345, KnownBrands: []string{"Silk", "Oatly", "All"}}
 	line := func(text string, price int) lineCandidate {
 		return lineCandidate{ID: 1, PriceCents: price, RawText: text}
 	}
@@ -50,8 +51,8 @@ func TestMatchSwapLine(t *testing.T) {
 		{"product without brand goes to review", sw, line("OAT MILK 64OZ", 499), good, matchReview},
 		{"another known brand is not this product", sw, line("SILK OAT MILK 64OZ", 499), good, matchNone},
 		{"another known brand never verifies on a yes", sw, confirmed("SILK OAT MILK 64OZ", 1), good, matchNone},
-		{"the competitor is not this product", with(func(s *swapCandidate) { s.Competitor = "Silk Oat Milk" }), line("SILK OATMILK 64OZ", 499), receiptFacts{StoreName: "Kroger", TransactionDate: "2026-12-11"}, matchNone},
-		{"the competitor's brand word alone is not this product", with(func(s *swapCandidate) { s.Competitor = "Silk Oat Milk" }), confirmed("SILK OAT MLK 64OZ", 1), receiptFacts{StoreName: "Kroger", TransactionDate: "2026-12-11"}, matchNone},
+		{"the competitor is not this product", with(func(s *swapCandidate) { s.Competitor = "Silk Oat Milk" }), line("SILK OATMILK 64OZ", 499), receiptFacts{StoreName: "Kroger", TransactionDate: "2026-12-11", TotalCents: 2345}, matchNone},
+		{"the competitor's brand word alone is not this product", with(func(s *swapCandidate) { s.Competitor = "Silk Oat Milk" }), confirmed("SILK OAT MLK 64OZ", 1), receiptFacts{StoreName: "Kroger", TransactionDate: "2026-12-11", TotalCents: 2345}, matchNone},
 		{"a short known brand is ignored", sw, line("ALL OATLY OAT MILK 64OZ", 499), good, matchProven},
 		{"a 12-pack prints as 12PK", with(func(s *swapCandidate) { s.Size = "12-pack" }), line("OATLY OAT MILK 12PK", 499), good, matchProven},
 		{"missing pack size goes to review", sw, line("OATLY OAT MILK", 499), good, matchReview},
@@ -62,24 +63,27 @@ func TestMatchSwapLine(t *testing.T) {
 		{"unreadable deal size goes to review", with(func(s *swapCandidate) { s.Size = "family size" }), line("OATLY OAT MILK 64OZ", 499), good, matchReview},
 		{"unrelated line", sw, line("BANANAS", 59), good, matchNone},
 		{"unpriced line proves nothing", sw, line("OATLY OAT MILK 64OZ", 0), good, matchNone},
-		{"other store", sw, line("OATLY OAT MILK 64OZ", 499), receiptFacts{StoreName: "Safeway", TransactionDate: "2026-12-11"}, matchNone},
-		{"unknown store goes to review", sw, line("OATLY OAT MILK 64OZ", 499), receiptFacts{TransactionDate: "2026-12-11"}, matchReview},
-		{"no trip store skips the store check", with(func(s *swapCandidate) { s.StoreName = "" }), line("OATLY OAT MILK 64OZ", 499), receiptFacts{TransactionDate: "2026-12-11"}, matchProven},
-		{"bought before accepting", sw, line("OATLY OAT MILK 64OZ", 499), receiptFacts{StoreName: "Kroger", TransactionDate: "2026-12-01"}, matchNone},
-		{"bought after the deadline", sw, line("OATLY OAT MILK 64OZ", 499), receiptFacts{StoreName: "Kroger", TransactionDate: "2026-12-30"}, matchNone},
-		{"unknown date goes to review", sw, line("OATLY OAT MILK 64OZ", 499), receiptFacts{StoreName: "Kroger"}, matchReview},
+		{"other store", sw, line("OATLY OAT MILK 64OZ", 499), receiptFacts{StoreName: "Safeway", TransactionDate: "2026-12-11", TotalCents: 2345}, matchNone},
+		{"unknown store goes to review", sw, line("OATLY OAT MILK 64OZ", 499), receiptFacts{TransactionDate: "2026-12-11", TotalCents: 2345}, matchReview},
+		{"no trip store skips the store check", with(func(s *swapCandidate) { s.StoreName = "" }), line("OATLY OAT MILK 64OZ", 499), receiptFacts{TransactionDate: "2026-12-11", TotalCents: 2345}, matchProven},
+		{"bought before accepting", sw, line("OATLY OAT MILK 64OZ", 499), receiptFacts{StoreName: "Kroger", TransactionDate: "2026-12-01", TotalCents: 2345}, matchNone},
+		{"bought after the deadline", sw, line("OATLY OAT MILK 64OZ", 499), receiptFacts{StoreName: "Kroger", TransactionDate: "2026-12-30", TotalCents: 2345}, matchNone},
+		{"a receipt without its date proves nothing", sw, line("OATLY OAT MILK 64OZ", 499), receiptFacts{StoreName: "Kroger", TotalCents: 2345}, matchNone},
+		{"a receipt without its total proves nothing", sw, line("OATLY OAT MILK 64OZ", 499), receiptFacts{StoreName: "Kroger", TransactionDate: "2026-12-11"}, matchNone},
+		{"a date printed but unreadable goes to review", sw, line("OATLY OAT MILK 64OZ", 499), receiptFacts{StoreName: "Kroger", TransactionDate: "12/11/26", TotalCents: 2345}, matchReview},
+		{"goat milk is not oat milk", sw, line("OATLY GOAT MILK 64OZ", 499), good, matchReview},
 		{"no deal size skips the size check", with(func(s *swapCandidate) { s.Size = "" }), line("OATLY OAT MILK", 499), good, matchProven},
 		{"shopper confirmed the line flagged for this swap", sw, confirmed("OATLY OAT MLK", 1), good, matchProven},
 		{"shopper confirmed the server's own match naming brand and product", sw, lineCandidate{ID: 1, PriceCents: 499, RawText: "OAT MILK 64OZ", MatchedName: "Oatly Oat Milk", ShopperConfirmed: true}, good, matchProven},
 		{"shopper confirmed a server match naming another product", sw, lineCandidate{ID: 1, PriceCents: 499, RawText: "OATLY MLK 64OZ", MatchedName: "Oatly Chocolate Milk", ShopperConfirmed: true}, good, matchReview},
 		{"shopper confirmed a server match without the brand", sw, lineCandidate{ID: 1, PriceCents: 499, RawText: "OAT MILK 64OZ", MatchedName: "Oat Milk", ShopperConfirmed: true}, good, matchReview},
 		{"shopper confirmed a line flagged for another swap", sw, confirmed("OATLY OAT MLK", 2), good, matchReview},
-		{"shopper confirmation never beats another store", sw, confirmed("OATLY OAT MLK", 1), receiptFacts{StoreName: "Safeway", TransactionDate: "2026-12-11"}, matchNone},
+		{"shopper confirmation never beats another store", sw, confirmed("OATLY OAT MLK", 1), receiptFacts{StoreName: "Safeway", TransactionDate: "2026-12-11", TotalCents: 2345}, matchNone},
 		{"brand-only line verifies on the shopper's yes (owner decision)", sw, confirmed("OATLY CHOC MILK 64OZ", 1), good, matchProven},
 		{"brand-only line with another pack size never verifies", sw, confirmed("OATLY CHOC MILK 32OZ", 1), good, matchNone},
 		{"shopper confirmation never beats a line without brand or product", sw, confirmed("SILK CHOC MILK 64OZ", 1), good, matchNone},
 		{"shopper confirmation never beats another pack size", sw, confirmed("OATLY OAT MILK 32OZ", 1), good, matchNone},
-		{"shopper confirmation never beats a date out of window", sw, confirmed("OATLY OAT MLK", 1), receiptFacts{StoreName: "Kroger", TransactionDate: "2026-11-01"}, matchNone},
+		{"shopper confirmation never beats a date out of window", sw, confirmed("OATLY OAT MLK", 1), receiptFacts{StoreName: "Kroger", TransactionDate: "2026-11-01", TotalCents: 2345}, matchNone},
 		{"unconfirmed abbreviation-database match is only reviewed", sw, lineCandidate{ID: 1, PriceCents: 499, RawText: "OTLY OTMLK 64OZ", MatchedName: "Oatly Oat Milk"}, good, matchNone},
 		{"confirmed abbreviation-database match proves it", sw, lineCandidate{ID: 1, PriceCents: 499, RawText: "OTLY OTMLK 64OZ", MatchedName: "Oatly Oat Milk", ShopperConfirmed: true}, good, matchProven},
 		{"a review label never stands in for the printed product", sw, lineCandidate{ID: 1, PriceCents: 499, RawText: "OTLY OTMLK 64OZ", MatchedName: "Oatly Oat Milk 64 oz", ShopperConfirmed: true, ReviewEventID: 1}, good, matchNone},
@@ -120,19 +124,19 @@ func TestAbbreviates(t *testing.T) {
 
 func TestProductEvidence(t *testing.T) {
 	cases := []struct {
-		raw, product string
-		want         int
+		raw, brand, product string
+		want                int
 	}{
-		{"OATLY OAT MILK 64OZ", "Oat Milk", productPrinted},
-		{"OATLYOATMILK", "Oat Milk", productPrinted},
-		{"HELLMANNS LT MAYO", "Light Mayo", productAbbrev},
-		{"HELLMANNS REAL MAYO", "Light Mayo", productAbsent},
-		{"OATLY CHOC MILK", "Oat Milk", productAbsent},
-		{"ANYTHING", "", productAbsent},
+		{"OATLY OAT MILK 64OZ", "Oatly", "Oat Milk", productPrinted},
+		{"OATLYOATMILK", "Oatly", "Oat Milk", productPrinted},
+		{"HELLMANNS LT MAYO", "Hellmanns", "Light Mayo", productAbbrev},
+		{"HELLMANNS REAL MAYO", "Hellmanns", "Light Mayo", productAbsent},
+		{"OATLY CHOC MILK", "Oatly", "Oat Milk", productAbsent},
+		{"ANYTHING", "Oatly", "", productAbsent},
 	}
 	for _, c := range cases {
-		if got := productEvidence(c.raw, c.product); got != c.want {
-			t.Errorf("productEvidence(%q, %q) = %d, want %d", c.raw, c.product, got, c.want)
+		if got := productEvidence(c.raw, c.brand, c.product); got != c.want {
+			t.Errorf("productEvidence(%q, %q, %q) = %d, want %d", c.raw, c.brand, c.product, got, c.want)
 		}
 	}
 }
@@ -171,7 +175,7 @@ func TestAssignLines_MostSpecificFirstAndOneReviewLinePerSwap(t *testing.T) {
 	barista.EventID, barista.Product = 2, "Oat Milk Barista"
 	mayo := base
 	mayo.EventID, mayo.Brand, mayo.Product = 3, "Hellmanns", "Light Mayo"
-	rc := receiptFacts{TransactionDate: "2026-12-11"}
+	rc := receiptFacts{TransactionDate: "2026-12-11", TotalCents: 2345}
 	lines := []lineCandidate{
 		{ID: 10, PriceCents: 400, RawText: "OATLY OAT MILK BARISTA"},
 		{ID: 11, PriceCents: 350, RawText: "OATLY OAT MILK"},
@@ -299,15 +303,36 @@ func (f receiptFixture) receipt(t *testing.T, store, date string) int {
 	return f.tripReceipt(t, 0, store, date)
 }
 
+// tripReceipt stores a receipt on tripID, sent in the user's household (0:
+// a receipt saved before trips, which has neither), with its own total, as
+// the extraction reads one.
 func (f receiptFixture) tripReceipt(t *testing.T, tripID int, store, date string) int {
 	t.Helper()
+	var householdID int64
+	if tripID != 0 {
+		householdID = getUserHouseholdID(f.server.db, f.userID)
+	}
 	var id int
-	if err := f.server.db.QueryRow(`INSERT INTO receipts (user_id, image_hash, store_name, transaction_date, trip_id)
-		VALUES (?, ?, ?, ?, NULLIF(?, 0)) RETURNING id`,
-		f.userID, fmt.Sprintf("h-%d", time.Now().UnixNano()), store, date, tripID).Scan(&id); err != nil {
+	if err := f.server.db.QueryRow(`INSERT INTO receipts (user_id, image_hash, store_name, transaction_date, trip_id, household_id, total_cents)
+		VALUES (?, ?, ?, ?, NULLIF(?, 0), NULLIF(?, 0), ?) RETURNING id`,
+		f.userID, fmt.Sprintf("h-%d", time.Now().UnixNano()), store, date, tripID, householdID, 1000+atomic.AddInt64(&fixtureReceiptTotal, 1)).Scan(&id); err != nil {
 		t.Fatalf("insert receipt: %v", err)
 	}
 	return id
+}
+
+// fixtureReceiptTotal gives each fixture receipt its own total, so two of
+// them are never one purchase by accident.
+var fixtureReceiptTotal int64
+
+// extracted dates receiptID today and gives it its own total, as the
+// structured extraction does for a scanned receipt.
+func (f receiptFixture) extracted(t *testing.T, receiptID int) {
+	t.Helper()
+	if _, err := f.server.db.Exec("UPDATE receipts SET transaction_date = ?, total_cents = ? WHERE id = ?",
+		todayUTC(), 1000+atomic.AddInt64(&fixtureReceiptTotal, 1), receiptID); err != nil {
+		t.Fatalf("extract receipt: %v", err)
+	}
 }
 
 func (f receiptFixture) line(t *testing.T, receiptID int, raw string, price int) int {
@@ -789,7 +814,7 @@ func TestReceiptScan_UsesTripAndPaysTheRebateOwner(t *testing.T) {
 		t.Fatalf("scan = %v", out)
 	}
 	receiptID := <-enhanced
-	f.server.db.Exec("UPDATE receipts SET transaction_date = ? WHERE id = ?", todayUTC(), receiptID)
+	f.extracted(t, receiptID)
 	f.line(t, receiptID, "OATLY OAT MILK", 450)
 	if n := f.server.verifySwapPurchases(f.userID, receiptID); n != 1 {
 		t.Fatalf("verified %d, want 1", n)
@@ -909,7 +934,7 @@ func TestReceiptScan_OtherHouseholdsTripFallsBackAndProvesNothingOfIt(t *testing
 		t.Fatalf("foreign trip scan = %v, want 201 on the caller's own trip", out)
 	}
 	receiptID := <-enhanced
-	f.server.db.Exec("UPDATE receipts SET transaction_date = ? WHERE id = ?", todayUTC(), receiptID)
+	f.extracted(t, receiptID)
 	f.line(t, receiptID, "OATLY OAT MILK", 400)
 	if n := f.server.verifySwapPurchases(f.userID, receiptID); n != 0 {
 		t.Fatalf("a stranger's receipt proved %d swaps", n)
@@ -937,7 +962,7 @@ func TestReceiptScan_NewReceiptAlwaysHasATripAndStaysInsideIt(t *testing.T) {
 	if n := f.count(t, "SELECT COUNT(*) FROM receipts WHERE id = ? AND trip_id IS NOT NULL", receiptID); n != 1 {
 		t.Fatal("a new receipt was stored without a trip")
 	}
-	f.server.db.Exec("UPDATE receipts SET transaction_date = ? WHERE id = ?", todayUTC(), receiptID)
+	f.extracted(t, receiptID)
 	f.line(t, receiptID, "OATLY OAT MILK", 450)
 	if n := f.server.verifySwapPurchases(f.userID, receiptID); n != 0 {
 		t.Fatalf("a receipt proved %d acceptances outside its trip", n)

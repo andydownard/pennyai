@@ -214,6 +214,7 @@ func TestPayout_AvailableIsNotCappedByTheList(t *testing.T) {
 			VALUES (?, ?, ?, 10, 'verified', NOW() - INTERVAL '31 days')`, userID, ev, dealID); err != nil {
 			t.Fatalf("rebate %d: %v", i, err)
 		}
+		seedSwapClaim(t, server, userID, ev, dealID, "verified", "-1 days")
 	}
 	e := payEarnings(t, server, cookie)
 	if payNum(e, "available_cents") != 2050 {

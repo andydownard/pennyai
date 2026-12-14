@@ -44,9 +44,10 @@ func reb6Accepted(t *testing.T, server *Server, userID string, dealID int64) int
 // matched name and returns the receipt id.
 func reb6Receipt(t *testing.T, server *Server, userID, hash string, matchedNames ...string) int64 {
 	t.Helper()
-	// Dated today: since PR 160 a receipt proves a swap only inside the deal window.
-	res, err := server.db.Exec(`INSERT INTO receipts (user_id, image_hash, status, transaction_date) VALUES (?, ?, 'processed', ?)`,
-		userID, hash, time.Now().UTC().Format("2006-01-02"))
+	// Dated today with a total: since PR 160 a receipt proves a swap only
+	// inside the deal window and when it names its purchase.
+	res, err := server.db.Exec(`INSERT INTO receipts (user_id, image_hash, status, transaction_date, total_cents) VALUES (?, ?, 'processed', ?, ?)`,
+		userID, hash, time.Now().UTC().Format("2006-01-02"), 1000+atomic.AddInt64(&fixtureReceiptTotal, 1))
 	if err != nil {
 		t.Fatalf("insert receipt: %v", err)
 	}

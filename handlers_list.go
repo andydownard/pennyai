@@ -1208,9 +1208,11 @@ func (s *Server) handleListClear(w http.ResponseWriter, r *http.Request) {
 	}
 	defer tx.Rollback()
 
-	// Lock the caller's users row before any list item, the order accept
-	// uses (users, then list_items), so a clear and an accept never deadlock.
-	if err := lockUsersInOrder(tx, session.UserID); err != nil {
+	// Lock the household's users rows before any list item, the order accept,
+	// check-off and delete use (users, then list_items), so a clear never
+	// holds items while its trip snapshot waits for a housemate's row that a
+	// housemate's clear or delete holds (ChatGPT re-check item 7).
+	if err := lockHouseholdUsers(tx, session.UserID); err != nil {
 		dbError(w, err, "We couldn't clear your list. Please try again.")
 		return
 	}
