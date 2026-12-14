@@ -200,6 +200,32 @@ describe('the convenience and savings slider', () => {
     expect(patches()).toEqual([{ penny_slider: 70 }])
   })
 
+  // Regression: the slider saved through fetchAPI, which answers null for every
+  // failure, and only wrote to the console, so a failed save looked saved.
+  it.each([
+    ['the server refuses it', REFUSED],
+    ['the server cannot be reached', 'offline' as Answer],
+  ])('a save that fails (%s) tells the shopper once', async (_why, answer) => {
+    patchAnswer = answer
+    await openWithSlider()
+    move(80)
+    await wait(400)
+    expect(patches()).toEqual([{ penny_slider: 80 }])
+    expect(toast).toHaveBeenCalledTimes(1)
+    expect(toast).toHaveBeenCalledWith(TOAST, 'error')
+  })
+
+  it('an expired session during a save is left to the sign-in handler, with no message from settings on top', async () => {
+    const expired = vi.fn()
+    setSessionExpiredHandler(expired)
+    patchAnswer = { status: 401 }
+    await openWithSlider()
+    move(80)
+    await wait(400)
+    expect(expired).toHaveBeenCalledTimes(1)
+    expect(toast).not.toHaveBeenCalled()
+  })
+
   it('leaving Settings before the pause ends still saves the last position', async () => {
     const view = await openWithSlider()
     move(80)

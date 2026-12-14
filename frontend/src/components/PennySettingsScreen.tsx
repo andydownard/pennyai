@@ -4,7 +4,7 @@ import { PennyInsightsCard } from './PennyInsightsCard'
 import { ToggleSwitch } from './ToggleSwitch'
 import { DietarySheet } from './DietarySheet'
 import { HouseholdNudges } from './HouseholdNudges'
-import { fetchAPI } from '../api'
+import { fetchAction } from '../api'
 import { FONT, FONT_2XS, FONT_XS, FONT_SM, FONT_MD, pageStyles } from '../styles'
 
 interface PennySettingsProps {
@@ -31,16 +31,21 @@ export function PennySettings({
   const [showInsights, setShowInsights] = useState(false)
   const [showDietary, setShowDietary] = useState(false)
 
+  // Every failed settings save says so (DESIGN_SPEC "Settings", FE-13).
+  const saveFailed = () => showToast?.('Something went wrong. Try again.', 'error')
+
   const saveSlider = (val: number) => {
     onSliderChange(val)
     if (sliderSaveTimeout.current) clearTimeout(sliderSaveTimeout.current)
     sliderSaveTimeout.current = setTimeout(async () => {
-      const result = await fetchAPI('/api/settings', {
+      // fetchAction reports { ok, status }. fetchAPI answers null for every failure, so a
+      // failed save looked saved. A 401 is the session-expired handler's to announce.
+      const r = await fetchAction('/api/settings', {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ penny_slider: val }),
       })
-      if (!result) console.warn('[settings] slider save failed')
+      if (!r.ok && r.status !== 401) saveFailed()
     }, 400)
   }
 
@@ -121,7 +126,7 @@ export function PennySettings({
             open={showDietary}
             onClose={() => setShowDietary(false)}
             onSaved={() => { setShowDietary(false); showToast?.("Got it. I'll remember that.") }}
-            onFailed={() => showToast?.('Something went wrong. Try again.', 'error')}
+            onFailed={saveFailed}
           />
 
           {/* "What Penny Knows" — only visible when autotune is ON */}
