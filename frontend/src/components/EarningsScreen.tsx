@@ -408,7 +408,9 @@ export function EarningsScreen({ onViewReceipts, onGoToList, onEarningsLoaded }:
           <div style={{ ...text.caption, marginTop: '2px' }}>
             {needsReceipt
               ? (receiptDue ? `Add your receipt by ${formatDay(receiptDue)}.` : 'Add your receipt so Penny can check it.')
-              : (nextRelease ? `Penny checked your receipt. It moves to your balance on ${formatDay(nextRelease)}.` : 'Penny checked your receipt. No action needed.')}
+              : nextRelease ? `Penny checked your receipt. It moves to your balance on ${formatDay(nextRelease)}.`
+              : txs.some(t => stateOf(t) === 'checking') ? 'Penny is checking your receipt. No action needed.'
+              : 'Penny checked your receipt. No action needed.'}
           </div>
           {needsReceipt && onViewReceipts && (
             <button onClick={onViewReceipts} style={{ ...primaryBtn, marginTop: '10px', ...(available > 0 ? { backgroundColor: 'var(--surface)', color: 'var(--brand)', border: '1px solid var(--brand)' } : {}) }}>

@@ -213,6 +213,8 @@ describe('the convenience and savings slider', () => {
     expect(patches()).toEqual([{ penny_slider: 80 }])
     expect(toast).toHaveBeenCalledTimes(1)
     expect(toast).toHaveBeenCalledWith(TOAST, 'error')
+    // Owner decision 2026-12-13: the slider goes back to the value that was saved.
+    expect(slider().value).toBe('35')
   })
 
   it('an expired session during a save is left to the sign-in handler, with no message from settings on top', async () => {
