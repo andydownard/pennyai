@@ -703,6 +703,10 @@ func (s *Server) deleteBrandDeal(w http.ResponseWriter, bs BrandSession, dealID 
 // BRAND DASHBOARD
 // =============================================================================
 
+// dashboardWindows are the only ?days values /brand/dashboard takes, as days
+// (0: all time).
+var dashboardWindows = map[string]int{"": 0, "all": 0, "7": 7, "30": 30, "90": 90}
+
 func (s *Server) handleBrandDashboard(w http.ResponseWriter, r *http.Request) {
 	if !requireMethod(w, r, http.MethodGet) {
 		return
@@ -712,13 +716,13 @@ func (s *Server) handleBrandDashboard(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Optional date range filter: ?days=7 (default: all time)
-	daysParam := r.URL.Query().Get("days")
-	days := 0
-	if daysParam != "" {
-		if d, err := strconv.Atoi(daysParam); err == nil && d > 0 {
-			days = d
-		}
+	// Optional date range: one of a fixed set of windows, all time by default.
+	// Each window is floored on its own, so arbitrary windows (?days=N against
+	// ?days=N-1) would give one day's counts under five shoppers.
+	days, ok := dashboardWindows[r.URL.Query().Get("days")]
+	if !ok {
+		writeBadRequest(w, "days must be 7, 30, 90 or all")
+		return
 	}
 	dateFilter := ""
 	if days > 0 {
