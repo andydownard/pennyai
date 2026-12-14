@@ -453,6 +453,11 @@ func (s *Server) handleSavedListShare(w http.ResponseWriter, r *http.Request, id
 	if !ok {
 		return
 	}
+	// A request that signed in just before its account was deleted makes no
+	// link.
+	if refuseDeletedAccount(w, s.db, session.UserID) {
+		return
+	}
 
 	if !s.requireSavedListAccess(w, session.UserID, id) {
 		return

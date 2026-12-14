@@ -17,4 +17,12 @@ export default defineConfig({
   build: {
     outDir: '../static-brand',
   },
+  // vitest, set up as in frontend/vite.config.ts.
+  // @ts-expect-error vitest/config extends vite config
+  test: {
+    environment: 'jsdom',
+    globals: true,
+    setupFiles: ['./src/test-setup.ts'],
+    include: ['src/**/*.{test,spec}.{ts,tsx}'],
+  },
 })

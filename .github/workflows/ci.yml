@@ -86,7 +86,8 @@ jobs:
       - run: npx vite build
 
   # The Dockerfile builds the brand portal too (tsc, then vite build). Building it
-  # here means a type error fails the pull request, not the Railway build.
+  # here means a type error fails the pull request, not the Railway build. Its
+  # vitest suite (deposits, sign-out, money words) runs first.
   frontend-brand:
     runs-on: ubuntu-24.04
     defaults:
@@ -104,6 +105,7 @@ jobs:
           cache-dependency-path: frontend-brand/package-lock.json
 
       - run: npm ci
+      - run: npx vitest run
       - run: npm run build
 
   # The marketing site has its own type check and tests (legal pages, copy rules).

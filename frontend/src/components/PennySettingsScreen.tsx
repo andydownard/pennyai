@@ -4,7 +4,7 @@ import { PennyInsightsCard } from './PennyInsightsCard'
 import { ToggleSwitch } from './ToggleSwitch'
 import { DietarySheet } from './DietarySheet'
 import { HouseholdNudges } from './HouseholdNudges'
-import { fetchAPI } from '../api'
+import { fetchAction } from '../api'
 import { FONT, FONT_2XS, FONT_XS, FONT_SM, FONT_MD, pageStyles } from '../styles'
 
 interface PennySettingsProps {
@@ -28,20 +28,36 @@ export function PennySettings({
   track, showToast,
 }: PennySettingsProps) {
   const sliderSaveTimeout = useRef<ReturnType<typeof setTimeout> | null>(null)
+  // The last value the server holds, so a failed save can put the slider back.
+  const savedSlider = useRef(pennySlider)
   const [showInsights, setShowInsights] = useState(false)
   const [showDietary, setShowDietary] = useState(false)
 
+  // Every failed settings save says so (DESIGN_SPEC "Settings", FE-13).
+  const saveFailed = () => showToast?.('Something went wrong. Try again.', 'error')
+
   const saveSlider = (val: number) => {
+    if (!sliderSaveTimeout.current) savedSlider.current = pennySlider
     onSliderChange(val)
     if (sliderSaveTimeout.current) clearTimeout(sliderSaveTimeout.current)
-    sliderSaveTimeout.current = setTimeout(async () => {
-      const result = await fetchAPI('/api/settings', {
+    const timer: ReturnType<typeof setTimeout> = setTimeout(async () => {
+      // fetchAction reports { ok, status }. fetchAPI answers null for every failure, so a
+      // failed save looked saved. A 401 is the session-expired handler's to announce.
+      const r = await fetchAction('/api/settings', {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ penny_slider: val }),
       })
-      if (!result) console.warn('[settings] slider save failed')
+      if (sliderSaveTimeout.current === timer) sliderSaveTimeout.current = null
+      if (r.ok) { savedSlider.current = val; return }
+      if (r.status === 401) return
+      // A failed save goes back to what is saved, so the slider never shows a
+      // setting Penny does not have (owner decision 2026-12-13). A newer move
+      // still waiting to save decides for itself.
+      if (sliderSaveTimeout.current === null) onSliderChange(savedSlider.current)
+      saveFailed()
     }, 400)
+    sliderSaveTimeout.current = timer
   }
 
   return (
@@ -121,7 +137,7 @@ export function PennySettings({
             open={showDietary}
             onClose={() => setShowDietary(false)}
             onSaved={() => { setShowDietary(false); showToast?.("Got it. I'll remember that.") }}
-            onFailed={() => showToast?.('Something went wrong. Try again.', 'error')}
+            onFailed={saveFailed}
           />
 
           {/* "What Penny Knows" — only visible when autotune is ON */}

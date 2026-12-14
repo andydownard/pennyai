@@ -12,6 +12,8 @@ vi.mock('@clerk/clerk-react', () => ({
   useAuth: () => clerkAuth,
 }))
 
+vi.mock('../analytics', async (original) => ({ ...(await original<typeof import('../analytics')>()), resetAnalytics: vi.fn() }))
+import { resetAnalytics } from '../analytics'
 import { useAuthState, type MeResponse } from './useAuthState'
 import { ClerkSessionExchange } from '../auth/ClerkSessionExchange'
 import { memoryOpStore, setOpStore } from '../offlineQueue'
@@ -156,6 +158,23 @@ describe('useAuthState', () => {
       await act(async () => { await result.current.handleLogout() })
       expect(await store.all()).toHaveLength(1)
       setOpStore(null)
+    })
+
+    it('after the account is deleted, signs out of Rally and shows login without /auth/logout, even offline', async () => {
+      // The delete already ended the Groflo session and cleared its cookie.
+      failLogout = true
+      const signOut = vi.fn(async () => {})
+      const { result, setScreen, showToast } = setup()
+      setClerkSignOut(signOut)
+
+      await act(async () => { await result.current.handleAccountDeleted() })
+
+      expect(posts('/auth/logout')).toBe(0)
+      expect(signOut).toHaveBeenCalledTimes(1)
+      expect(setScreen).toHaveBeenCalledWith('login', true)
+      expect(showToast).not.toHaveBeenCalled()
+      // The next person on this device is not counted as the deleted account.
+      expect(resetAnalytics).toHaveBeenCalled()
     })
 
     it('stays put and says so when the server could not end the session', async () => {

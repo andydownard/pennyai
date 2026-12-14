@@ -820,7 +820,9 @@ func TestSettingsUpdate_EmailDBError(t *testing.T) {
 	rr := doRequest(server.handleSettings, "PATCH", "/api/settings",
 		map[string]string{"email": "test@example.com"},
 		[]*http.Cookie{cookie})
-	wantDBFaultStatus(t, rr, http.StatusOK)
+	// A save first checks the account is not being deleted (account_data.go);
+	// when that check cannot run, nothing is written and the server says so.
+	wantDBFaultStatus(t, rr, http.StatusInternalServerError)
 }
 
 func TestInvite_DBError(t *testing.T) {

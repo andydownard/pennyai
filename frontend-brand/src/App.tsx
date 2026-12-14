@@ -301,6 +301,7 @@ export function App({ signedOutScreen, onSignedOut }: { signedOutScreen: Screen;
   const handleLogoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0]
     if (!file) return
+    setError('')
     if (file.size > 500 * 1024) {
       setError('Logo must be under 500KB')
       return
@@ -328,7 +329,7 @@ export function App({ signedOutScreen, onSignedOut }: { signedOutScreen: Screen;
       }
     }
     reader.onerror = () => {
-      setError('Failed to read logo file — try again')
+      setError('Failed to read logo file. Try again.')
       if (logoInputRef.current) logoInputRef.current.value = ''
     }
     reader.readAsDataURL(file)
@@ -1334,6 +1335,7 @@ export function App({ signedOutScreen, onSignedOut }: { signedOutScreen: Screen;
                 </div>
                 {user.badge === 'founding' && <span style={{ fontFamily: FONT, fontSize: '11px', fontWeight: 700, color: WHITE, backgroundColor: '#FF9800', padding: '3px 8px', borderRadius: '4px', marginLeft: 'auto' }}>FOUNDING BRAND</span>}
               </div>
+              {error && <div role="alert" style={{ fontFamily: FONT, fontSize: '13px', color: ERROR, marginBottom: '12px' }}>{error}</div>}
               <div style={{ borderTop: `1px solid ${BORDER}`, paddingTop: '16px', display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px', fontFamily: FONT, fontSize: '14px' }}>
                 <div><span style={{ color: TEXT_SEC }}>Balance:</span> <span style={{ fontWeight: 600, color: TEXT }}>{formatCents(user.balance_cents)}</span></div>
                 <div><span style={{ color: TEXT_SEC }}>Member since:</span> <span style={{ color: TEXT }}>{new Date(user.created_at).toLocaleDateString()}</span></div>
@@ -2089,12 +2091,15 @@ function useDeposit(brand: string, onCredited: (amountCents: number, key: string
 }
 
 function DepositForm({ user, onDeposited, onCancel }: { user: BrandUser | null; onDeposited: () => void; onCancel: () => void }) {
-  const [amount, setAmount] = useState(100)
+  // Plain text read exactly, like every dollar field: "250.75" is $250.75.
+  const [amount, setAmount] = useState('100')
+  const cents = parseDollarsToCents(amount)
+  const tooLow = cents === null || cents < 5000
   const { submit, submitting, error } = useDeposit(String(user?.brand_user_id ?? ''), onDeposited)
 
   const handleDeposit = (e: React.FormEvent) => {
     e.preventDefault()
-    submit(amount * 100)
+    if (cents !== null) submit(cents)
   }
 
   return (
@@ -2112,18 +2117,18 @@ function DepositForm({ user, onDeposited, onCancel }: { user: BrandUser | null; 
         <label htmlFor="field-deposit-amount" style={labelStyle}>Deposit Amount ($)</label>
         <div style={{ display: 'flex', gap: '8px', marginTop: '8px' }}>
           {[50, 100, 250, 500].map(v => (
-            <button key={v} type="button" onClick={() => setAmount(v)} style={{
+            <button key={v} type="button" onClick={() => setAmount(String(v))} style={{
               ...secondaryBtn,
-              backgroundColor: amount === v ? BRAND_LIGHT : WHITE,
-              borderColor: amount === v ? BRAND : BORDER,
-              fontWeight: amount === v ? 600 : 400,
+              backgroundColor: cents === v * 100 ? BRAND_LIGHT : WHITE,
+              borderColor: cents === v * 100 ? BRAND : BORDER,
+              fontWeight: cents === v * 100 ? 600 : 400,
             }}>${v}</button>
           ))}
         </div>
-        <input id="field-deposit-amount" type="number" value={amount} onChange={e => setAmount(parseInt(e.target.value) || 0)} min={50} style={{ ...inputStyle, marginTop: '12px' }} />
+        <input id="field-deposit-amount" type="text" inputMode="decimal" autoComplete="off" value={amount} onChange={e => setAmount(e.target.value)} style={{ ...inputStyle, marginTop: '12px' }} />
         <p style={{ fontFamily: FONT, fontSize: '13px', color: TEXT_SEC, marginTop: '8px' }}>Minimum deposit: $50. Funds are used to pay for accepted swaps at {formatCents(150)}/swap.</p>
-        <button type="submit" disabled={submitting || amount < 50} style={{ ...primaryBtn, marginTop: '16px', width: '100%', padding: '12px', opacity: (submitting || amount < 50) ? 0.7 : 1 }}>
-          {submitting ? 'Processing...' : `Deposit ${formatCents(amount * 100)}`}
+        <button type="submit" disabled={submitting || tooLow} style={{ ...primaryBtn, marginTop: '16px', width: '100%', padding: '12px', opacity: (submitting || tooLow) ? 0.7 : 1 }}>
+          {submitting ? 'Processing...' : cents !== null ? `Deposit ${formatCents(cents)}` : 'Deposit'}
         </button>
       </form>
     </div>

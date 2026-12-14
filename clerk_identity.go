@@ -78,8 +78,11 @@ func upsertClerkUserOnce(db *PGDB, id ClerkIdentity) (User, string, error) {
 		return user, mappedBy, nil
 	}
 
-	// (a) Repeat sign-in: this Clerk identity is already bound locally.
-	if existingID, ok := clerkLookupUserID(tx, "SELECT id FROM users WHERE clerk_user_id = ?", id.ClerkUserID); ok {
+	// (a) Repeat sign-in: this Clerk identity is already bound locally. The row
+	// lock queues this behind an account delete, which unbinds the identity:
+	// the row then no longer matches and (b) makes a new account, so a sign-in
+	// never writes an email or household back onto a deleted account.
+	if existingID, ok := clerkLookupUserID(tx, "SELECT id FROM users WHERE clerk_user_id = ? FOR UPDATE", id.ClerkUserID); ok {
 		return commit(existingID, "clerk")
 	}
 

@@ -106,7 +106,7 @@ Every signed-in brand reply carries `X-Groflo-Brand` (the brand id); `api()` dro
 - `api<T>()` helper for typed fetch calls
 - Error handling: catch → display in form or in the screen's alert with Try again. A 401 during a signed-in session returns to the login screen (`onAuthLost`); sign-out remounts the app through `Root` so nothing from the old session stays in memory, and the portal stays locked if sign-out fails
 - Dollar inputs are plain text, read with `parseDollarsToCents` (`money.ts`), never `parseFloat`
-- Money is written with `formatCents` and changes with `formatChange` (`money.ts`); the deal page's words come from `campaign.ts`. Both are pure and tested from `frontend/src/brandPortal*.test.ts` (the portal has no test runner)
+- Money is written with `formatCents` and changes with `formatChange` (`money.ts`); the deal page's words come from `campaign.ts`. Both are pure and tested beside them (`src/*.test.ts`)
 - Every deposit goes through `useDeposit`: one attempt and `Idempotency-Key` kept in sessionStorage (`depositAttempt.ts`), one request at a time, Cancel drops a request in flight
 - Data loads go through `latest()`, so only the newest answer for each kind of data is applied; a mutation (pause, resume, deposit) stays busy until its refresh is applied
 
@@ -124,9 +124,9 @@ Every signed-in brand reply carries `X-Groflo-Brand` (the brand id); `api()` dro
 
 ## Testing
 
+- `npm test` runs vitest with jsdom and Testing Library, set up as in `frontend/`. The pure helpers are tested in `src/*.test.ts`; `src/App.test.tsx` drives the portal against a fake server: Add funds (exact amounts, one `Idempotency-Key` per attempt, one request at a time, Cancel, "Payment received" only on the server's word), the sign-out lock, the `X-Groflo-Brand` check, deal switching, the deal page's figures and counts under 5. CI runs it in the `frontend-brand` job before the build
 - Go backend tests cover brand portal API routes
-- E2E tests (when added) should use a separate Playwright config
-- Brand portal E2E tests run against `http://localhost:5174`
+- End to end: `frontend/e2e/brand-portal.spec.ts`, in the consumer app's Playwright run, against the portal the Go server serves at `/brand/` (build it first with `npm ci && npm run build`)
 
 ## What NOT to Do
 

@@ -1216,6 +1216,9 @@ func (s *Server) handleListClear(w http.ResponseWriter, r *http.Request) {
 		dbError(w, err, "We couldn't clear your list. Please try again.")
 		return
 	}
+	if refuseDeletedAccount(w, tx, session.UserID) {
+		return
+	}
 
 	rows, err := tx.Query(query, args...)
 	if err != nil {
@@ -1684,6 +1687,9 @@ func (s *Server) handleShareList(w http.ResponseWriter, r *http.Request) {
 	var lockedID string
 	if err := tx.QueryRow("SELECT id FROM users WHERE id = ? FOR UPDATE", session.UserID).Scan(&lockedID); err != nil {
 		dbError(w, err, "Failed to create share link")
+		return
+	}
+	if refuseDeletedAccount(w, tx, session.UserID) {
 		return
 	}
 

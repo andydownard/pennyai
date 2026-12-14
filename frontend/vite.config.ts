@@ -56,5 +56,12 @@ export default defineConfig({
     // Playwright test runner (npm run test:e2e); without this, vitest's
     // default glob picks up e2e/*.spec.ts and crashes on Playwright's API.
     include: ['src/**/*.{test,spec}.{ts,tsx}'],
+    // npx vitest run --coverage: every source file counts, tested or not.
+    coverage: {
+      provider: 'v8',
+      include: ['src/**/*.{ts,tsx}'],
+      exclude: ['src/**/*.{test,spec}.{ts,tsx}', 'src/test-setup.ts', 'src/vite-env.d.ts'],
+      reporter: ['text-summary', 'json-summary'],
+    },
   },
 })

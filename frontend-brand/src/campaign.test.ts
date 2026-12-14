@@ -1,33 +1,15 @@
-// The brand portal (frontend-brand) has no test runner of its own, so the
-// words of its deal (campaign) page are tested from here. The server works out
-// every amount and count; these helpers only write them.
+// The words of the deal (campaign) page. The server works out every amount and
+// count; these helpers only write them.
 import { describe, it, expect } from 'vitest'
-import { formatCents, formatChange } from '../../frontend-brand/src/money'
 import {
   statementRow, formatWhen, billingLine, campaignBanner, paymentNotice, resultFigures, swapPreview, formatReceiptBy,
   type StatementLine,
-} from '../../frontend-brand/src/campaign'
-import { countText, rateText } from '../../frontend-brand/src/counts'
-import { attemptFor, clearAttempt } from '../../frontend-brand/src/depositAttempt'
+} from './campaign'
+import { countText, rateText } from './counts'
 
 const line = (l: Partial<StatementLine>): StatementLine => ({
   kind: 'accepted', acceptance_id: 82, created_at: '2026-12-12T17:42:00Z',
   fee_cents: 0, held_cents: 0, paid_cents: 0, released_cents: 0, change_cents: 0, ...l,
-})
-
-describe('brand portal money', () => {
-  it('writes dollars with thousands and a minus sign', () => {
-    expect(formatCents(0)).toBe('$0.00')
-    expect(formatCents(150)).toBe('$1.50')
-    expect(formatCents(125000)).toBe('$1,250.00')
-    expect(formatCents(-350)).toBe('−$3.50')
-  })
-
-  it('signs a change to funds', () => {
-    expect(formatChange(100)).toBe('+$1.00')
-    expect(formatChange(-550)).toBe('−$5.50')
-    expect(formatChange(0)).toBe('$0.00')
-  })
 })
 
 describe('brand portal statement rows', () => {
@@ -177,44 +159,6 @@ describe('brand portal counts', () => {
     expect(countText(12)).toBe('12')
     expect(rateText(null)).toBe('Fewer than 5 shoppers')
     expect(rateText(71)).toBe('71%')
-  })
-})
-
-describe('brand portal deposit attempt', () => {
-  const store = () => {
-    const m = new Map<string, string>()
-    return { getItem: (k: string) => m.get(k) ?? null, setItem: (k: string, v: string) => void m.set(k, v), removeItem: (k: string) => void m.delete(k) }
-  }
-  let n = 0
-  const key = () => `key-${++n}`
-
-  it('keeps one key for the same brand, amount and deal across remounts', () => {
-    const s = store()
-    const a = attemptFor(s, '7', 10000, 42, key, 1000)
-    expect(attemptFor(s, '7', 10000, 42, key, 2000).key).toBe(a.key)
-    expect(attemptFor(s, '7', 5000, 42, key, 3000).key).not.toBe(a.key)
-  })
-
-  it('starts a new attempt for another brand or deal, or a day later', () => {
-    const s = store()
-    const a = attemptFor(s, '7', 10000, 42, key, 0)
-    expect(attemptFor(s, '8', 10000, 42, key, 1).key).not.toBe(a.key)
-    const b = attemptFor(s, '8', 10000, 43, key, 2)
-    expect(attemptFor(s, '8', 10000, 43, key, 2 + 24 * 3600 * 1000).key).not.toBe(b.key)
-  })
-
-  it('forgets a credited attempt, only if it is still the one named', () => {
-    const s = store()
-    const a = attemptFor(s, '7', 10000, 42, key, 0)
-    clearAttempt(s, 'other')
-    expect(attemptFor(s, '7', 10000, 42, key, 1).key).toBe(a.key)
-    clearAttempt(s, a.key)
-    expect(attemptFor(s, '7', 10000, 42, key, 2).key).not.toBe(a.key)
-  })
-
-  it('works without storage', () => {
-    expect(attemptFor(null, '7', 10000, 42, key, 0).key).toMatch(/^key-/)
-    expect(() => clearAttempt(null, 'k')).not.toThrow()
   })
 })
 

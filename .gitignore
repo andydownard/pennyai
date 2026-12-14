@@ -6,6 +6,7 @@ static/
 static-brand/
 frontend/node_modules/
 frontend/dist/
+frontend/coverage/
 frontend-brand/node_modules/
 frontend-brand/dist/
 .DS_Store
