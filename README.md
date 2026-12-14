@@ -53,6 +53,7 @@ scripts/test-postgres.sh      # same suite in parallel chunks (faster; used loca
 # or: TEST_DATABASE_URL=postgres://user:pass@host:5432/postgres?sslmode=disable go test -count=1 ./...
 go test -race                 # detect concurrency bugs
 cd frontend && npx playwright test   # end-to-end; uses a throwaway local Postgres database and TEST_MODE=true
+cd frontend && npx vitest run --coverage   # unit tests with v8 coverage of every file in src/
 ```
 
 CI runs five jobs: the Go suite against a `postgres:16` service container (race, vet, build, test ratio), the frontend checks (tsc, vitest, vite build), the brand portal build, the marketing site's build and vitest suite, and Playwright against a `postgres:16` service. Every Node package (`frontend`, `frontend-brand`, `marketing`) pins Node 20 in its `.nvmrc`, the version CI uses. `scripts/check-test-ratio.sh` counts git-tracked Go files; `scripts/test-postgres.sh` fails on any chunk that did not exit 0 and prints `bad chunks: N`.
