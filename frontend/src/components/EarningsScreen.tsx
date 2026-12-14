@@ -11,7 +11,7 @@ import { FONT, FONT_BASE, FONT_LG, FONT_2XL, Z_MODAL, buttons, layout, text } fr
 // after an admin confirmed the Venmo transfer. The first Cash out asks for the
 // Venmo username; later ones use the saved one.
 
-type RebateState = 'needs_receipt' | 'checking' | 'checked' | 'waiting_funding' | 'available' | 'sending' | 'paid' | 'ended'
+type RebateState = 'needs_receipt' | 'needs_ok' | 'checking' | 'checked' | 'waiting_funding' | 'available' | 'sending' | 'paid' | 'ended'
 
 interface EarningTransaction {
   id: number
@@ -28,6 +28,8 @@ interface EarningTransaction {
   receipt_due?: string
   paid_at?: string
   sent_to?: string
+  /** needs_ok: the receipt whose line waits for the shopper's OK. */
+  review_receipt_id?: number
 }
 
 interface PayoutSummary {
@@ -55,6 +57,8 @@ interface EarningsData {
 interface EarningsScreenProps {
   onBack: () => void
   onViewReceipts?: () => void
+  /** Opens one receipt, where a line waits for the shopper's OK. */
+  onOpenReceipt?: (receiptId: number) => void
   onGoToList?: () => void
   onEarningsLoaded?: (totalCents: number) => void
 }
@@ -101,6 +105,7 @@ function stateOf(tx: EarningTransaction): RebateState {
 
 const BADGE: Record<RebateState, { label: string; variant: 'neutral' | 'info' | 'success' }> = {
   needs_receipt: { label: 'Coming', variant: 'neutral' },
+  needs_ok: { label: 'Coming', variant: 'neutral' },
   waiting_funding: { label: 'Coming', variant: 'neutral' },
   checking: { label: 'Coming', variant: 'neutral' },
   checked: { label: 'Coming', variant: 'neutral' },
@@ -133,7 +138,7 @@ function CloseButton({ onClose }: { onClose: () => void }) {
   )
 }
 
-export function EarningsScreen({ onViewReceipts, onGoToList, onEarningsLoaded }: EarningsScreenProps) {
+export function EarningsScreen({ onViewReceipts, onOpenReceipt, onGoToList, onEarningsLoaded }: EarningsScreenProps) {
   const [data, setData] = useState<EarningsData | null>(null)
   const [loading, setLoading] = useState(true)
   const [detailId, setDetailId] = useState<number | null>(null)
@@ -337,12 +342,22 @@ export function EarningsScreen({ onViewReceipts, onGoToList, onEarningsLoaded }:
   const receiptDue = txs.filter(t => stateOf(t) === 'needs_receipt' && t.receipt_due)
     .map(t => t.receipt_due!).sort((a, b) => (parseServerDate(a)?.getTime() || 0) - (parseServerDate(b)?.getTime() || 0))[0]
   const needsReceipt = data.needs_receipt_cents > 0 || txs.some(t => stateOf(t) === 'needs_receipt')
+  // Rebates whose receipt is in with a line waiting for the shopper's OK: the
+  // card asks for it first, and links to the receipt (PR 160 re-check item 8).
+  const waitingOk = txs.filter(t => stateOf(t) === 'needs_ok')
+  // The receipt a rebate's OK is asked on, opened in one tap; none without one.
+  const openOkReceipt = (t: EarningTransaction | undefined) =>
+    t?.review_receipt_id && onOpenReceipt ? () => onOpenReceipt(t.review_receipt_id!) : undefined
+  const comingOkReceipt = openOkReceipt(waitingOk[0])
+  // The Coming card's one button; outlined while Cash out is the page's primary action.
+  const comingBtn: React.CSSProperties = { ...primaryBtn, marginTop: '10px', ...(available > 0 ? { backgroundColor: 'var(--surface)', color: 'var(--brand)', border: '1px solid var(--brand)' } : {}) }
 
   const rowSub = (t: EarningTransaction): string => {
     switch (stateOf(t)) {
       case 'needs_receipt': return t.receipt_due ? `Needs a receipt by ${formatDay(t.receipt_due)}` : 'Needs a receipt'
       case 'checked': return t.available_on ? `Checked · Available ${formatDay(t.available_on)}` : 'Checked'
       case 'waiting_funding': return 'Checked · Waiting on the brand'
+      case 'needs_ok': return 'Receipt in · Needs your OK'
       case 'checking': return 'Receipt in · Penny is checking it'
       case 'available': return 'Ready to send'
       case 'sending': return t.sent_to ? `Sending to @${t.sent_to}` : 'Sending'
@@ -406,16 +421,18 @@ export function EarningsScreen({ onViewReceipts, onGoToList, onEarningsLoaded }:
         <div style={{ ...card, padding: '14px 16px', marginTop: '12px', backgroundColor: 'var(--brand-tint)' }}>
           <div style={text.label}>{needsReceipt ? 'Up to ' : ''}{money(data.coming_cents)} coming.</div>
           <div style={{ ...text.caption, marginTop: '2px' }}>
-            {needsReceipt
+            {waitingOk.length > 0
+              ? (waitingOk.length === 1 ? 'One item needs your OK.' : `${waitingOk.length} items need your OK.`)
+              : needsReceipt
               ? (receiptDue ? `Add your receipt by ${formatDay(receiptDue)}.` : 'Add your receipt so Penny can check it.')
               : nextRelease ? `Penny checked your receipt. It moves to your balance on ${formatDay(nextRelease)}.`
               : txs.some(t => stateOf(t) === 'checking') ? 'Penny is checking your receipt. No action needed.'
               : 'Penny checked your receipt. No action needed.'}
           </div>
-          {needsReceipt && onViewReceipts && (
-            <button onClick={onViewReceipts} style={{ ...primaryBtn, marginTop: '10px', ...(available > 0 ? { backgroundColor: 'var(--surface)', color: 'var(--brand)', border: '1px solid var(--brand)' } : {}) }}>
-              Add receipt
-            </button>
+          {comingOkReceipt ? (
+            <button onClick={comingOkReceipt} style={comingBtn}>Check your receipt</button>
+          ) : needsReceipt && onViewReceipts && (
+            <button onClick={onViewReceipts} style={comingBtn}>Add receipt</button>
           )}
         </div>
       )}
@@ -497,6 +514,7 @@ export function EarningsScreen({ onViewReceipts, onGoToList, onEarningsLoaded }:
               cashOpen={cashOpen}
               onCash={cashTap}
               onAddReceipt={onViewReceipts}
+              onOpenReceipt={openOkReceipt(detail)}
               onUpload={() => { uploadTargetId.current = detail.id; fileInputRef.current?.click() }}
               uploading={uploadingId === detail.id}
               uploadError={uploadError?.id === detail.id ? uploadError.text : ''}
@@ -542,13 +560,15 @@ export function EarningsScreen({ onViewReceipts, onGoToList, onEarningsLoaded }:
 }
 
 // DetailNext is the one next step for a row's state.
-function DetailNext({ tx, state, cashLabel, cashOpen, onCash, onAddReceipt, onUpload, uploading, uploadError }: {
+function DetailNext({ tx, state, cashLabel, cashOpen, onCash, onAddReceipt, onOpenReceipt, onUpload, uploading, uploadError }: {
   tx: EarningTransaction
   state: RebateState
   cashLabel: string
   cashOpen: boolean
   onCash: () => void
   onAddReceipt?: () => void
+  /** needs_ok: opens the receipt whose line waits for the OK. */
+  onOpenReceipt?: () => void
   onUpload: () => void
   uploading: boolean
   /** Why this row's last upload failed; '' when it did not. */
@@ -569,6 +589,13 @@ function DetailNext({ tx, state, cashLabel, cashOpen, onCash, onAddReceipt, onUp
           {uploadError && <div role="alert" style={sheetError}>{uploadError}</div>}
         </>
       )
+    case 'needs_ok':
+      return (
+        <>
+          <div style={text.body}>Your receipt is in. Penny needs your OK on one item.</div>
+          {onOpenReceipt && <button onClick={onOpenReceipt} style={{ ...primaryBtn, marginTop: '16px' }}>Check your receipt</button>}
+        </>
+      )
     case 'checking':
       return <><div style={text.body}>Your receipt is in. Penny is checking it.</div>{none}</>
     case 'waiting_funding':
@@ -587,7 +614,10 @@ function DetailNext({ tx, state, cashLabel, cashOpen, onCash, onAddReceipt, onUp
       return <><div style={text.body}>Sending{tx.sent_to ? ` to @${tx.sent_to}` : ''}. It shows as Paid once Venmo confirms.</div>{none}</>
     case 'paid':
       return <><div style={text.body}>Sent{tx.sent_to ? ` to @${tx.sent_to}` : ''}{tx.paid_at ? ` on ${formatDay(tx.paid_at)}` : ''}.</div>{none}</>
-    default:
+    case 'ended':
       return <div style={text.body}>{ENDED_CAPTION}</div>
+    default:
+      // A state this page does not know yet is never read as an ended swap.
+      return none
   }
 }

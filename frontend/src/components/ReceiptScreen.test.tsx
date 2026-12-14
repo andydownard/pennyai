@@ -90,7 +90,7 @@ describe('ReceiptScreen', () => {
     expect(screen.getByText('Matched: Match 1')).toBeInTheDocument()
     expect(screen.getByText('x3')).toBeInTheDocument()
     expect(screen.getByText('Not a match')).toBeInTheDocument()
-    expect(screen.queryByText(/Help Penny learn/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/Is this what you bought\?/)).not.toBeInTheDocument()
   })
 
   it('singularises one verified swap', async () => {
@@ -125,7 +125,7 @@ describe('ReceiptScreen', () => {
 
     it('prompts for each unsure match and leaves every one undecided', async () => {
       await openDetail(lows)
-      expect(await screen.findByText("I found 2 items I'm not sure about. Did I get them right?")).toBeInTheDocument()
+      expect(await screen.findByText("I couldn't read 2 lines clearly. For each, tap Yes if it's the item shown, or No if it isn't.")).toBeInTheDocument()
       expect(screen.getByRole('button', { name: 'Confirm Match 1' })).toHaveAttribute('aria-pressed', 'false')
       expect(screen.getByRole('button', { name: 'Reject Other' })).toHaveAttribute('aria-pressed', 'false')
     })
@@ -133,7 +133,7 @@ describe('ReceiptScreen', () => {
     it('ignores low-confidence lines with no match', async () => {
       await openDetail([item(1, { confidence: 'low', matched_name: '' })])
       await screen.findByText('RAW 1')
-      expect(screen.queryByText(/Help Penny learn/)).not.toBeInTheDocument()
+      expect(screen.queryByText(/Is this what you bought\?/)).not.toBeInTheDocument()
     })
 
     it('posts the confirm/reject choices once and reloads the detail', async () => {

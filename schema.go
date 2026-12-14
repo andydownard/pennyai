@@ -1684,6 +1684,12 @@ func initDB(db *sql.DB) error {
 		return fmt.Errorf("creating learning_forgotten table: %w", err)
 	}
 
+	// Durable trips, receipt review flags, claim settlement and photo
+	// captures (receipt_trips.go). Additive only.
+	if err := initReceiptTripSchema(db); err != nil {
+		return err
+	}
+
 	// Backfill emojis for existing items
 	backfillItemEmojis(db)
 

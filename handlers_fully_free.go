@@ -174,12 +174,17 @@ func (s *Server) verifyFullyFreeRebate(userID string, rebateID int) (ffVerifyRes
 
 	// The terms are the ones accepted: a pending_purchase rebate is a
 	// fully_free acceptance whatever the deal says now, its cap is the
-	// rebate row's amount, and its fee is the one recorded at accept.
+	// rebate row's amount, its fee is the one recorded at accept, and the
+	// offer its receipt must show is the one its trip froze (trip_swaps),
+	// never a later edit of the deal (final review B). Only an acceptance in
+	// no trip, such as a claim made before trips, reads the deal's.
 	var maxRebateCents, platformFeeCents, budgetTotal int
 	var offerBrand, offerProduct string
 	if err := s.db.QueryRow(
-		"SELECT max_rebate_cents, platform_fee_cents, total_budget_cents, offer_brand, offer_product FROM brand_deals WHERE id = ?",
-		dealID,
+		`SELECT bd.max_rebate_cents, bd.platform_fee_cents, bd.total_budget_cents,
+		        COALESCE(ts.offer_brand, bd.offer_brand), COALESCE(ts.offer_product, bd.offer_product)
+		 FROM brand_deals bd LEFT JOIN trip_swaps ts ON ts.swap_event_id = ? WHERE bd.id = ?`,
+		swapEventID, dealID,
 	).Scan(&maxRebateCents, &platformFeeCents, &budgetTotal, &offerBrand, &offerProduct); err != nil {
 		return ffVerifyResult{}, fmt.Errorf("load deal: %w", err)
 	}
@@ -190,8 +195,9 @@ func (s *Server) verifyFullyFreeRebate(userID string, rebateID int) (ffVerifyRes
 		platformFeeCents = acceptFeeCents
 	}
 
-	// Server proof of purchase (REB-5): the cheapest qualifying line on a
-	// receipt this user scanned that produced a verified claim for this event.
+	// Server proof of purchase (REB-5): the line on this event's own verified
+	// claim (ProvenLine), priced alone; a claim made before receipt proof
+	// shipped is priced as before.
 	receiptPrice, found, err := s.fullyFreeReceiptPrice(userID, swapEventID, offerBrand, offerProduct)
 	if err != nil {
 		return ffVerifyResult{}, fmt.Errorf("load receipt proof: %w", err)
@@ -235,7 +241,7 @@ func (s *Server) verifyFullyFreeRebate(userID string, rebateID int) (ffVerifyRes
 	// it arrived before it lapsed (release review #4).
 	err = tx.QueryRow(
 		`SELECT reserved_cents, (reserved_cents > 0 AND (reserved_until > NOW() OR EXISTS (
-		        SELECT 1 FROM swap_claims sc JOIN receipts r ON r.id = sc.receipt_id AND r.user_id = sc.user_id
+		        SELECT 1 FROM swap_claims sc JOIN receipts r ON r.id = sc.receipt_id AND `+claimReceiptSQL("sc", "r")+`
 		        WHERE sc.swap_event_id = swap_rebates.swap_event_id AND sc.user_id = swap_rebates.user_id
 		          AND sc.status = 'verified' AND `+receiptArrivalSQL("r")+` < swap_rebates.reserved_until)))
 		 FROM swap_rebates WHERE id = ? AND user_id = ? AND status = 'pending_purchase' FOR UPDATE`,
@@ -246,6 +252,25 @@ func (s *Server) verifyFullyFreeRebate(userID string, rebateID int) (ffVerifyRes
 	}
 	if err != nil {
 		return ffVerifyResult{}, fmt.Errorf("lock rebate: %w", err)
+	}
+	// Recheck the proof inside this transaction with its line locked: a
+	// rejection that committed after the price was read wins, and one that
+	// comes later waits for this commit (PR 160 re-review 3). A claim made
+	// before receipt proof shipped verifies as before (owner decision
+	// 2026-12-14).
+	lockedPrice, proven, err := lockProvenLine(tx, swapEventID)
+	if err != nil {
+		return ffVerifyResult{}, fmt.Errorf("lock proof: %w", err)
+	}
+	if proven && lockedPrice != receiptPrice {
+		return ffVerifyResult{outcome: ffNoProof}, nil
+	}
+	if !proven {
+		if pre, err := hasPreProofClaim(tx, swapEventID); err != nil {
+			return ffVerifyResult{}, fmt.Errorf("lock proof: %w", err)
+		} else if !pre {
+			return ffVerifyResult{outcome: ffNoProof}, nil
+		}
 	}
 
 	// Move the hold from reserved to spent, in one UPDATE. A live reservation
@@ -380,18 +405,40 @@ func (s *Server) endFullyFreeRebateAfterRefusal(rebateID int, userID string, dea
 	return s.endFullyFreeRebate(tx, rebateID, userID, dealID, heldCents)
 }
 
-// fullyFreeReceiptPrice returns the smallest price on a receipt line that proves
-// userID bought the deal's product: the receipt produced a verified swap claim
-// for swapEventID owned by userID, and the line's server-extracted matched_name
-// contains the offer product or brand (the predicate verifySwapPurchases uses).
-// Empty needles never match, so a deal with a blank brand cannot match any line.
+// fullyFreeReceiptPrice returns the price of the one receipt line that proves
+// userID bought the product for swapEventID: the line on the acceptance's own
+// verified claim (provenLineForAcceptance). Each claim has its own
+// positive-priced line, so two claims on one receipt can never both be priced
+// from the same line (release review item 1). offerBrand and offerProduct are
+// rechecked against the line before any money moves. A claim made before
+// receipt proof shipped is priced as before (preProofReceiptPrice).
 func (s *Server) fullyFreeReceiptPrice(userID string, swapEventID int, offerBrand, offerProduct string) (int, bool, error) {
+	p, found, err := provenLineForAcceptance(s.db, swapEventID)
+	if err != nil {
+		return 0, false, err
+	}
+	if !found {
+		return s.preProofReceiptPrice(userID, swapEventID, offerBrand, offerProduct)
+	}
+	if p.UserID != userID || !p.stillNames(offerBrand, offerProduct) {
+		return 0, false, nil
+	}
+	return p.PriceCents, true, nil
+}
+
+// preProofReceiptPrice prices a claim made before receipt proof shipped as
+// it was priced then (owner decision 2026-12-14): the smallest price on a
+// line of a receipt userID scanned that holds that verified claim for
+// swapEventID, whose server-extracted matched_name contains the offer product
+// or brand. Empty needles never match, so a deal with a blank brand cannot
+// match any line.
+func (s *Server) preProofReceiptPrice(userID string, swapEventID int, offerBrand, offerProduct string) (int, bool, error) {
 	rows, err := s.db.Query(
 		`SELECT rli.matched_name, rli.price_cents
 		 FROM swap_claims sc
 		 JOIN receipts r ON r.id = sc.receipt_id AND r.user_id = sc.user_id
 		 JOIN receipt_line_items rli ON rli.receipt_id = sc.receipt_id
-		 WHERE sc.swap_event_id = ? AND sc.user_id = ? AND sc.status = 'verified'
+		 WHERE sc.swap_event_id = ? AND sc.user_id = ? AND sc.status = 'verified' AND sc.line_proof = 0
 		   AND rli.confidence IN ('high', 'medium') AND rli.matched_name != '' AND rli.price_cents > 0`,
 		swapEventID, userID,
 	)

@@ -141,7 +141,7 @@ func (s *Server) handleParseAndAdd(w http.ResponseWriter, r *http.Request) {
 
 	// Branch 2: Receipt photo — cross-reference receipt against list
 	if req.IsReceipt && len(images) > 0 {
-		s.handleReceiptScan(w, session, images)
+		s.handleReceiptScan(w, session, images, req.TripID)
 		return
 	}
 
@@ -967,23 +967,25 @@ func (s *Server) handleListDelete(w http.ResponseWriter, r *http.Request, id int
 		return
 	}
 
-	whereClause, whereArgs := householdItemsWhereClause(s.db, session.UserID)
 	// ON DELETE CASCADE handles item_modifications cleanup
-	args := append([]interface{}{id}, whereArgs...)
-	query := "DELETE FROM list_items WHERE id = ? AND " + whereClause
+	cond := "id = ?"
+	args := []interface{}{id}
 	// A swipe delete is sent after the Undo window and carries the version the
 	// user saw. If a housemate changed the item meanwhile, it stays (409).
 	version := r.URL.Query().Get("version")
 	if version != "" {
-		query += " AND xmin::text = ?"
+		cond += " AND xmin::text = ?"
 		args = append(args, version)
 	}
-	result, err := s.db.Exec(query, args...)
+	// The delete and the trip snapshot of a swapped item commit together, so
+	// its rebate stays provable (Fable re-check item 5); the household is
+	// read inside that transaction (final review F).
+	deleted, err := s.deleteListItemsSavingTrip(session.UserID, cond, args...)
 	if err != nil {
 		dbError(w, err, "We couldn't remove that item. Please try again.")
 		return
 	}
-	if rows, _ := result.RowsAffected(); rows == 0 {
+	if deleted == 0 {
 		if _, err := getItemByID(s.db, id, session.UserID); version != "" && err == nil {
 			writeJSON(w, http.StatusConflict, map[string]string{"error": "This item just changed, so it stayed on your list."})
 			return
@@ -1174,29 +1176,18 @@ func (s *Server) handleListClear(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	whereClause, whereArgs := householdItemsWhereClause(s.db, session.UserID)
-	query := "DELETE FROM list_items WHERE " + whereClause
-	args := append([]interface{}{}, whereArgs...)
-	if !clearAll {
-		query += " AND checked = 1"
+	if hasIDs && len(ids) == 0 {
+		writeJSON(w, http.StatusOK, clearResult(0))
+		return
 	}
-	if hasIDs {
-		if len(ids) == 0 {
-			writeJSON(w, http.StatusOK, map[string]bool{"success": true})
-			return
-		}
-		query += " AND id IN (" + strings.TrimSuffix(strings.Repeat("?,", len(ids)), ",") + ")"
-		for _, id := range ids {
-			args = append(args, id)
-		}
-	}
-	query += " RETURNING name, COALESCE(brand,''), COALESCE(department,''), COALESCE(quantity,1), COALESCE(size,''), COALESCE(notes,'')"
 
-	// Delete and stash in one transaction: the stash holds exactly the rows
-	// this request deleted. A concurrent clear by a housemate cannot delete
-	// the same row (the second DELETE skips rows the first removed), so no
-	// item lands in two stashes. A clear that deletes nothing leaves the
-	// previous stash in place, so a repeat clear cannot destroy Penny's undo.
+	// Delete, stash and save the trip in one transaction: the stash holds
+	// exactly the rows this request deleted, and the trip holds exactly the
+	// accepted swaps on those rows (build requirement 5). A concurrent clear
+	// by a housemate cannot delete the same row (the second DELETE skips rows
+	// the first removed), so no item lands in two stashes or two trips. A
+	// clear that deletes nothing leaves the previous stash in place and saves
+	// no trip; a failed clear saves neither.
 	tx, err := s.db.Begin()
 	if err != nil {
 		dbError(w, err, "We couldn't clear your list. Please try again.")
@@ -1204,9 +1195,11 @@ func (s *Server) handleListClear(w http.ResponseWriter, r *http.Request) {
 	}
 	defer tx.Rollback()
 
-	// Lock the caller's users row before any list item, the order accept
-	// uses (users, then list_items), so a clear and an accept never deadlock.
-	if err := lockUsersInOrder(tx, session.UserID); err != nil {
+	// Lock the household's users rows before any list item, the order accept,
+	// check-off and delete use (users, then list_items), so a clear never
+	// holds items while its trip snapshot waits for a housemate's row that a
+	// housemate's clear or delete holds (ChatGPT re-check item 7).
+	if err := lockHouseholdUsers(tx, session.UserID); err != nil {
 		dbError(w, err, "We couldn't clear your list. Please try again.")
 		return
 	}
@@ -1214,23 +1207,51 @@ func (s *Server) handleListClear(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// The household is read under its users locks (final review F), so a
+	// shopper who has just left clears nothing of a former housemate's.
+	whereClause, whereArgs := householdItemsWhereClause(tx, session.UserID)
+	query := "DELETE FROM list_items WHERE " + whereClause
+	args := append([]interface{}{}, whereArgs...)
+	if !clearAll {
+		query += " AND checked = 1"
+	}
+	if hasIDs {
+		query += " AND id IN (" + strings.TrimSuffix(strings.Repeat("?,", len(ids)), ",") + ")"
+		for _, id := range ids {
+			args = append(args, id)
+		}
+	}
+	query += " RETURNING id, checked, name, COALESCE(brand,''), COALESCE(department,''), COALESCE(quantity,1), COALESCE(size,''), COALESCE(notes,'')"
+
 	rows, err := tx.Query(query, args...)
 	if err != nil {
 		dbError(w, err, "We couldn't clear your list. Please try again.")
 		return
 	}
 	var stashed []stashedItem
+	var deletedIDs, bought []int
 	for rows.Next() {
 		var si stashedItem
-		if err := rows.Scan(&si.Name, &si.Brand, &si.Department, &si.Quantity, &si.Size, &si.Notes); err != nil {
+		var id, checked int
+		if err := rows.Scan(&id, &checked, &si.Name, &si.Brand, &si.Department, &si.Quantity, &si.Size, &si.Notes); err != nil {
 			rows.Close()
 			dbError(w, err, "We couldn't clear your list. Please try again.")
 			return
 		}
 		stashed = append(stashed, si)
+		deletedIDs = append(deletedIDs, id)
+		if checked == 1 {
+			bought = append(bought, id)
+		}
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
+		dbError(w, err, "We couldn't clear your list. Please try again.")
+		return
+	}
+
+	tripID, err := snapshotTripTx(tx, session.UserID, deletedIDs, bought)
+	if err != nil {
 		dbError(w, err, "We couldn't clear your list. Please try again.")
 		return
 	}
@@ -1250,7 +1271,7 @@ func (s *Server) handleListClear(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	writeJSON(w, http.StatusOK, map[string]bool{"success": true})
+	writeJSON(w, http.StatusOK, clearResult(tripID))
 	s.goBroadcastListUpdate(getUserHouseholdID(s.db, session.UserID), session.UserID)
 }
 
@@ -1892,3 +1913,13 @@ func sharedListSnapshot(q dbExecer, userID string) (string, error) {
 }
 
 // =============================================================================
+
+// clearResult is POST /api/list/clear's body: success, plus the trip saved
+// before the clear when there is one, which the receipt flow sends back.
+func clearResult(tripID int) map[string]interface{} {
+	out := map[string]interface{}{"success": true}
+	if tripID > 0 {
+		out["trip_id"] = tripID
+	}
+	return out
+}

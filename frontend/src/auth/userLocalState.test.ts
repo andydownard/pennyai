@@ -19,6 +19,7 @@ const PERSONAL = [
   'groflo_pending_nudge_dismissed_cents',
   'groflo_first_swap',
   'onboarding_complete',
+  'groflo_trip_id',
   'storeOrderNotified_Kroger', 'storeOrderNotified_Trader Joe\'s',
 ]
 

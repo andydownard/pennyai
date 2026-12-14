@@ -2,6 +2,7 @@ import { useState, useRef, useCallback, useEffect } from 'react'
 import { fetchAPI, fetchAction, fetchResult } from '../api'
 import { haptic } from '../haptics'
 import { track } from '../analytics'
+import { rememberTrip } from '../tripStore'
 import type { ListItem } from '../components/ItemRow'
 import type { SwapOffer } from '../components/SwapCard'
 import type { ItemModification } from '../types'
@@ -710,7 +711,9 @@ export function useListState(options: UseListStateOptions) {
     const url = all ? '/api/list/clear?all=true' : '/api/list/clear'
     const result = await fetchAction(url, ids
       ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ids }) }
-      : { method: 'POST' })
+      : { method: 'POST' }, { readBody: true })
+    // The server saved the trip before clearing; the next receipt proves it.
+    if (result.ok) rememberTrip(result.data)
     if (!result.ok && result.status !== 401) {
       setItems(oldItems) // Rollback
       optRef.current.showToast('Couldn\'t clear your list — please try again', 'error')

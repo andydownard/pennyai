@@ -640,9 +640,10 @@ const grandfatheredRebateSQL = `(NOT sr.ledger_required AND NOT EXISTS (SELECT 1
 // collected from the brand's deposits (funded_at). Groflo never fronts brand
 // money: while the brand owes, the rebate stays coming, and it becomes
 // payable when a deposit covers it. House deals and grandfathered rows keep
-// the old rules. An account that asked to be deleted is never paid, even when
-// a failed payout puts its rebates back. Its one placeholder takes
-// rebateHoldCutoff().
+// the old rules. A claim made before receipt proof shipped (line_proof = 0)
+// pays as before (owner decision 2026-12-14). An account that asked to be
+// deleted is never paid, even when a failed payout puts its rebates back. Its
+// one placeholder takes rebateHoldCutoff().
 const payableRebateSQL = `(sr.payout_id IS NULL AND NOT EXISTS (SELECT 1 FROM account_deletions ad WHERE ad.user_id = sr.user_id)
 	AND ((sr.status = 'pending' AND EXISTS (SELECT 1 FROM swap_claims sc
 	WHERE sc.swap_event_id = sr.swap_event_id AND sc.user_id = sr.user_id AND sc.status = 'verified'

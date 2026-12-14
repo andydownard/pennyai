@@ -373,7 +373,7 @@ describe('useListState delete and clear', () => {
     await load(r, [mk(1, 'Milk', { checked: true }), mk(2, 'Eggs')])
     action.mockResolvedValue({ ok: true, status: 200 } as never)
     await act(async () => { await r.result.current.handleClearList() })
-    expect(action).toHaveBeenCalledWith('/api/list/clear', { method: 'POST' })
+    expect(action).toHaveBeenCalledWith('/api/list/clear', { method: 'POST' }, { readBody: true })
     expect(r.result.current.items.map(i => i.id)).toEqual([2])
     expect(r.result.current.expandedDepts.size).toBe(0)
     expect(r.opts.setShowDoneToast).toHaveBeenCalledWith(false)
@@ -386,7 +386,7 @@ describe('useListState delete and clear', () => {
     await load(r, [mk(1, 'Milk'), mk(2, 'Eggs')])
     action.mockResolvedValueOnce({ ok: true, status: 200 } as never)
     await act(async () => { await r.result.current.handleClearList(true) })
-    expect(action).toHaveBeenLastCalledWith('/api/list/clear?all=true', { method: 'POST' })
+    expect(action).toHaveBeenLastCalledWith('/api/list/clear?all=true', { method: 'POST' }, { readBody: true })
     expect(r.result.current.items).toEqual([])
 
     await load(r, [mk(1, 'Milk')])
@@ -403,7 +403,7 @@ describe('useListState delete and clear', () => {
     await act(async () => { await r.result.current.handleClearList(true, [1, 2]) })
     expect(action).toHaveBeenLastCalledWith('/api/list/clear?all=true', {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ids: [1, 2] }),
-    })
+    }, { readBody: true })
     expect(r.result.current.items.map(i => i.id)).toEqual([3, 4])
 
     // Checked mode: an id that is no longer checked stays.
@@ -411,7 +411,7 @@ describe('useListState delete and clear', () => {
     await act(async () => { await r.result.current.handleClearList(false, [1, 2]) })
     expect(action).toHaveBeenLastCalledWith('/api/list/clear', {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ids: [1, 2] }),
-    })
+    }, { readBody: true })
     expect(r.result.current.items.map(i => i.id)).toEqual([2, 4])
   })
 

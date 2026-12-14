@@ -315,8 +315,8 @@ func (s *Server) buildSlowPathResponse(session Session, text string, hhIDs []str
 			}
 			for _, existing := range currentItems {
 				if strings.EqualFold(existing.Name, p.Name) || strings.EqualFold(existing.Brand+" "+existing.Name, p.Name) {
-					delArgs := append([]interface{}{existing.ID}, whereArgs...)
-					if _, err := s.db.Exec("DELETE FROM list_items WHERE id = ? AND "+whereClause, delArgs...); err != nil {
+					// Saves the trip for a swapped item in the same transaction.
+					if _, err := s.deleteListItemsSavingTrip(session.UserID, "id = ?", existing.ID); err != nil {
 						log.Printf("[parse] remove item error: %v", err)
 					}
 					resp.Removed = append(resp.Removed, existing)
@@ -455,6 +455,12 @@ func (s *Server) buildSlowPathResponse(session Session, text string, hhIDs []str
 	case "done_shopping":
 		resp.Action = "done_shopping"
 		resp.Message = cmd.Message
+		// The trip the receipt will prove (build requirement 5).
+		if tripID, err := currentTripFor(s.db, session.UserID); err != nil {
+			log.Printf("[parse] trip snapshot for user %s failed: %v", session.UserID, err)
+		} else {
+			resp.TripID = tripID
+		}
 		if resp.Message == "" {
 			resp.Message = "Nice trip! Want to snap a photo of your receipt? I'll check off what you got."
 		}
@@ -543,8 +549,29 @@ func (s *Server) buildSlowPathResponse(session Session, text string, hhIDs []str
 
 // handleImageParse processes image-based item parsing requests.
 func (s *Server) handleImageParse(w http.ResponseWriter, session Session, text string, images []string) {
+	// One capture per photo and text (FIX_LIST row 31): a replayed photo, a
+	// double tap or a client retry adds nothing and raises no quantity. The
+	// claim is a unique row, taken before the model runs; a failed parse
+	// gives it back so the shopper can try again.
+	captureHash := photoCaptureHash(text, images)
+	claimed, err := claimPhotoCapture(s.db, session.UserID, captureHash)
+	if err != nil {
+		dbError(w, err, "We couldn't understand that right now. Please try again.")
+		return
+	}
+	if !claimed {
+		writeJSON(w, http.StatusOK, ParseResponse{
+			Items:   []ListItem{},
+			Skipped: []SkippedItem{},
+			Action:  "photo_duplicate",
+			Message: "I already added the items from this photo.",
+		})
+		return
+	}
+
 	parsed, err := s.cachedParseItems(s.config.AnthropicAPIKey, text, images)
 	if err != nil {
+		releasePhotoCapture(s.db, session.UserID, captureHash)
 		log.Printf("[parse] error for user %s: %v", session.UserID, err)
 		dbError(w, err, "We couldn't understand that right now. Please try again.")
 		return

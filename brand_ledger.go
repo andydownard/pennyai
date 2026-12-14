@@ -118,13 +118,17 @@ const dealHoldsMoneySQL = `(brand_deals.budget_reserved_cents > 0 OR EXISTS (SEL
 
 // holdProtectedSQL is true when the acceptance (swap event id expression ev)
 // has a receipt that arrived before deadline (a timestamp expression) and
-// either is still being read or already proved the purchase with a verified
-// claim (release review #4). Expiry never takes such a hold: the proof does.
+// either is still being read, already proved the purchase with a verified
+// claim (release review #4), or has a line waiting for the shopper's OK.
+// Expiry never takes such a hold: the proof does.
 func holdProtectedSQL(ev, deadline string) string {
-	return fmt.Sprintf(`(EXISTS (SELECT 1 FROM swap_events pe JOIN receipt_uploads pu ON pu.user_id = pe.user_id
+	// The upload or receipt may be a housemate's when the acceptance is on
+	// their shared trip (receipt_trips.go).
+	return fmt.Sprintf(`(EXISTS (SELECT 1 FROM swap_events pe JOIN receipt_uploads pu ON `+uploadCoversAcceptanceSQL("pu", "pe")+`
 		WHERE pe.id = %[1]s AND pu.pending_until > NOW() AND pu.arrived_at < %[2]s)
-	OR EXISTS (SELECT 1 FROM swap_claims pc JOIN receipts pcr ON pcr.id = pc.receipt_id AND pcr.user_id = pc.user_id
-		WHERE pc.swap_event_id = %[1]s AND pc.status = 'verified' AND `+receiptArrivalSQL("pcr")+` < %[2]s))`, ev, deadline)
+	OR EXISTS (SELECT 1 FROM swap_claims pc JOIN receipts pcr ON pcr.id = pc.receipt_id AND `+claimReceiptSQL("pc", "pcr")+`
+		WHERE pc.swap_event_id = %[1]s AND pc.status = 'verified' AND `+receiptArrivalSQL("pcr")+` < %[2]s)
+	OR `+reviewLineProtectsSQL("%[1]s", "%[2]s")+`)`, ev, deadline)
 }
 
 // receiptArrivalSQL is when the receipts row aliased r arrived: the upload's
@@ -538,6 +542,19 @@ func (s *Server) settleSwapInTx(tx *PGTx, swapEventID int) (ledgerOutcome, error
 	if err != nil {
 		return 0, fmt.Errorf("lock rebate: %w", err)
 	}
+	// A verified-line claim pays only while its line is not rejected; the line
+	// row is locked so a rejection waits (PR 160 re-review 3). A claim made
+	// before receipt proof shipped settles as before, with no line proof
+	// (owner decision 2026-12-14).
+	if _, proven, err := lockProvenLine(tx, swapEventID); err != nil {
+		return 0, fmt.Errorf("lock proof: %w", err)
+	} else if !proven {
+		if pre, err := hasPreProofClaim(tx, swapEventID); err != nil {
+			return 0, err
+		} else if !pre {
+			return ledgerAlready, nil
+		}
+	}
 	out, paid, err := ledgerSettle(tx, swapEventID, -1, s.config.BrandFundsRequired)
 	if err != nil {
 		return 0, err
@@ -557,10 +574,12 @@ func (s *Server) settleSwapInTx(tx *PGTx, swapEventID int) (ledgerOutcome, error
 
 // recordVerifiedClaim writes the receipt pipeline's verified claim and, for a
 // non-fully_free swap, settles the brand's hold in the same transaction.
-// Returns the rows the claim INSERT wrote (0: a conflict, the claim or line is
-// taken, or the receipt arrived before the acceptance and cannot prove it). A
-// fully_free swap is settled by its verification afterwards.
-func (s *Server) recordVerifiedClaim(receiptID, swapEventID, dealID int, userID, payoutHeldUntil string, lineItemID int) (int64, error) {
+// unitLineIDs are the further lines a BOGO counts (unitLines); they are
+// reserved in this transaction (reserveClaimUnits). Returns the rows the
+// claim INSERT wrote (0: a conflict, the claim or a line is taken, the units
+// fall short, or the receipt arrived before the acceptance and cannot prove
+// it). A fully_free swap is settled by its verification afterwards.
+func (s *Server) recordVerifiedClaim(receiptID, swapEventID, dealID int, userID, payoutHeldUntil string, lineItemID int, unitLineIDs []int) (int64, error) {
 	if !s.moneyGuardsOK(nil) {
 		return 0, errors.New("money-critical indexes missing")
 	}
@@ -571,21 +590,43 @@ func (s *Server) recordVerifiedClaim(receiptID, swapEventID, dealID int, userID,
 		return 0, err
 	}
 	defer tx.Rollback()
+	// One purchase, one claim: claims on the same purchase take turns.
+	if err := lockPurchaseClaims(tx, receiptID); err != nil {
+		return 0, err
+	}
+	// Lock the scanner, the owner and every line the claim counts; recheck
+	// membership and that the line is still priced and not rejected (PR 160
+	// re-review 3, 4).
+	if ok, err := lockClaimParties(tx, receiptID, swapEventID, userID, lineItemID, unitLineIDs); err != nil || !ok {
+		return 0, err
+	}
 	// Proof is a priced line on a receipt that arrived at or after the
-	// acceptance; an unpriced line never consumes the swap's one claim.
-	res, err := tx.Exec(`INSERT INTO swap_claims (receipt_id, swap_event_id, deal_id, user_id, status, verified_at, payout_held_until, line_item_id)
-		SELECT ?, ?, ?, ?, 'verified', CURRENT_TIMESTAMP, ?, ?
-		WHERE EXISTS (SELECT 1 FROM receipts r JOIN swap_events se ON se.id = ? AND se.user_id = r.user_id
+	// acceptance; an unpriced line never consumes the swap's one claim. The
+	// claim belongs to the acceptance's owner (userID), who may be a
+	// housemate of the receipt's scanner on the same trip (receipt_trips.go
+	// decides who may prove what). line_proof marks a claim written by the
+	// verified-line matcher: only those price a rebate (ProvenLine).
+	var claimID int
+	err = tx.QueryRow(`INSERT INTO swap_claims (receipt_id, swap_event_id, deal_id, user_id, status, verified_at, payout_held_until, line_item_id, line_proof)
+		SELECT ?, ?, ?, ?, 'verified', CURRENT_TIMESTAMP, ?, ?, 1
+		WHERE EXISTS (SELECT 1 FROM receipts r JOIN swap_events se ON se.id = ? AND se.user_id = ?
 		              WHERE r.id = ? AND `+receiptArrivalSQL("r")+` >= se.created_at)
-		  AND EXISTS (SELECT 1 FROM receipt_line_items li WHERE li.id = ? AND li.receipt_id = ? AND li.price_cents > 0)
-		ON CONFLICT DO NOTHING`,
-		receiptID, swapEventID, dealID, userID, payoutHeldUntil, lineItemID, swapEventID, receiptID, lineItemID, receiptID)
+		  AND EXISTS (SELECT 1 FROM receipt_line_items li WHERE li.id = ? AND li.receipt_id = ? AND li.price_cents > 0
+		              AND NOT `+lineSpentSQL("li")+`)
+		  AND NOT `+samePurchaseClaimedSQL("?", "?")+`
+		ON CONFLICT DO NOTHING RETURNING id`,
+		receiptID, swapEventID, dealID, userID, payoutHeldUntil, lineItemID, swapEventID, userID, receiptID, lineItemID, receiptID,
+		receiptID, swapEventID).Scan(&claimID)
+	if err == sql.ErrNoRows {
+		return 0, nil
+	}
 	if err != nil {
 		return 0, err
 	}
-	n, err := res.RowsAffected()
-	if err != nil || n != 1 {
-		return n, err
+	// A BOGO's further boxes are this claim's alone, and its lines must show
+	// the units it needs.
+	if ok, err := reserveClaimUnits(tx, claimID, swapEventID, lineItemID, unitLineIDs); err != nil || !ok {
+		return 0, err
 	}
 	// Routed by the accepted terms, not the deal's type now: a fully_free
 	// acceptance has a pending_purchase rebate and is settled by its
@@ -595,7 +636,7 @@ func (s *Server) recordVerifiedClaim(receiptID, swapEventID, dealID int, userID,
 			return 0, err
 		}
 	}
-	return n, tx.Commit()
+	return 1, tx.Commit()
 }
 
 // onSwapPurchaseProven settles userID's acceptance swapEventID once a verified

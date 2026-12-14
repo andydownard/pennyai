@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"net/http"
+	"sync/atomic"
 	"testing"
 )
 
@@ -29,7 +30,10 @@ func reb4SeedAcceptedSwap(t *testing.T, server *Server, userID string) int64 {
 // (receiptID, lineItemID).
 func reb4SeedReceipt(t *testing.T, server *Server, userID, hash, rawText, matchedName, confidence string) (int64, int64) {
 	t.Helper()
-	rRes, err := server.db.Exec(`INSERT INTO receipts (user_id, image_hash, status, store_name) VALUES (?, ?, 'processed', 'Kroger')`, userID, hash)
+	// Dated today with a total: since PR 160 a receipt proves a swap only
+	// when it names its purchase.
+	rRes, err := server.db.Exec(`INSERT INTO receipts (user_id, image_hash, status, store_name, transaction_date, total_cents)
+		VALUES (?, ?, 'processed', 'Kroger', ?, ?)`, userID, hash, todayUTC(), 1000+atomic.AddInt64(&fixtureReceiptTotal, 1))
 	if err != nil {
 		t.Fatalf("insert receipt: %v", err)
 	}
@@ -129,7 +133,7 @@ func TestREB4_ConfirmPromotesServerMatch(t *testing.T) {
 	server := newTestServer(t)
 	cookie, userID := loginUser(t, server, "5554040003")
 	dealID := reb4SeedAcceptedSwap(t, server, userID)
-	receiptID, liID := reb4SeedReceipt(t, server, userID, "reb4_promote", "HELLMANNS LT MAYO", "Light Mayo", "low")
+	receiptID, liID := reb4SeedReceipt(t, server, userID, "reb4_promote", "HELLMANNS LT MAYO", "Hellmanns Light Mayo", "low")
 
 	code, res := reb4Confirm(server, receiptID, liID, "Light Mayo", []*http.Cookie{cookie})
 	if code != http.StatusOK {
@@ -155,7 +159,7 @@ func TestREB4_ConfirmTwiceCountsOnce(t *testing.T) {
 	server := newTestServer(t)
 	cookie, userID := loginUser(t, server, "5554040004")
 	reb4SeedAcceptedSwap(t, server, userID)
-	receiptID, liID := reb4SeedReceipt(t, server, userID, "reb4_twice", "HELLMANNS LT MAYO", "Light Mayo", "low")
+	receiptID, liID := reb4SeedReceipt(t, server, userID, "reb4_twice", "HELLMANNS LT MAYO", "Hellmanns Light Mayo", "low")
 
 	if code, res := reb4Confirm(server, receiptID, liID, "Light Mayo", []*http.Cookie{cookie}); code != http.StatusOK || reb4Int(res, "confirmed") != 1 {
 		t.Fatalf("first confirm: got %d %v, want 200 confirmed 1", code, res)

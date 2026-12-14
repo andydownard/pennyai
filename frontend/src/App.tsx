@@ -20,6 +20,8 @@ forgetLeftoversAfterSignOut()
 
 import { QRCodeCanvas } from 'qrcode.react'
 import { fetchAPI, fetchAction, setSessionExpiredHandler } from './api'
+import { resizeImageFile, RECEIPT_MAX_PX } from './imageResize'
+import { currentTrip, forgetTrip } from './tripStore'
 import { haptic } from './haptics'
 import { useToast } from './hooks/useToast'
 import { useConfirmModal } from './hooks/useConfirmModal'
@@ -546,8 +548,12 @@ function AppInner() {
   // Server money summary on every signed-in screen: the header shows the
   // available balance only (FIX_LIST 46); the receipt reminder uses only what
   // still needs a receipt. Reloaded after each accepted swap.
-  const { availableCents, needsReceiptCents, totalCents: earnedTotalCents, refresh: refreshEarnings } =
+  const { availableCents, needsReceiptCents, needsOkCount, needsOkReceiptId, totalCents: earnedTotalCents, refresh: refreshEarnings } =
     useEarningsSummary(currentUserId !== null, screen)
+  // The receipt Home's "needs your OK" link opens.
+  const [openReceiptId, setOpenReceiptId] = useState<number | undefined>(undefined)
+  // Opens one receipt on the Receipts screen: every "needs your OK" link.
+  const openReceipt = (receiptId?: number) => { setOpenReceiptId(receiptId || undefined); setScreen('receipts') }
 
   // --- Swap, review, and disambiguation state (extracted) ---
   const {
@@ -1550,36 +1556,12 @@ function AppInner() {
   }, [screen, settingsMembers.length])
 
   const resizeAndSetPhoto = (file: Blob) => {
-    const reader = new FileReader()
-    reader.onload = () => {
-      const dataUrl = reader.result as string
-      const img = new Image()
-      img.onload = () => {
-        try {
-          const MAX = 1024
-          let w = img.width
-          let h = img.height
-          if (w > MAX || h > MAX) {
-            if (w > h) { h = Math.round(h * MAX / w); w = MAX }
-            else { w = Math.round(w * MAX / h); h = MAX }
-          }
-          const canvas = document.createElement('canvas')
-          canvas.width = w
-          canvas.height = h
-          const ctx = canvas.getContext('2d')
-          if (!ctx) { showToast('Could not process photo', 'error'); return }
-          ctx.drawImage(img, 0, 0, w, h)
-          setPendingImages(prev => [...prev, canvas.toDataURL('image/jpeg', 0.8)])
-        } catch (err) {
-          console.error('[photo] resize error:', err)
-          showToast('Could not process photo — try again', 'error')
-        }
-      }
-      img.onerror = () => showToast('Could not load photo — try a different image', 'error')
-      img.src = dataUrl
-    }
-    reader.onerror = () => showToast('Could not read photo file', 'error')
-    reader.readAsDataURL(file)
+    resizeImageFile(file)
+      .then(resized => setPendingImages(prev => [...prev, resized]))
+      .catch(err => {
+        console.error('[photo] resize error:', err)
+        showToast('Could not process photo. Try a different image.', 'error')
+      })
   }
 
   // Continuous camera: resize, send to parse API, show confirmation, re-open camera
@@ -1734,22 +1716,29 @@ function AppInner() {
       const res = await fetch('/api/list/parse', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ text: '', images: imageData, is_receipt: true }),
+        // The trip saved when the list was cleared; without one the server uses the current trip.
+        body: JSON.stringify({ text: '', images: imageData, is_receipt: true, trip_id: currentTrip() }),
       })
       if (res.status === 401) { handleSessionExpired(); return }
       if (res.ok) {
         const data = await res.json()
+        forgetTrip()
         if (data.checked?.length > 0) {
           const checkedIds = new Set(data.checked.map((i: ListItem) => i.id))
           setItems(prev => sortItems(prev.map(i => checkedIds.has(i.id) ? { ...i, checked: true } : i)))
-          answer(`Found ${data.checked.length} item${data.checked.length !== 1 ? 's' : ''} on your receipt — checked them off!`)
+          answer(`Found ${data.checked.length} item${data.checked.length !== 1 ? 's' : ''} on your receipt and checked them off!`)
         } else {
           answer(data.message || 'Receipt processed!')
         }
         if (screenRef.current === 'receipts') setReceiptsVersion(v => v + 1)
+        // The receipt is read after this answer: the summary is read again
+        // until the read is done, so a line waiting for an OK shows on Home.
+        refreshEarnings()
         // The receipt flow is done: the one moment the NPS question may appear.
         askNPSAfterReceipt()
       } else {
+        // A trip id the server no longer knows is dropped, so the next try sends none.
+        if (res.status === 404) forgetTrip()
         answer('Hmm, I couldn\'t read that receipt. Try a clearer photo?', 'error')
       }
     } catch {
@@ -1767,9 +1756,11 @@ function AppInner() {
     const file = e.target.files?.[0]
     e.target.value = ''
     if (!file) return
-    const reader = new FileReader()
-    reader.onload = () => { handleReceiptSubmit([reader.result as string]) }
-    reader.readAsDataURL(file)
+    // The shared resize, at 1568 px for receipts (FIX_LIST row 37): a full-size phone photo is
+    // 5 to 10 MB and failed to upload.
+    resizeImageFile(file, RECEIPT_MAX_PX)
+      .then(resized => handleReceiptSubmit([resized]))
+      .catch(() => showToast('Could not read that photo. Try again?', 'error'))
   }
 
   // The hidden rear-camera input for receipts. The home screen and the Receipts screen each
@@ -2325,6 +2316,7 @@ function AppInner() {
             onBack={() => setScreen('home')}
 
             onViewReceipts={() => setScreen('receipts')}
+            onOpenReceipt={openReceipt}
             onGoToList={() => setScreen('home')}
             onEarningsLoaded={(cents) => setEarningsTotalCents(cents)}
           />
@@ -2373,6 +2365,8 @@ function AppInner() {
         <div style={{ flex: 1, overflowY: 'auto', overscrollBehavior: 'none', WebkitOverflowScrolling: 'touch' }}>
           <ReceiptScreen
             key={receiptsVersion}
+            openReceiptId={openReceiptId}
+            onOpenReceiptUsed={() => setOpenReceiptId(undefined)}
             hasAcceptedSwaps={Object.keys(swapsByItemId).length > 0 || earningsTotalCents > 0 || earnedTotalCents > 0}
             onSnapReceipt={() => receiptInputRef.current?.click()}
           />
@@ -2531,6 +2525,24 @@ function AppInner() {
           fontWeight: 500,
         }}>
           {syncStatusText({ waiting: isOffline || syncWaiting, justSynced, count: pendingToggleCount })}
+        </div>
+      )}
+
+      {/* A receipt is in, and a line of it waits for the shopper's OK. */}
+      {screen === 'home' && needsOkCount > 0 && (
+        <div role="status" style={{
+          ...layout.row, flexShrink: 0, padding: '10px 16px', gap: '12px',
+          backgroundColor: 'color-mix(in srgb, var(--brand) 8%, transparent)',
+          borderBottom: '1px solid var(--border)',
+        }}>
+          <button
+            onClick={() => openReceipt(needsOkReceiptId)}
+            style={{ ...buttons.reset, flex: 1, textAlign: 'left' as const, cursor: 'pointer', minHeight: '44px' }}
+          >
+            <span style={{ fontFamily: FONT, fontSize: FONT_2XS, color: 'var(--text)', lineHeight: 1.45 }}>
+              <strong>{needsOkCount === 1 ? 'One item needs your OK.' : `${needsOkCount} items need your OK.`}</strong> Tap to check your receipt.
+            </span>
+          </button>
         </div>
       )}
 

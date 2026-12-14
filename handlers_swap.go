@@ -439,10 +439,8 @@ func swapReceiptWindow(dealType string, graceDays int) time.Duration {
 	if dealType == "fully_free" {
 		return fullyFreeReservationTTL
 	}
-	if graceDays <= 0 {
-		graceDays = 7
-	}
-	return time.Duration(graceDays) * 24 * time.Hour
+	// The same seven-day fallback as a trip's deadline (receipt_trips.go).
+	return receiptGraceWindow(graceDays)
 }
 
 // swapReceiptBy is the deadline shown for adding the receipt: now plus

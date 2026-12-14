@@ -365,6 +365,9 @@ func main() {
 
 	// Release fully_free budget reservations older than 24 hours (REB-10).
 	server.startFullyFreeReservationSweep()
+	// Deploy boundary (PR 160): acceptances cleared before trips existed get
+	// one.
+	safeGo("receiptTripsDeploy", server.backfillOrphanAcceptances)
 	server.startLedgerHoldSweep()
 	// Build "Download my data" files; purge deleted accounts after 30 days.
 	server.startAccountDataJobs()

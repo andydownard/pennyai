@@ -16,7 +16,7 @@ import (
 func ur6Receipt(t *testing.T, server *Server, cookie *http.Cookie, image string) ParseResponse {
 	t.Helper()
 	rr := doRequest(server.handleParseAndAdd, "POST", "/api/list/parse",
-		map[string]interface{}{"text": "", "is_receipt": true, "images": []string{image}}, []*http.Cookie{cookie})
+		map[string]interface{}{"text": "", "is_receipt": true, "images": []string{testReceiptImage(image)}}, []*http.Cookie{cookie})
 	if rr.Code != http.StatusCreated {
 		t.Fatalf("receipt: %d %s", rr.Code, rr.Body.String())
 	}

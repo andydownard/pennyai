@@ -44,7 +44,10 @@ func reb6Accepted(t *testing.T, server *Server, userID string, dealID int64) int
 // matched name and returns the receipt id.
 func reb6Receipt(t *testing.T, server *Server, userID, hash string, matchedNames ...string) int64 {
 	t.Helper()
-	res, err := server.db.Exec(`INSERT INTO receipts (user_id, image_hash, status) VALUES (?, ?, 'processed')`, userID, hash)
+	// Dated today with a total: since PR 160 a receipt proves a swap only
+	// inside the deal window and when it names its purchase.
+	res, err := server.db.Exec(`INSERT INTO receipts (user_id, image_hash, status, transaction_date, total_cents) VALUES (?, ?, 'processed', ?, ?)`,
+		userID, hash, time.Now().UTC().Format("2006-01-02"), 1000+atomic.AddInt64(&fixtureReceiptTotal, 1))
 	if err != nil {
 		t.Fatalf("insert receipt: %v", err)
 	}
@@ -99,8 +102,8 @@ func TestREB6_VerifyTwiceCreatesOneClaim(t *testing.T) {
 	_, userID := loginUser(t, server, "+15550600002")
 	dealID := reb6Deal(t, server, "Sir Kensingtons", "Organic Ketchup")
 	eventID := reb6Accepted(t, server, userID, dealID)
-	r1 := reb6Receipt(t, server, userID, "reb6-twice-1", "Organic Ketchup")
-	r2 := reb6Receipt(t, server, userID, "reb6-twice-2", "Organic Ketchup")
+	r1 := reb6Receipt(t, server, userID, "reb6-twice-1", "Sir Kensingtons Organic Ketchup")
+	r2 := reb6Receipt(t, server, userID, "reb6-twice-2", "Sir Kensingtons Organic Ketchup")
 
 	if got := server.verifySwapPurchases(userID, int(r1)); got != 1 {
 		t.Fatalf("first verify: got %d, want 1", got)
@@ -125,7 +128,7 @@ func TestREB6_VerifyTwiceCreatesOneClaim(t *testing.T) {
 		receipts := make([]int64, n)
 		for i := range receipts {
 			receipts[i] = reb6Receipt(t, server, userID, fmt.Sprintf("reb6-hammer-%d-%d", round, i),
-				fmt.Sprintf("Grain Free Tortilla Chips %d", round))
+				fmt.Sprintf("Siete Grain Free Tortilla Chips %d", round))
 		}
 		var total int64
 		hammer(t, n, func(i int) {
@@ -147,7 +150,7 @@ func TestREB6_ConcurrentVerifySameReceiptOneClaim(t *testing.T) {
 		product := fmt.Sprintf("Organic Ketchup %d", round)
 		dealID := reb6Deal(t, server, "Sir Kensingtons", product)
 		eventID := reb6Accepted(t, server, userID, dealID)
-		receiptID := reb6Receipt(t, server, userID, fmt.Sprintf("reb6-same-%d", round), product)
+		receiptID := reb6Receipt(t, server, userID, fmt.Sprintf("reb6-same-%d", round), "Sir Kensingtons "+product)
 
 		var total int64
 		hammer(t, 8, func(int) {
@@ -172,7 +175,7 @@ func TestREB6_SwapsVerifiedNotOverwritten(t *testing.T) {
 	_, userID := loginUser(t, server, "+15550600004")
 	dealA := reb6Deal(t, server, "Sir Kensingtons", "Organic Ketchup")
 	reb6Accepted(t, server, userID, dealA)
-	receiptID := reb6Receipt(t, server, userID, "reb6-sv", "Organic Ketchup", "Grain Free Tortilla Chips")
+	receiptID := reb6Receipt(t, server, userID, "reb6-sv", "Sir Kensingtons Organic Ketchup", "Siete Grain Free Tortilla Chips")
 
 	if got := server.verifySwapPurchases(userID, int(receiptID)); got != 1 {
 		t.Fatalf("verify A: got %d, want 1", got)
@@ -206,12 +209,18 @@ func TestREB6_EmptyOfferFieldDoesNotMatchEveryLine(t *testing.T) {
 		t.Errorf("verified claims: got %d, want 0", n)
 	}
 
-	// Empty product, real brand: the brand still matches.
+	// Empty product, real brand: a brand-only line goes to the shopper's
+	// review and is not verified on its own (PR 160, owner decision 2026-12-13).
 	deal2 := reb6Deal(t, server, "Siete", "")
 	reb6Accepted(t, server, userID, deal2)
 	r2 := reb6Receipt(t, server, userID, "reb6-empty-2", "Siete Tortilla Chips")
-	if got := server.verifySwapPurchases(userID, int(r2)); got != 1 {
-		t.Errorf("brand match with empty product: got %d, want 1", got)
+	if got := server.verifySwapPurchases(userID, int(r2)); got != 0 {
+		t.Errorf("brand match with empty product verified on its own: got %d, want 0", got)
+	}
+	var flagged int
+	server.db.QueryRow("SELECT COUNT(*) FROM receipt_line_items WHERE receipt_id = ? AND review_swap_event_id IS NOT NULL", r2).Scan(&flagged)
+	if flagged != 1 {
+		t.Errorf("brand-only line flagged for review: got %d, want 1", flagged)
 	}
 }
 
@@ -234,7 +243,7 @@ func TestREB6_OneLineProvesOneSwap(t *testing.T) {
 
 	// A second line proves the second swap.
 	if _, err := server.db.Exec(`INSERT INTO receipt_line_items (receipt_id, raw_text, price_cents, quantity, matched_name, confidence)
-		VALUES (?, 'ACME SHMP', 599, 1, 'Acme Shampoo', 'high')`, receiptID); err != nil {
+		VALUES (?, 'ACME SHAMPOO', 599, 1, 'Acme Shampoo', 'high')`, receiptID); err != nil {
 		t.Fatal(err)
 	}
 	if got := server.verifySwapPurchases(userID, int(receiptID)); got != 1 {
@@ -266,7 +275,7 @@ func TestREB6_VerifyIgnoresAnotherUsersReceipt(t *testing.T) {
 	_, userB := loginUser(t, server, "+15550600009")
 	dealID := reb6Deal(t, server, "Sir Kensingtons", "Organic Ketchup")
 	eventB := reb6Accepted(t, server, userB, dealID)
-	receiptA := reb6Receipt(t, server, userA, "reb6-cross", "Organic Ketchup")
+	receiptA := reb6Receipt(t, server, userA, "reb6-cross", "Sir Kensingtons Organic Ketchup")
 
 	if got := server.verifySwapPurchases(userB, int(receiptA)); got != 0 {
 		t.Errorf("user B verified with user A's receipt: got %d, want 0", got)
@@ -338,7 +347,7 @@ func TestREB6_ConcurrentReceiptScanStoresOne(t *testing.T) {
 	}
 	runs := reb6Enhancer(server)
 
-	body := map[string]interface{}{"text": "", "is_receipt": true, "images": []string{"reb6-same-receipt-image"}}
+	body := map[string]interface{}{"text": "", "is_receipt": true, "images": []string{testReceiptImage("reb6-same-receipt-image")}}
 	const n = 3 // the daily receipt limit
 	codes := make([]int, n)
 	actions := make([]string, n)

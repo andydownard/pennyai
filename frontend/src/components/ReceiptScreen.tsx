@@ -6,10 +6,14 @@ import { type ReceiptSummary, type ReceiptLineItem } from '../types'
 
 interface ReceiptScreenProps {
   onSnapReceipt: () => void
+  /** A receipt to open on arrival (Home's "needs your OK" link). */
+  openReceiptId?: number
+  /** Called once that link has been used, so a later visit opens the list. */
+  onOpenReceiptUsed?: () => void
   hasAcceptedSwaps?: boolean
 }
 
-export function ReceiptScreen({ onSnapReceipt, hasAcceptedSwaps = true }: ReceiptScreenProps) {
+export function ReceiptScreen({ onSnapReceipt, hasAcceptedSwaps = true, openReceiptId, onOpenReceiptUsed }: ReceiptScreenProps) {
   const [receipts, setReceipts] = useState<ReceiptSummary[]>([])
   const [loading, setLoading] = useState(true)
   const [selectedReceipt, setSelectedReceipt] = useState<ReceiptSummary | null>(null)
@@ -42,7 +46,10 @@ export function ReceiptScreen({ onSnapReceipt, hasAcceptedSwaps = true }: Receip
     const result = await fetchAPI('/api/receipts')
     if (Array.isArray(result)) {
       setReceipts(result as ReceiptSummary[])
+      const wanted = openReceiptId ? (result as ReceiptSummary[]).find(r => r.id === openReceiptId) : undefined
+      if (wanted) openReceipt(wanted)
     }
+    if (openReceiptId) onOpenReceiptUsed?.()
     setLoading(false)
   }
 
@@ -173,10 +180,12 @@ export function ReceiptScreen({ onSnapReceipt, hasAcceptedSwaps = true }: Receip
             border: '1px solid color-mix(in srgb, var(--warning) 30%, transparent)', marginBottom: '12px',
           }}>
             <div style={{ fontFamily: FONT, fontSize: FONT_SM, fontWeight: 600, color: 'var(--warning)', marginBottom: '8px' }}>
-              Help Penny learn
+              Is this what you bought?
             </div>
             <div style={{ fontFamily: FONT, fontSize: FONT_XS, color: 'var(--text)', lineHeight: '1.5', marginBottom: '12px' }}>
-              I found {lowConfidenceItems.length} item{lowConfidenceItems.length !== 1 ? 's' : ''} I'm not sure about. {lowConfidenceItems.length === 1 ? 'Did I get it right?' : 'Did I get them right?'}
+              {lowConfidenceItems.length === 1
+                ? "I couldn't read one line clearly. Tap Yes if it's the item shown, or No if it isn't."
+                : `I couldn't read ${lowConfidenceItems.length} lines clearly. For each, tap Yes if it's the item shown, or No if it isn't.`}
             </div>
             {lowConfidenceItems.map(item => (
               <div key={item.id} style={{

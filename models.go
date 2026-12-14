@@ -154,6 +154,11 @@ type ParseResponse struct {
 	SwapCreditsCents     int                   `json:"swap_credits_cents,omitempty"`
 	ReceiptBy            string                `json:"receipt_by,omitempty"` // swap accept: when the receipt must be in (RFC 3339)
 	DuplicateWarnings    []DuplicateWarning    `json:"duplicate_warnings,omitempty"`
+	// Receipt and trip results (build requirement 5). A replayed receipt
+	// carries the stored receipt's id, trip and verified swap count.
+	ReceiptID     int `json:"receipt_id,omitempty"`
+	TripID        int `json:"trip_id,omitempty"`
+	SwapsVerified int `json:"swaps_verified,omitempty"`
 }
 
 // DuplicateWarning indicates another household member recently added the same item.
@@ -346,6 +351,7 @@ type EarningTransaction struct {
 	State       string `json:"state"`
 	AvailableOn string `json:"available_on"` // checked: when it becomes available
 	ReceiptDue  string `json:"receipt_due"`  // needs_receipt: the receipt deadline, when one is enforced
+	ReviewReceiptID int `json:"review_receipt_id,omitempty"` // needs_ok: the receipt whose line waits for the shopper's OK
 	PaidAt      string `json:"paid_at"`      // paid: when the transfer was confirmed
 	SentTo      string `json:"sent_to"`      // sending/paid: the Venmo username
 	PayoutID    int64  `json:"payout_id"`
@@ -370,6 +376,15 @@ type EarningsResponse struct {
 	// NeedsReceiptCents is accepted swaps still waiting for a receipt (no
 	// receipt claim in yet). The receipt reminder uses only this.
 	NeedsReceiptCents int `json:"needs_receipt_cents"`
+	// NeedsOKCount is the lines on receipts the shopper sent that wait for
+	// their OK in the check-item review, for any open swap of theirs or a
+	// housemate's: the sender is the one who answers (PR 160 re-check item
+	// 8). NeedsOKReceiptID is the oldest such receipt, the one Home opens.
+	NeedsOKCount     int `json:"needs_ok_count"`
+	NeedsOKReceiptID int `json:"needs_ok_receipt_id,omitempty"`
+	// ReceiptsReading is true while a receipt the shopper sent is still
+	// being read; the app checks again until it is false.
+	ReceiptsReading bool `json:"receipts_reading"`
 	SendingCents      int                  `json:"sending_cents"`
 	VenmoUsername     string               `json:"venmo_username"`
 	CashoutEnabled    bool                 `json:"cashout_enabled"` // SHOPPER_CASHOUT_ENABLED=1
@@ -401,9 +416,13 @@ type ParseAndAddRequest struct {
 	SwapDealID     int      `json:"swap_deal_id"`
 	SwapItemID     int      `json:"swap_item_id"`
 	IsReceipt      bool     `json:"is_receipt"`
+	TripID         int      `json:"trip_id"` // the trip a receipt proves; 0 = the current one
 	DeclineReason  string   `json:"decline_reason"`
 	TimeToActionMs int      `json:"time_to_action_ms"`
 	WhyTapped      bool     `json:"why_tapped"`
+	// The shopper's UTC offset at accept, minutes east of UTC; nil when not
+	// sent (acceptOffsetMinutes).
+	TzOffsetMinutes *int `json:"tz_offset_minutes"`
 }
 
 type ListAddRequest struct {

@@ -1145,7 +1145,7 @@ func TestAccountPurge_After30DaysKeepsOnlyMoneyRecords(t *testing.T) {
 	// The kept receipt as read, a cheaper line that also matches the deal (a
 	// fully_free settlement prices from the cheapest), and settings and counters.
 	adExec(t, server, `UPDATE receipts SET store_name = 'Kroger', store_address = '12 Elm St', transaction_date = '2026-12-01',
-		subtotal_cents = 4210, tax_cents = 300, total_cents = 4510 WHERE id = ?`, keptReceipt)
+		transaction_time = '18:42', subtotal_cents = 4210, tax_cents = 300, total_cents = 4510 WHERE id = ?`, keptReceipt)
 	var pricedLine int
 	if err := server.db.QueryRow(`INSERT INTO receipt_line_items (receipt_id, raw_text, price_cents, matched_name, confidence)
 		VALUES (?, 'JUSTINS CLASSIC PB', 329, 'Justin''s Classic Peanut Butter', 'high') RETURNING id`, keptReceipt).Scan(&pricedLine); err != nil {
@@ -1250,7 +1250,7 @@ func TestAccountPurge_After30DaysKeepsOnlyMoneyRecords(t *testing.T) {
 		t.Errorf("kept receipt still holds %d lines, want only the 2 that proved the purchase", n)
 	}
 	if n := adCount(t, server, `SELECT COUNT(*) FROM receipts WHERE id = ? AND store_name = 'Kroger' AND transaction_date = '2026-12-01'
-		AND store_address = '' AND subtotal_cents = 0 AND tax_cents = 0 AND total_cents = 0`, keptReceipt); n != 1 {
+		AND store_address = '' AND transaction_time = '' AND subtotal_cents = 0 AND tax_cents = 0 AND total_cents = 0`, keptReceipt); n != 1 {
 		t.Error("the kept receipt still holds more than its store and date")
 	}
 	// Brand reports count every offer, accept and decline: none is lost.

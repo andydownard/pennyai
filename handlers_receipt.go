@@ -7,6 +7,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -211,13 +212,33 @@ func (s *Server) handleReceiptConfirm(w http.ResponseWriter, r *http.Request) {
 	var storeName string
 	tx.QueryRow("SELECT store_name FROM receipts WHERE id = ?", receiptID).Scan(&storeName)
 
+	// Lock every line the request names in one statement, in id order, and
+	// work through them in that order: claim writing locks its lines in id
+	// order too (lockClaimParties), so two requests never wait on each other
+	// in a cycle (final review F).
+	sort.SliceStable(req.Confirmations, func(a, b int) bool {
+		return req.Confirmations[a].LineItemID < req.Confirmations[b].LineItemID
+	})
+	if len(req.Confirmations) > 0 {
+		lineIDs := make([]int, len(req.Confirmations))
+		for i, c := range req.Confirmations {
+			lineIDs[i] = c.LineItemID
+		}
+		in, args := inArgs(lineIDs)
+		if _, err := queryColumn[int](tx, "SELECT id FROM receipt_line_items WHERE receipt_id = ? AND id IN ("+in+") ORDER BY id FOR UPDATE",
+			append([]interface{}{receiptID}, args...)...); err != nil {
+			dbError(w, err, "Failed to confirm receipt")
+			return
+		}
+	}
+
 	confirmed := 0
 	for _, c := range req.Confirmations {
 		if c.Confirmed {
 			// Promote the server's own match, once. The conditional UPDATE is
 			// the idempotency guard: a replay, a line on another receipt, or a
 			// line with no server match affects zero rows.
-			res, err := tx.Exec(`UPDATE receipt_line_items SET confidence = 'high'
+			res, err := tx.Exec(`UPDATE receipt_line_items SET confidence = 'high', shopper_confirmed = 1
 				WHERE id = ? AND receipt_id = ? AND matched_name != '' AND confidence IN ('low','medium')`,
 				c.LineItemID, receiptID)
 			if err != nil {
@@ -232,12 +253,15 @@ func (s *Server) handleReceiptConfirm(w http.ResponseWriter, r *http.Request) {
 			// Feed the abbreviation database (the flywheel) with the server's
 			// values only, read from this receipt's own line.
 			var rawText, matchedName string
-			if err := tx.QueryRow("SELECT raw_text, matched_name FROM receipt_line_items WHERE id = ? AND receipt_id = ?",
-				c.LineItemID, receiptID).Scan(&rawText, &matchedName); err != nil {
+			var reviewEvent int
+			if err := tx.QueryRow("SELECT raw_text, matched_name, COALESCE(review_swap_event_id, 0) FROM receipt_line_items WHERE id = ? AND receipt_id = ?",
+				c.LineItemID, receiptID).Scan(&rawText, &matchedName, &reviewEvent); err != nil {
 				dbError(w, err, "Failed to confirm receipt")
 				return
 			}
-			if rawText != "" && matchedName != "" {
+			// A review label names a swap, not what the line abbreviates, so it
+			// never feeds the shared abbreviation table (Gemini item 4).
+			if rawText != "" && matchedName != "" && reviewEvent == 0 {
 				if _, err := tx.Exec(`INSERT INTO retailer_abbreviations (abbreviation, full_name, retailer, confirmations)
 					VALUES (?, ?, ?, 1)
 					ON CONFLICT(abbreviation, retailer) DO UPDATE SET confirmations = retailer_abbreviations.confirmations + 1`,
@@ -247,8 +271,33 @@ func (s *Server) handleReceiptConfirm(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 		} else {
+			// A line that proves a settled claim keeps its proof: the money
+			// already moved on it. A claim not yet settled is withdrawn with
+			// the line, so no later sweep settles from a rejected line.
+			// Lock the line first: claim writing and settlement lock it too,
+			// so a rejection and a payment on one line never interleave.
+			var lockedLine int
+			if err := tx.QueryRow("SELECT id FROM receipt_line_items WHERE id = ? AND receipt_id = ? FOR UPDATE",
+				c.LineItemID, receiptID).Scan(&lockedLine); err != nil {
+				continue
+			}
+			var settled int
+			if err := tx.QueryRow(`SELECT COUNT(*) FROM swap_claims sc WHERE sc.line_item_id = ? AND sc.receipt_id = ?
+				AND sc.status = 'verified' AND NOT EXISTS (SELECT 1 FROM swap_rebates sr
+				  WHERE sr.swap_event_id = sc.swap_event_id AND sr.status = 'pending_purchase')`, c.LineItemID, receiptID).Scan(&settled); err != nil {
+				dbError(w, err, "Failed to confirm receipt")
+				return
+			}
+			if settled > 0 {
+				continue
+			}
+			if _, err := tx.Exec(`UPDATE swap_claims SET status = 'rejected'
+				WHERE line_item_id = ? AND receipt_id = ? AND status = 'verified'`, c.LineItemID, receiptID); err != nil {
+				dbError(w, err, "Failed to confirm receipt")
+				return
+			}
 			// Clear the match
-			if _, err := tx.Exec("UPDATE receipt_line_items SET matched_item_id = NULL, matched_name = '', confidence = 'rejected' WHERE id = ? AND receipt_id = ?",
+			if _, err := tx.Exec("UPDATE receipt_line_items SET matched_item_id = NULL, matched_name = '', confidence = 'rejected', shopper_confirmed = 0 WHERE id = ? AND receipt_id = ?",
 				c.LineItemID, receiptID); err != nil {
 				dbError(w, err, "Failed to confirm receipt")
 				return
@@ -279,111 +328,94 @@ func (s *Server) handleReceiptConfirm(w http.ResponseWriter, r *http.Request) {
 // SWAP PURCHASE VERIFICATION
 // =============================================================================
 
-// verifySwapPurchases writes a verified swap claim for each of userID's
-// accepted, unverified swaps that a confirmed line on userID's own receipt
-// names, and returns how many claims it wrote. Storage picks the winner (REB-6):
-// idx_swap_claims_one_verified allows one verified claim per swap event and
-// idx_swap_claims_one_per_line one per receipt line, so a replay, a second
-// receipt, or a concurrent auto-verify and confirm write nothing more.
-func (s *Server) verifySwapPurchases(userID string, receiptID int) int {
-	// Find accepted swaps for this user that haven't been verified yet
-	rows, err := s.db.Query(`
-		SELECT se.id, se.deal_id, bd.offer_brand, bd.offer_product
-		FROM swap_events se
-		JOIN brand_deals bd ON se.deal_id = bd.id
-		WHERE se.user_id = ? AND se.action = 'accepted'
-		AND NOT EXISTS (SELECT 1 FROM swap_claims sc WHERE sc.swap_event_id = se.id AND sc.status = 'verified')
-		ORDER BY se.id`,
-		userID)
+// verifySwapPurchases writes a verified swap claim for each acceptance that a
+// line on scannerID's receipt proves, and returns how many claims it wrote.
+// The acceptances are the receipt's trip's (claimableSwaps); each claim is
+// written for the acceptance's rebate owner. A line proves an acceptance only
+// when brand, product, pack size, store and date match (matchSwapLine); a
+// line that is only probably right is flagged for the shopper's check-item
+// review and verifies nothing until the shopper confirms it. Each claim gets
+// its own positive-priced line, most specific product first (release review
+// item 1), so ProvenLine prices every rebate from its own line.
+//
+// Storage picks the winner (REB-6): idx_swap_claims_one_verified allows one
+// verified claim per acceptance and idx_swap_claims_one_per_line one per
+// line, so a replay, a second receipt, or a concurrent verify writes nothing
+// more; a BOGO's further units are reserved in the claim's transaction
+// (recordVerifiedClaim). A claim is written unsettled and settled after
+// (release review item 6), so a failure between the two leaves retry work,
+// never a stranded claim.
+func (s *Server) verifySwapPurchases(scannerID string, receiptID int) int {
+	swaps, err := claimableSwaps(s.db, receiptID, scannerID)
 	if err != nil {
-		return 0
-	}
-	defer rows.Close()
-
-	type pendingSwap struct {
-		eventID      int
-		dealID       int
-		offerBrand   string
-		offerProduct string
-	}
-	var pending []pendingSwap
-	for rows.Next() {
-		var ps pendingSwap
-		if err := rows.Scan(&ps.eventID, &ps.dealID, &ps.offerBrand, &ps.offerProduct); err != nil {
-			return 0
-		}
-		pending = append(pending, ps)
-	}
-	if rows.Err() != nil || len(pending) == 0 {
+		log.Printf("[receipt] loading claimable swaps for receipt %d failed: %v", receiptID, err)
 		return 0
 	}
 
-	// Confirmed lines on this user's own receipt that no verified claim has
-	// used yet.
-	lineRows, err := s.db.Query(`
-		SELECT rli.id, rli.matched_name FROM receipt_line_items rli
-		JOIN receipts r ON r.id = rli.receipt_id AND r.user_id = ?
-		WHERE rli.receipt_id = ? AND rli.confidence IN ('high', 'medium') AND rli.matched_name != ''
-		  AND NOT EXISTS (SELECT 1 FROM swap_claims sc WHERE sc.line_item_id = rli.id AND sc.status = 'verified')
-		ORDER BY rli.id`,
-		userID, receiptID)
-	if err != nil {
+	var rc receiptFacts
+	if err := s.db.QueryRow("SELECT store_name, transaction_date, transaction_time, total_cents FROM receipts WHERE id = ? AND user_id = ?",
+		receiptID, scannerID).Scan(&rc.StoreName, &rc.TransactionDate, &rc.TransactionTime, &rc.TotalCents); err != nil {
 		return 0
 	}
-	defer lineRows.Close()
-
-	type receiptLine struct {
-		id   int
-		name string
-	}
-	var lines []receiptLine
-	for lineRows.Next() {
-		var l receiptLine
-		if err := lineRows.Scan(&l.id, &l.name); err != nil {
-			return 0
-		}
-		l.name = strings.ToLower(l.name)
-		lines = append(lines, l)
-	}
-	if lineRows.Err() != nil {
+	// Brands the app knows: a line naming another one is never proof, so
+	// nothing is proven without them.
+	if rc.KnownBrands, err = queryColumn[string](s.db, "SELECT name FROM brands"); err != nil {
+		log.Printf("[receipt] loading brands for receipt %d failed: %v", receiptID, err)
 		return 0
 	}
 
-	used := map[int]bool{}
 	verified := 0
-	var claimedEvents []int
-	for _, ps := range pending {
-		// An empty brand or product matches nothing: strings.Contains(x, "")
-		// is true for every line.
-		productLower := strings.ToLower(strings.TrimSpace(ps.offerProduct))
-		brandLower := strings.ToLower(strings.TrimSpace(ps.offerBrand))
-		for _, line := range lines {
-			if used[line.id] {
-				continue
+	var claimed []swapCandidate
+	if len(swaps) > 0 {
+		// Lines on this receipt that the shopper has not rejected and that no
+		// verified claim has used, as its line or a further unit.
+		lineRows, err := s.db.Query(`
+			SELECT rli.id, rli.price_cents, rli.quantity, rli.raw_text, rli.matched_name, rli.shopper_confirmed, COALESCE(rli.review_swap_event_id, 0)
+			FROM receipt_line_items rli
+			WHERE rli.receipt_id = ? AND rli.confidence <> 'rejected' AND NOT `+lineSpentSQL("rli")+`
+			ORDER BY rli.id`, receiptID)
+		if err != nil {
+			return 0
+		}
+		var lines []lineCandidate
+		for lineRows.Next() {
+			var l lineCandidate
+			var confirmed int
+			if err := lineRows.Scan(&l.ID, &l.PriceCents, &l.Quantity, &l.RawText, &l.MatchedName, &confirmed, &l.ReviewEventID); err != nil {
+				lineRows.Close()
+				return 0
 			}
-			if !(productLower != "" && strings.Contains(line.name, productLower)) &&
-				!(brandLower != "" && strings.Contains(line.name, brandLower)) {
-				continue
-			}
-			// Create a swap claim with 30-day payout hold. A conflict means a
-			// concurrent verify already claimed this swap or this line.
+			l.ShopperConfirmed = confirmed == 1
+			lines = append(lines, l)
+		}
+		lineRows.Close()
+
+		proven, review := assignLines(swaps, lines, rc)
+		for _, a := range proven {
 			payoutHeldUntil := time.Now().Add(30 * 24 * time.Hour).UTC().Format("2006-01-02 15:04:05")
-			// The ledger writes the claim and settles the brand's hold in
-			// one transaction (brand_ledger.go).
-			n, err := s.recordVerifiedClaim(receiptID, ps.eventID, ps.dealID, userID, payoutHeldUntil, line.id)
+			// The ledger writes the claim and, for a swap that is not
+			// fully_free, settles the brand's hold in one transaction
+			// (brand_ledger.go). The claim goes to the rebate owner.
+			n, err := s.recordVerifiedClaim(receiptID, a.swap.EventID, a.swap.DealID, a.swap.OwnerID, payoutHeldUntil, a.line.ID, a.units)
 			if err != nil {
 				log.Printf("[receipt] swap claim insert failed for receipt %d: %v", receiptID, err)
-				break
-			}
-			if n != 1 {
-				// Either this swap is now verified elsewhere (every further
-				// line conflicts too) or this line was taken: try the next.
 				continue
 			}
-			used[line.id] = true
+			if n != 1 {
+				// A concurrent verify took this acceptance or one of its
+				// lines, or the receipt arrived before the acceptance.
+				continue
+			}
 			verified++
-			claimedEvents = append(claimedEvents, ps.eventID)
-			break
+			claimed = append(claimed, a.swap)
+		}
+		for _, a := range review {
+			label := strings.TrimSpace(strings.Join([]string{a.swap.Brand, a.swap.Product, a.swap.Size}, " "))
+			if _, err := s.db.Exec(`UPDATE receipt_line_items SET confidence = 'low', matched_name = ?, review_swap_event_id = ?
+				WHERE id = ? AND receipt_id = ? AND review_swap_event_id IS NULL AND shopper_confirmed = 0 AND confidence <> 'rejected'`,
+				label, a.swap.EventID, a.line.ID, receiptID); err != nil {
+				log.Printf("[receipt] flagging line %d for review failed: %v", a.line.ID, err)
+			}
 		}
 	}
 
@@ -391,22 +423,24 @@ func (s *Server) verifySwapPurchases(userID string, receiptID int) int {
 		// Count every verified claim on the receipt, not just this run's.
 		s.db.Exec(`UPDATE receipts SET swaps_verified = (SELECT COUNT(*) FROM swap_claims WHERE receipt_id = ? AND status = 'verified')
 			WHERE id = ?`, receiptID, receiptID)
-		log.Printf("[receipt] verified %d swap purchases for user %s via receipt %d", verified, userID, receiptID)
+		log.Printf("[receipt] verified %d swap purchases via receipt %d", verified, receiptID)
 	}
 
-	// PANEL-C A0: a claim just written for a fully_free swap verifies that
-	// swap's pending rebate here, in the same job; the client triggers
-	// nothing. Only userID's own rebate for the claimed event is touched.
-	for _, eventID := range claimedEvents {
-		s.onSwapPurchaseProven(userID, eventID)
+	// PANEL-C A0: each claim just written is settled here, in the same job,
+	// through the ledger (onSwapPurchaseProven); its retry sweep
+	// (retryProvenSettlements) finishes any settlement a failure interrupted.
+	// The client triggers nothing.
+	for _, sw := range claimed {
+		s.onSwapPurchaseProven(sw.OwnerID, sw.EventID)
 	}
-
 	return verified
 }
 
 // verifyFullyFreeRebatesForEvent runs the fully_free verification for userID's
 // pending_purchase rebate on swapEventID, if there is one. Verifying makes the
-// rebate payable only through the admin payout rules; it sends nothing.
+// rebate payable only through the admin payout rules; it sends nothing. A
+// rebate it cannot read stays pending_purchase, so the ledger's retry sweep
+// tries it again.
 func (s *Server) verifyFullyFreeRebatesForEvent(userID string, swapEventID int) {
 	rows, err := s.db.Query(
 		`SELECT sr.id FROM swap_rebates sr JOIN brand_deals bd ON bd.id = sr.deal_id
@@ -419,9 +453,14 @@ func (s *Server) verifyFullyFreeRebatesForEvent(userID string, swapEventID int) 
 	var ids []int
 	for rows.Next() {
 		var id int
-		if rows.Scan(&id) == nil {
-			ids = append(ids, id)
+		if err := rows.Scan(&id); err != nil {
+			log.Printf("[receipt] fully_free rebate scan for swap event %d failed: %v", swapEventID, err)
+			continue
 		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		log.Printf("[receipt] fully_free rebate iteration for swap event %d failed: %v", swapEventID, err)
 	}
 	rows.Close()
 	for _, id := range ids {
@@ -498,9 +537,9 @@ func (s *Server) processReceiptEnhanced(userID string, receiptID int, matchedNam
 	structured := s.extractReceiptStructure(images)
 	if structured != nil {
 		// Update receipt with structured data
-		s.db.Exec(`UPDATE receipts SET store_name = ?, store_address = ?, transaction_date = ?,
+		s.db.Exec(`UPDATE receipts SET store_name = ?, store_address = ?, transaction_date = ?, transaction_time = ?,
 			subtotal_cents = ?, tax_cents = ?, total_cents = ? WHERE id = ?`,
-			structured.StoreName, structured.StoreAddress, structured.TransactionDate,
+			structured.StoreName, structured.StoreAddress, structured.TransactionDate, structured.TransactionTime,
 			structured.SubtotalCents, structured.TaxCents, structured.TotalCents, receiptID)
 
 		// Store line items
@@ -541,7 +580,8 @@ func (s *Server) processReceiptEnhanced(userID string, receiptID int, matchedNam
 type receiptStructure struct {
 	StoreName       string            `json:"store_name"`
 	StoreAddress    string            `json:"store_address"`
-	TransactionDate string            `json:"transaction_date"`
+	TransactionDate string            `json:"transaction_date"` // canonical YYYY-MM-DD or ""
+	TransactionTime string            `json:"transaction_time"` // canonical HH:MM or ""
 	SubtotalCents   int               `json:"subtotal_cents"`
 	TaxCents        int               `json:"tax_cents"`
 	TotalCents      int               `json:"total_cents"`
@@ -562,6 +602,7 @@ Return ONLY a JSON object with this exact structure:
   "store_name": "Store Name",
   "store_address": "123 Main St, City, State",
   "transaction_date": "2026-03-07",
+  "transaction_time": "18:42",
   "subtotal_cents": 2499,
   "tax_cents": 200,
   "total_cents": 2699,
@@ -576,6 +617,7 @@ Rules:
 - quantity defaults to 1 unless specified on the receipt
 - raw_text should be EXACTLY as printed on the receipt
 - transaction_date in YYYY-MM-DD format
+- transaction_time is the purchase time printed on the receipt, 24-hour HH:MM; empty string if none is printed
 - If you can't determine a value, use empty string or 0
 - Return ONLY the JSON, no markdown, no code fences` + injectionBoundaryNotice
 
@@ -628,7 +670,11 @@ Rules:
 		log.Printf("[receipt] structured extraction reply is not the expected JSON (%d bytes)", len(text))
 		return nil
 	}
-	// Sanitize extracted string fields
+	// Sanitize extracted string fields. The date and time are stored in one
+	// form or not at all, so two reads of one receipt name one purchase
+	// (purchaseIdentified, samePurchaseClaimedSQL; final review A).
+	result.TransactionDate = canonicalReceiptDate(result.TransactionDate)
+	result.TransactionTime = canonicalReceiptTime(result.TransactionTime)
 	result.StoreName = stripHTML(result.StoreName)
 	result.StoreAddress = stripHTML(result.StoreAddress)
 	if len(result.StoreName) > 200 {
