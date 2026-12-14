@@ -136,7 +136,7 @@ export function useSwapState(options: UseSwapStateOptions) {
         // The shopper's UTC offset (minutes east): a receipt proves the swap
         // only on or after this moment in their local date.
         body: JSON.stringify({
-          text: 'accept_swap', swap_deal_id: dealId, swap_item_id: itemId, tz_offset_minutes: -new Date().getTimezoneOffset(),
+          text: 'accept_swap', swap_deal_id: dealId, swap_item_id: itemId, tz_offset_minutes: 0 - new Date().getTimezoneOffset(), // 0 - x, never -0 (UTC)
         }),
       })
       if (res.status === 401) { optRef.current.handleSessionExpired(); return }

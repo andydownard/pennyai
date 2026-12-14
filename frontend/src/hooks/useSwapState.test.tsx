@@ -80,7 +80,7 @@ describe('brand swap accept', () => {
     // The shopper's UTC offset at accept: a receipt proves the swap only on or
     // after the acceptance in their local date (owner decision 2026-12-14).
     expect(JSON.parse(init.body)).toEqual({
-      text: 'accept_swap', swap_deal_id: 7, swap_item_id: 2, tz_offset_minutes: -new Date().getTimezoneOffset(),
+      text: 'accept_swap', swap_deal_id: 7, swap_item_id: 2, tz_offset_minutes: 0 - new Date().getTimezoneOffset(),
     })
     expect(Object.keys(result.current.swapsByItemId)).toEqual(['3'])
     expect(opts.typePennyHome).toHaveBeenCalledTimes(1)
