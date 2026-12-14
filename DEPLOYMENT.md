@@ -209,7 +209,10 @@ EMAIL_WEBHOOK_SECRET=
 # Stripe (brand deposits). Set both or neither. Without STRIPE_SECRET_KEY,
 # POST /brand/deposit answers 503; without STRIPE_WEBHOOK_SECRET, the
 # webhook answers 503 and paid deposits are not credited (the boot log warns
-# when only the secret key is set).
+# when only the secret key is set). The webhook endpoint in Stripe must send
+# payment_intent.succeeded, charge.refunded and charge.dispute.created: a
+# refund or chargeback takes the deposit back out of the brand's funds and
+# pauses its deals (SECURITY.md).
 STRIPE_SECRET_KEY=
 STRIPE_WEBHOOK_SECRET=
 

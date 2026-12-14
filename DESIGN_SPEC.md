@@ -64,7 +64,7 @@ Loading a saved or shared list never raises the quantity of an item already unch
 
 ### Shared list link
 
-The public view (`/shared/<code>`) is read-only for everyone (FIX_LIST row 6, 2026-12-13). It shows a frozen copy of the list made when it was shared (`shared_links.snapshot_json`), never the live list, and it never carries a household invite, so "Join This List" no longer appears. Joining a household is only through Share List's invite (`/join/<code>`). Links made before the copy existed show "This link has expired".
+The public view (`/shared/<code>`) is read-only for everyone (FIX_LIST row 6, 2026-12-13). It shows a frozen copy of the list made when it was shared (`shared_links.snapshot_json`), never the live list, and it never carries a household invite, so "Join This List" no longer appears. Joining a household is only through Share List's invite (`/join/<code>`). Links made before the copy existed show "This link has expired". A saved list's link works the same way (security review 2026-12-14): a frozen copy of that saved list, which "copy" and "add to my list" also use, and the link expires when the person who shared it leaves the household.
 
 After a join, Penny says "Welcome aboard, <name>! You're all sharing one list now." When the joiner has no name, she says "Welcome to the household! You're all sharing one list now." (`handlers_social.go`).
 

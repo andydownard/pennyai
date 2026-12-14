@@ -182,10 +182,15 @@ func detachFromHousehold(tx dbExecer, userID string) error {
 	}
 	// The leaver's open invites die with the membership: nobody may join a
 	// household through someone who has left it.
-	_, err := tx.Exec(
+	if _, err := tx.Exec(
 		"UPDATE invites SET expires_at = CURRENT_TIMESTAMP WHERE created_by = ? AND used_by IS NULL AND expires_at > CURRENT_TIMESTAMP",
 		userID,
-	)
+	); err != nil {
+		return err
+	}
+	// So do the leaver's share links, list and saved list alike: each holds
+	// a copy of the household's items (security review 2026-12-14).
+	_, err := tx.Exec("UPDATE shared_links SET expires_at = CURRENT_TIMESTAMP WHERE user_id = ? AND expires_at > CURRENT_TIMESTAMP", userID)
 	return err
 }
 

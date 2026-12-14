@@ -245,8 +245,8 @@ func TestAcceptLockOrder_S1_RealAcceptHandler(t *testing.T) {
 }
 
 // Real handlers on both sides: the accept and the decline_swap request, while
-// another household's accept holds the deal row. The decline handler drops
-// its INSERT error, so a lost decline shows as a missing 'declined' row.
+// another household's accept holds the deal row. A lost decline shows as a
+// missing 'declined' row.
 func TestAcceptLockOrder_S1_RealAcceptAndDeclineHandlers(t *testing.T) {
 	for round := 0; round < 3; round++ {
 		server := newTestServer(t)
@@ -279,7 +279,7 @@ func TestAcceptLockOrder_S1_RealAcceptAndDeclineHandlers(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			rr := doRequest(server.handleParseAndAdd, "POST", "/api/list/parse",
-				map[string]interface{}{"text": "decline_swap", "swap_deal_id": deal, "swap_item_id": item, "decline_reason": "not_interested"}, cookies)
+				map[string]interface{}{"text": "decline_swap", "swap_deal_id": deal, "swap_item_id": item, "decline_reason": "other"}, cookies)
 			declineCode = rr.Code
 		}()
 		time.Sleep(300 * time.Millisecond)

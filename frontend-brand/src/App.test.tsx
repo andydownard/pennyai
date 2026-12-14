@@ -681,3 +681,19 @@ describe('Create a deal', () => {
     expect(sent('POST', '/brand/deals')).toHaveLength(0)
   })
 })
+
+// =============================================================================
+// DASHBOARD WINDOW
+// =============================================================================
+
+// The server takes only these windows (security review 2026-12-14: arbitrary
+// windows let one day be subtracted out under the five-shopper floor).
+describe('Dashboard window', () => {
+  it('offers only 7, 30 and 90 days, and asks for nothing else', async () => {
+    await signIn()
+    expect(screen.queryByRole('button', { name: '14d' })).toBeNull()
+    for (const d of ['7d', '30d', '90d']) fireEvent.click(screen.getByRole('button', { name: d }))
+    await waitFor(() => expect(sent('GET', '/brand/dashboard').map(r => r.url.searchParams.get('days'))).toEqual(expect.arrayContaining(['7', '30', '90'])))
+    for (const r of sent('GET', '/brand/dashboard')) expect(['7', '30', '90']).toContain(r.url.searchParams.get('days'))
+  })
+})

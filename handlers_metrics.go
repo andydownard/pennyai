@@ -538,11 +538,12 @@ func (s *Server) handleCategoryAlerts(w http.ResponseWriter, r *http.Request) {
 		LEFT JOIN categories c ON c.id = ca.category_id
 	`
 
-	if isBrandRequest && brandUserID != "" {
-		// Only alerts about this brand's own deals. An alert names one brand and
-		// gives that brand's own rate, so a rival's alert, or a category-wide one
-		// that a single rival's volume can drive, is admin only (intel floor).
-		query += ` WHERE ca.brand <> '' AND (ca.brand, ca.category_id) IN (SELECT DISTINCT offer_brand, COALESCE(category_id, 0) FROM brand_deals WHERE brand_user_id = ?)`
+	if isBrandRequest {
+		// Only alerts keyed to this brand account: raised from its own live
+		// deals behind the five-shopper floor (processCategoryAlerts). The
+		// offer_brand a deal names is free text and grants nothing; a rival's
+		// alert, and a category-wide one, are admin only.
+		query += ` WHERE ca.brand_user_id = ?`
 		queryArgs = append(queryArgs, brandUserID)
 	}
 

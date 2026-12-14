@@ -152,10 +152,12 @@ func (r *statusRecorder) Flush() {
 // handler so the Rally sign-in widening is testable — and so the test can assert
 // byte-for-byte equality with these strings while the feature is off.
 const (
-	// Embed routes are framed by approved partner origins.
-	cspEmbedBase = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; connect-src 'self'; frame-src 'self'; frame-ancestors 'self' https://vibeflourishing.com https://vibeflourishing-production.up.railway.app https://deck.groflo.io https://deck.thrift.ly https://localhost:5173"
-	// Every other route.
-	cspAppBase = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; connect-src 'self' https://*.ingest.us.sentry.io https://us.i.posthog.com https://penny.rallytasks.com; frame-src 'self'; frame-ancestors 'self' https://penny.rallytasks.com; font-src 'self'"
+	// Embed routes are framed by the live pitch deck only. A host no service
+	// of ours serves (the deck.* hosts, localhost) could be taken by anyone,
+	// so it is never trusted to frame us (security review 2026-12-14).
+	cspEmbedBase = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; connect-src 'self'; frame-src 'self'; frame-ancestors 'self' https://vibeflourishing.com https://vibeflourishing-production.up.railway.app"
+	// Every other route: framed by nothing but the app itself.
+	cspAppBase = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; connect-src 'self' https://*.ingest.us.sentry.io https://us.i.posthog.com; frame-src 'self'; frame-ancestors 'self'; font-src 'self'"
 )
 
 // cspHeader returns the Content-Security-Policy for a path.
@@ -571,8 +573,8 @@ func main() {
 			return
 		}
 
-		// penny.rallytasks.com serves the consumer app directly (no redirect)
-		// app.groflo.io continues to work as-is
+		// Any other host gets the consumer app. Only groflo.rallytasks.com is
+		// attached today; the CSP trusts no other host to frame it.
 
 		// Brand portal: serve from static-brand/ for brand(s).* subdomain
 		host := r.Host
@@ -599,79 +601,9 @@ func main() {
 		})
 	})
 
-	// Wrap with panic recovery and request/response logging
-	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		defer func() {
-			if rv := recover(); rv != nil {
-				log.Printf("[panic] %s %s: %v", r.Method, r.URL.Path, rv)
-				sentry.CurrentHub().Recover(rv)
-				sentry.Flush(2 * time.Second)
-				http.Error(w, "Internal server error", http.StatusInternalServerError)
-			}
-		}()
-
-		// 301 redirect: legacy thrift.ly hosts → groflo.io. Catches existing
-		// SMS share links, email signatures, bookmarks, and search results
-		// that point at the old domain. Required for ≥12 months per panel R5
-		// (household continuity). Strip the port if present (Railway adds one).
-		host := r.Host
-		if i := strings.Index(host, ":"); i >= 0 {
-			host = host[:i]
-		}
-		var redirectHost string
-		switch host {
-		case "thrift.ly", "www.thrift.ly":
-			redirectHost = "groflo.io"
-		case "app.thrift.ly":
-			redirectHost = "app.groflo.io"
-		case "brand.thrift.ly", "brands.thrift.ly":
-			redirectHost = "brands.groflo.io"
-		case "deck.thrift.ly":
-			redirectHost = "deck.groflo.io"
-		}
-		if redirectHost != "" {
-			target := "https://" + redirectHost + r.URL.RequestURI()
-			log.Printf("[redirect] %s%s → %s", r.Host, r.URL.RequestURI(), target)
-			http.Redirect(w, r, target, http.StatusMovedPermanently)
-			return
-		}
-
-		// Security headers
-		w.Header().Set("X-Content-Type-Options", "nosniff")
-		w.Header().Set("Referrer-Policy", "strict-origin-when-cross-origin")
-
-		// Embed routes: allow framing by approved origins; all other routes: DENY
-		if strings.HasPrefix(r.URL.Path, "/embed") {
-			w.Header().Set("Content-Security-Policy", cspHeader(r.URL.Path))
-			// Dynamic CORS origin for approved embed hosts
-			origin := r.Header.Get("Origin")
-			allowedOrigins := map[string]bool{"https://vibeflourishing.com": true, "https://deck.groflo.io": true, "https://deck.thrift.ly": true}
-			if allowedOrigins[origin] {
-				w.Header().Set("Access-Control-Allow-Origin", origin)
-			} else {
-				w.Header().Set("Access-Control-Allow-Origin", "https://vibeflourishing.com")
-			}
-			w.Header().Set("Access-Control-Allow-Methods", "GET, OPTIONS")
-			w.Header().Set("Access-Control-Allow-Headers", "Content-Type")
-			// Handle CORS preflight
-			if r.Method == "OPTIONS" {
-				w.WriteHeader(http.StatusOK)
-				return
-			}
-		} else {
-			w.Header().Set("X-Frame-Options", "DENY")
-			w.Header().Set("Content-Security-Policy", cspHeader(r.URL.Path))
-		}
-		if server.config.SecureCookies {
-			w.Header().Set("Strict-Transport-Security", "max-age=63072000; includeSubDomains")
-		}
-		log.Printf("[req] %s %s (Content-Length: %d)", r.Method, r.URL.Path, r.ContentLength)
-		rec := &statusRecorder{ResponseWriter: w, statusCode: 200}
-		http.DefaultServeMux.ServeHTTP(rec, r)
-		if strings.HasPrefix(r.URL.Path, "/api/") {
-			log.Printf("[res] %s %s → %d", r.Method, r.URL.Path, rec.statusCode)
-		}
-	})
+	// Panic recovery, legacy-host redirects, security headers and request
+	// logging around every route (appHandler).
+	handler := server.appHandler(http.DefaultServeMux)
 
 	safeGo("warmLogoCache", server.warmLogoCache)
 
@@ -708,6 +640,107 @@ func main() {
 
 	log.Printf("Groflo is running on http://localhost:%s", cfg.Port)
 	log.Fatal(newHTTPServer(":"+cfg.Port, handler).ListenAndServe())
+}
+
+// newCrossSiteGuard refuses a browser's unsafe request (POST, PUT, PATCH,
+// DELETE) from another origin: a Sec-Fetch-Site other than same-origin or
+// none, or, without that header, an Origin whose host is not the request's
+// (net/http's CrossOriginProtection). The session cookie is SameSite=Lax and
+// every *.rallytasks.com app is the same site, so the cookie alone would let
+// a page on another Rally app act for the shopper. A request with neither
+// header is not a browser's and passes. The paths below are exempt: no
+// shopper's cookie authorises them (Stripe signs its webhook, SendGrid's
+// carries the secret, the unsubscribe link is signed, and the Clerk exchange
+// reads only a Bearer token).
+func newCrossSiteGuard() *http.CrossOriginProtection {
+	g := http.NewCrossOriginProtection()
+	for _, pattern := range []string{
+		"POST /brand/stripe-webhook",
+		"POST /api/email",
+		"/brand/unsubscribe",
+		"POST /auth/clerk/exchange",
+	} {
+		g.AddInsecureBypassPattern(pattern)
+	}
+	g.SetDenyHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		log.Printf("[csrf] refused %s %s (Sec-Fetch-Site %q, Origin %q)", r.Method, logPath(r.URL.Path), r.Header.Get("Sec-Fetch-Site"), r.Header.Get("Origin"))
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "Request refused."})
+	}))
+	return g
+}
+
+// appHandler wraps mux with what every request gets: panic recovery, the
+// legacy thrift.ly redirects, the security headers (CSP, framing, HSTS, the
+// /embed CORS answer), the cross-site guard and request logging. main serves
+// it; tests drive it.
+func (s *Server) appHandler(mux http.Handler) http.Handler {
+	mux = newCrossSiteGuard().Handler(mux)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer func() {
+			if rv := recover(); rv != nil {
+				log.Printf("[panic] %s %s: %v", r.Method, logPath(r.URL.Path), rv)
+				sentry.CurrentHub().Recover(rv)
+				sentry.Flush(2 * time.Second)
+				http.Error(w, "Internal server error", http.StatusInternalServerError)
+			}
+		}()
+
+		// 301 redirect: legacy thrift.ly hosts → groflo.io. Catches existing
+		// SMS share links, email signatures, bookmarks, and search results
+		// that point at the old domain. Required for ≥12 months per panel R5
+		// (household continuity). Strip the port if present (Railway adds one).
+		host := r.Host
+		if i := strings.Index(host, ":"); i >= 0 {
+			host = host[:i]
+		}
+		var redirectHost string
+		switch host {
+		case "thrift.ly", "www.thrift.ly":
+			redirectHost = "groflo.io"
+		case "app.thrift.ly":
+			redirectHost = "app.groflo.io"
+		case "brand.thrift.ly", "brands.thrift.ly":
+			redirectHost = "brands.groflo.io"
+		case "deck.thrift.ly":
+			redirectHost = "deck.groflo.io"
+		}
+		if redirectHost != "" {
+			target := "https://" + redirectHost + r.URL.RequestURI()
+			log.Printf("[redirect] %s%s → %s", r.Host, logPath(r.URL.Path), redirectHost) // never the query: it can carry a token
+			http.Redirect(w, r, target, http.StatusMovedPermanently)
+			return
+		}
+
+		// Security headers
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Referrer-Policy", "strict-origin-when-cross-origin")
+
+		// Embed routes: allow framing by approved origins; all other routes: DENY
+		if strings.HasPrefix(r.URL.Path, "/embed") {
+			w.Header().Set("Content-Security-Policy", cspHeader(r.URL.Path))
+			// CORS for the one embed host, the live pitch deck.
+			w.Header().Set("Access-Control-Allow-Origin", "https://vibeflourishing.com")
+			w.Header().Set("Access-Control-Allow-Methods", "GET, OPTIONS")
+			w.Header().Set("Access-Control-Allow-Headers", "Content-Type")
+			// Handle CORS preflight
+			if r.Method == "OPTIONS" {
+				w.WriteHeader(http.StatusOK)
+				return
+			}
+		} else {
+			w.Header().Set("X-Frame-Options", "DENY")
+			w.Header().Set("Content-Security-Policy", cspHeader(r.URL.Path))
+		}
+		if s.config.SecureCookies {
+			w.Header().Set("Strict-Transport-Security", "max-age=63072000; includeSubDomains")
+		}
+		log.Printf("[req] %s %s (Content-Length: %d)", r.Method, logPath(r.URL.Path), r.ContentLength)
+		rec := &statusRecorder{ResponseWriter: w, statusCode: 200}
+		mux.ServeHTTP(rec, r)
+		if strings.HasPrefix(r.URL.Path, "/api/") {
+			log.Printf("[res] %s %s → %d", r.Method, logPath(r.URL.Path), rec.statusCode)
+		}
+	})
 }
 
 // pruneLimiters drops stale entries from every rate-limiter map and from the

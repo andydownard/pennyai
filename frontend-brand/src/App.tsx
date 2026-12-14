@@ -874,7 +874,8 @@ export function App({ signedOutScreen, onSignedOut }: { signedOutScreen: Screen;
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
               <h1 style={h1Style}>Dashboard</h1>
               <div style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
-                {[7, 14, 30, 90].map(d => (
+                {/* The only windows the server takes (dashboardWindows): any other is refused. */}
+                {[7, 30, 90].map(d => (
                   <button key={d} onClick={() => setDashDays(d)} style={{
                     padding: '4px 10px', borderRadius: '6px', fontFamily: FONT, fontSize: '12px', fontWeight: 600,
                     cursor: 'pointer', border: `1px solid ${dashDays === d ? BRAND : BORDER}`,

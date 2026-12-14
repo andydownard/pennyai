@@ -218,6 +218,9 @@ func initBrandLedgerSchema(db dbExecer) {
 	// funded payment makes the shopper's rebate payable: Groflo never fronts
 	// brand money.
 	addColumnIfNotExists(db, "brand_transactions", "funded_at", "TIMESTAMPTZ DEFAULT NULL")
+	// On a deposit_reversed row: the part of a card refund or dispute the
+	// brand's available funds could not cover when it came back (owed).
+	addColumnIfNotExists(db, "brand_transactions", "shortfall_cents", "INTEGER NOT NULL DEFAULT 0")
 	// One deposit attempt per brand and idempotency key.
 	db.Exec(`CREATE TABLE IF NOT EXISTS brand_deposit_requests (
 		brand_user_id INTEGER NOT NULL,
@@ -392,15 +395,24 @@ func ledgerSettle(tx *PGTx, swapEventID, provenCents int, enforce bool) (ledgerO
 	return ledgerPaid, paid, nil
 }
 
+// netDepositSQL is what the brand_transactions row aliased a adds to the
+// brand's collected deposits: a deposit adds its amount, a card refund or
+// dispute of one (deposit_reversed) takes its amount back, and any other row
+// adds nothing (NULL). Every total of collected money sums it.
+func netDepositSQL(a string) string {
+	return "CASE " + a + ".type WHEN 'deposit' THEN " + a + ".amount_cents WHEN 'deposit_reversed' THEN -" + a + ".amount_cents END"
+}
+
 // markFundedRebates marks, inside q's transaction, every unfunded rebate_paid
 // row of the brand that its collected deposits now cover: deposits must cover
 // all fees first, then rebates in the order they were paid. Run after every
 // rebate payment and every deposit, so a rebate becomes payable as soon as
-// the brand's money for it has arrived.
+// the brand's money for it has arrived. Money a card refund or dispute took
+// back is not collected; a rebate funded before it stays funded.
 func markFundedRebates(q dbExecer, brandUserID int) error {
 	_, err := q.Exec(`UPDATE brand_transactions p SET funded_at = NOW()
 		WHERE p.brand_user_id = ? AND p.type = 'rebate_paid' AND p.funded_at IS NULL
-		  AND (SELECT COALESCE(SUM(d.amount_cents), 0) FROM brand_transactions d WHERE d.brand_user_id = p.brand_user_id AND d.type = 'deposit')
+		  AND (SELECT COALESCE(SUM(`+netDepositSQL("d")+`), 0) FROM brand_transactions d WHERE d.brand_user_id = p.brand_user_id)
 		   >= (SELECT COALESCE(SUM(f.amount_cents), 0) FROM brand_transactions f WHERE f.brand_user_id = p.brand_user_id AND f.type = 'swap_fee')
 		    + (SELECT COALESCE(SUM(e.amount_cents), 0) FROM brand_transactions e WHERE e.brand_user_id = p.brand_user_id AND e.type = 'rebate_paid'
 		         AND (e.id <= p.id OR e.funded_at IS NOT NULL))`,
@@ -685,9 +697,11 @@ func acceptedFullyFree(q dbExecer, swapEventID int) bool {
 }
 
 // brandFunding is a brand's (or one deal's) money. Available is the stored
-// balance, what an accept checks. Collected is what the brand deposited; owed
-// is what its fees and paid rebates exceed that by (collected from the next
-// deposit, fees first); unfunded rebates are not payable to shoppers yet.
+// balance, what an accept checks. Collected is what the brand deposited, less
+// what card refunds and disputes took back (netDepositSQL; those rows name no
+// deal, so a deal's own totals keep its deposits); owed is what its fees and
+// paid rebates exceed that by (collected from the next deposit, fees first);
+// unfunded rebates are not payable to shoppers yet.
 type brandFunding struct {
 	DepositedCents       int `json:"deposited_cents"`
 	CollectedCents       int `json:"collected_cents"`
@@ -716,7 +730,7 @@ func (s *Server) brandFundingTotals(brandUserID, dealID int) (brandFunding, erro
 	}
 	var f brandFunding
 	err := s.db.QueryRow(`SELECT
-		COALESCE(SUM(CASE WHEN h.type = 'deposit' THEN h.amount_cents END), 0),
+		COALESCE(SUM(`+netDepositSQL("h")+`), 0),
 		COALESCE(SUM(CASE WHEN h.type = 'swap_fee' THEN h.amount_cents END), 0),
 		COALESCE(SUM(CASE WHEN h.type = 'rebate_paid' THEN h.amount_cents END), 0),
 		COALESCE(SUM(CASE WHEN h.type = 'hold_release' THEN h.amount_cents END), 0),

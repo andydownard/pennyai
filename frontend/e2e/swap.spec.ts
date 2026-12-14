@@ -49,7 +49,7 @@ test.describe('Swap accept/decline API contract', () => {
     expect(body.error).toBeTruthy()
   })
 
-  test('decline swap with nonexistent deal still returns success', async ({ page }) => {
+  test('decline of a swap that was never offered is refused', async ({ page }) => {
     await addItemViaAPI(page, { name: 'Tomato Sauce', department: 'Pantry' })
 
     const session = await getSessionCookie(page)
@@ -60,7 +60,10 @@ test.describe('Swap accept/decline API contract', () => {
     const sauceItem = items.find(i => i.name === 'Tomato Sauce')
     expect(sauceItem).toBeTruthy()
 
-    // Decline always succeeds (logs event + increments suppression)
+    // A decline needs a live offer to this shopper on this item, as accept
+    // does (security review 2026-12-14): otherwise anyone could write declines
+    // into any brand's numbers. The app drops the card first and ignores the
+    // answer, so a refusal shows nothing to the shopper.
     const res = await page.request.post('/api/list/parse', {
       data: {
         text: 'decline_swap',
@@ -70,10 +73,9 @@ test.describe('Swap accept/decline API contract', () => {
       headers: { 'Content-Type': 'application/json', Cookie: `session=${session}` },
     })
 
-    expect(res.status()).toBe(201)
+    expect(res.status()).toBe(400)
     const body = await res.json()
-    expect(body.action).toBe('swap_declined')
-    expect(body.message).toContain('keeping your original')
+    expect(body.error).toBe('Deal no longer available')
   })
 
   test('decline does not modify the list item', async ({ page }) => {

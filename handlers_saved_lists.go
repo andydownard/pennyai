@@ -1,14 +1,12 @@
 package main
 
 import (
-	"crypto/rand"
-	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"log"
 	"net/http"
 	"strconv"
 	"strings"
-	"time"
 )
 
 // =============================================================================
@@ -446,82 +444,72 @@ func (s *Server) handleSavedListMerge(w http.ResponseWriter, r *http.Request, id
 }
 
 // handleSavedListShare handles POST /api/saved-lists/{id}/share
-// Creates a shared link for a saved list (fork/copy model — not live-linked).
+// Creates a shared link to a copy of a saved list frozen now (fork/copy model
+// — not live-linked), under the same rules as a list link (createShareLink).
 func (s *Server) handleSavedListShare(w http.ResponseWriter, r *http.Request, id int) {
 	session, ok := s.requireSession(w, r)
 	if !ok {
 		return
 	}
-	// A request that signed in just before its account was deleted makes no
-	// link.
-	if refuseDeletedAccount(w, s.db, session.UserID) {
-		return
-	}
-
 	if !s.requireSavedListAccess(w, session.UserID, id) {
 		return
 	}
-
-	// Generate 16-byte hex code
-	codeBytes := make([]byte, 16)
-	if _, err := rand.Read(codeBytes); err != nil {
-		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to generate share code"})
-		return
-	}
-	code := hex.EncodeToString(codeBytes)
-
-	// Insert shared link with 7-day expiry and saved_list_id
-	expiresAt := time.Now().Add(7 * 24 * time.Hour)
-	_, err := s.db.Exec(
-		"INSERT INTO shared_links (code, user_id, expires_at, saved_list_id) VALUES (?, ?, ?, ?)",
-		code, session.UserID, expiresAt, id,
-	)
-	if err != nil {
-		dbError(w, err, "Failed to create share link")
-		return
-	}
-
-	writeJSON(w, http.StatusCreated, map[string]interface{}{
-		"url":        "/shared/" + code,
-		"code":       code,
-		"expires_at": expiresAt.Format(time.RFC3339),
+	s.createShareLink(w, session.UserID, id, func(q dbExecer) (string, error) {
+		return savedListSnapshot(q, session.UserID, id)
 	})
 }
 
+// savedListSnapshot copies saved list listID, as the JSON a saved-list share
+// stores: its name, store and items, and the sharer's name. sql.ErrNoRows
+// when the list is not (or no longer) the household's of userID.
+func savedListSnapshot(q dbExecer, userID string, listID int) (string, error) {
+	snap, err := sharerSnapshot(q, userID)
+	if err != nil {
+		return "", err
+	}
+	owner, ownerArgs := liveHouseholdItemsSQL("user_id", userID)
+	if err := q.QueryRow("SELECT COALESCE(name, ''), COALESCE(store_name, '') FROM saved_lists WHERE id = ? AND "+owner,
+		append([]interface{}{listID}, ownerArgs...)...).Scan(&snap.ListName, &snap.StoreName); err != nil {
+		return "", err
+	}
+	rows, err := q.Query(`SELECT name, COALESCE(brand, ''), COALESCE(department, ''), COALESCE(quantity, 1), COALESCE(size, ''), COALESCE(notes, '')
+		FROM saved_list_items WHERE saved_list_id = ? ORDER BY id`, listID)
+	if err != nil {
+		return "", err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var item sharedItem
+		if err := rows.Scan(&item.Name, &item.Brand, &item.Department, &item.Quantity, &item.Size, &item.Notes); err != nil {
+			return "", err
+		}
+		snap.Items = append(snap.Items, item)
+	}
+	if err := rows.Err(); err != nil {
+		return "", err
+	}
+	b, err := json.Marshal(snap)
+	return string(b), err
+}
+
+// sharedItemData is a share's frozen items as saved-list item data.
+func sharedItemData(snap sharedSnapshot) []itemData {
+	items := make([]itemData, 0, len(snap.Items))
+	for _, si := range snap.Items {
+		items = append(items, itemData{Name: si.Name, Brand: si.Brand, Department: si.Department, Quantity: si.Quantity, Size: si.Size, Notes: si.Notes})
+	}
+	return items
+}
+
 // handleSharedSavedListCopy handles POST /api/shared/{code}/copy
-// Creates a personal copy of a shared saved list for the authenticated user.
-func (s *Server) handleSharedSavedListCopy(w http.ResponseWriter, r *http.Request, savedListID int, sharerUserID string) {
+// Creates a personal copy of a shared saved list for the authenticated user,
+// from the copy frozen when it was shared.
+func (s *Server) handleSharedSavedListCopy(w http.ResponseWriter, r *http.Request, snap sharedSnapshot) {
 	session, ok := s.requireSession(w, r)
 	if !ok {
 		return
 	}
-
-	// Get the original saved list name and store_name
-	var listName, storeName string
-	err := s.db.QueryRow("SELECT name, COALESCE(store_name, '') FROM saved_lists WHERE id = ?", savedListID).Scan(&listName, &storeName)
-	if err != nil {
-		writeNotFound(w, "Saved list not found")
-		return
-	}
-
-	// Get all items from the original saved list
-	rows, err := s.db.Query(
-		"SELECT name, brand, department, quantity, size, notes FROM saved_list_items WHERE saved_list_id = ?",
-		savedListID,
-	)
-	if err != nil {
-		dbError(w, err, "Failed to read saved list items")
-		return
-	}
-	var items []itemData
-	for rows.Next() {
-		var d itemData
-		if err := rows.Scan(&d.Name, &d.Brand, &d.Department, &d.Quantity, &d.Size, &d.Notes); err != nil {
-			continue
-		}
-		items = append(items, d)
-	}
-	rows.Close()
+	listName, storeName, items := snap.ListName, snap.StoreName, sharedItemData(snap)
 
 	// Create a new saved list owned by the recipient
 	tx, err := s.db.Begin()
@@ -560,35 +548,17 @@ func (s *Server) handleSharedSavedListCopy(w http.ResponseWriter, r *http.Reques
 }
 
 // handleSharedSavedListAddToList handles POST /api/shared/{code}/add-to-list
-// Merges items from a shared saved list into the authenticated user's active list.
-func (s *Server) handleSharedSavedListAddToList(w http.ResponseWriter, r *http.Request, savedListID int) {
+// Merges the items of a shared saved list, as frozen when it was shared, into
+// the authenticated user's active list.
+func (s *Server) handleSharedSavedListAddToList(w http.ResponseWriter, r *http.Request, snap sharedSnapshot) {
 	session, ok := s.requireSession(w, r)
 	if !ok {
 		return
 	}
 
-	// Get saved list items
-	rows, err := s.db.Query(
-		"SELECT name, brand, department, quantity, size, notes FROM saved_list_items WHERE saved_list_id = ?",
-		savedListID,
-	)
-	if err != nil {
-		dbError(w, err, "Failed to read saved list items")
-		return
-	}
-	var items []itemData
-	for rows.Next() {
-		var d itemData
-		if err := rows.Scan(&d.Name, &d.Brand, &d.Department, &d.Quantity, &d.Size, &d.Notes); err != nil {
-			continue
-		}
-		items = append(items, d)
-	}
-	rows.Close()
-
 	added := 0
 	alreadyOnList := 0
-	for _, si := range items {
+	for _, si := range sharedItemData(snap) {
 		siEmoji := inferItemEmoji(si.Name, si.Department)
 		// ensureListItem: an item already on the list keeps its quantity,
 		// matching the "already on list" count in the reply.
@@ -618,45 +588,4 @@ func (s *Server) handleSharedSavedListAddToList(w http.ResponseWriter, r *http.R
 		"already_on_list": alreadyOnList,
 		"message":         msg,
 	})
-}
-
-// getSavedListItems returns items for a saved list (used in shared view).
-func getSavedListItems(db *PGDB, savedListID int) ([]map[string]interface{}, error) {
-	rows, err := db.Query(
-		"SELECT name, COALESCE(brand, ''), COALESCE(department, ''), COALESCE(quantity, 1), COALESCE(size, ''), COALESCE(notes, '') FROM saved_list_items WHERE saved_list_id = ?",
-		savedListID,
-	)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	var items []map[string]interface{}
-	for rows.Next() {
-		var name, brand, department, size, notes string
-		var quantity int
-		if rows.Scan(&name, &brand, &department, &quantity, &size, &notes) == nil {
-			item := map[string]interface{}{
-				"name":     name,
-				"quantity": quantity,
-			}
-			if brand != "" {
-				item["brand"] = brand
-			}
-			if department != "" {
-				item["department"] = department
-			}
-			if size != "" {
-				item["size"] = size
-			}
-			if notes != "" {
-				item["notes"] = notes
-			}
-			items = append(items, item)
-		}
-	}
-	if items == nil {
-		items = []map[string]interface{}{}
-	}
-	return items, nil
 }

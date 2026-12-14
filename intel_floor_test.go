@@ -7,7 +7,8 @@ package main
 // deals only, the caller's own deals left out, and a number shown only when at
 // least minIntelBrands other brand accounts and minAggregateShoppers shoppers
 // stand behind it. A hidden number is 0 with its *_hidden flag set. Rank against
-// rival deals is exact only when the floor passes; otherwise only a band is given.
+// rival deals, and its band, are given only when the floor passes and the
+// caller's own rate shows (security review 2026-12-14).
 
 import (
 	"fmt"
@@ -103,13 +104,13 @@ func TestCompetitiveIntel_SingleRivalHidden(t *testing.T) {
 	server := newTestServer(t)
 	cookieA, _ := brandRegister(t, server, "if-ci1-a@brand.com", "password1234", "ACo")
 	cookieB, _ := brandRegister(t, server, "if-ci1-b@brand.com", "password1234", "BCo")
-	dealA := intelDeal(t, server, cookieA, "Milk", 10, 4)
+	dealA := intelDeal(t, server, cookieA, "Milk", 10, 5)
 	intelDeal(t, server, cookieB, "Milk", 8, 6)
 
 	body := intelGet(t, server.handleCompetitiveIntel, cookieA, "/brand/competitive-intel")
 	deal := competitiveDeal(t, body, dealA)
-	// The caller's own numbers are always there.
-	if deal["total_offered"].(float64) != 10 || deal["total_accepted"].(float64) != 4 {
+	// The caller's own numbers show with five shoppers behind them.
+	if deal["total_offered"].(float64) != 10 || deal["total_accepted"].(float64) != 5 {
 		t.Errorf("own totals: got %v offered, %v accepted", deal["total_offered"], deal["total_accepted"])
 	}
 	if deal["category_avg_rate"].(float64) != 0 || deal["category_avg_hidden"] != true {
@@ -118,8 +119,8 @@ func TestCompetitiveIntel_SingleRivalHidden(t *testing.T) {
 	if deal["competing_deals"].(float64) != 0 || deal["competing_deals_hidden"] != true {
 		t.Errorf("competing deals with one rival: got %v hidden %v", deal["competing_deals"], deal["competing_deals_hidden"])
 	}
-	if deal["category_rank"].(float64) != 0 || deal["category_rank_band"] != "top 3" {
-		t.Errorf("rank with one rival: want only the band, got rank %v band %v", deal["category_rank"], deal["category_rank_band"])
+	if deal["category_rank"].(float64) != 0 || deal["category_rank_band"] != "" {
+		t.Errorf("rank with one rival: want neither rank nor band, got rank %v band %v", deal["category_rank"], deal["category_rank_band"])
 	}
 	dairy := body["category_summary"].(map[string]interface{})["Dairy"].(map[string]interface{})
 	if dairy["total_deals"].(float64) != 0 || dairy["total_deals_hidden"] != true ||
@@ -134,7 +135,7 @@ func TestCompetitiveIntel_TwoRivalsShownOwnDealsLeftOut(t *testing.T) {
 	cookieA, _ := brandRegister(t, server, "if-ci2-a@brand.com", "password1234", "ACo")
 	cookieB, _ := brandRegister(t, server, "if-ci2-b@brand.com", "password1234", "BCo")
 	cookieC, _ := brandRegister(t, server, "if-ci2-c@brand.com", "password1234", "CCo")
-	dealA := intelDeal(t, server, cookieA, "Milk", 10, 4) // 0.4
+	dealA := intelDeal(t, server, cookieA, "Milk", 12, 5) // 0.42
 	dealA2 := intelDeal(t, server, cookieA, "Milk", 5, 5) // 1.0, own: not a rival
 	intelDeal(t, server, cookieB, "Milk", 6, 3)           // 0.5
 	intelDeal(t, server, cookieC, "Milk", 6, 3)           // 0.5
@@ -161,19 +162,20 @@ func TestCompetitiveIntel_TwoRivalsShownOwnDealsLeftOut(t *testing.T) {
 	}
 }
 
-// When the floor fails the rank survives only as a band: one rival brand with
-// four better deals puts the caller fifth, shown as "4 to 10".
-func TestCompetitiveIntel_RankOnlyAsABandBelowTheFloor(t *testing.T) {
+// When the floor fails neither the rank nor its band is given (security review
+// 2026-12-14): one rival brand with four better deals would put the caller
+// fifth, and even "4 to 10" places a rate among a handful of deals.
+func TestCompetitiveIntel_NoRankBelowTheFloor(t *testing.T) {
 	server := newTestServer(t)
 	cookieA, _ := brandRegister(t, server, "if-ci3-a@brand.com", "password1234", "ACo")
 	cookieB, _ := brandRegister(t, server, "if-ci3-b@brand.com", "password1234", "BCo")
-	dealA := intelDeal(t, server, cookieA, "Milk", 10, 1)
+	dealA := intelDeal(t, server, cookieA, "Milk", 10, 5)
 	for i := 0; i < 4; i++ {
 		intelDeal(t, server, cookieB, "Milk", 2, 2)
 	}
 	deal := competitiveDeal(t, intelGet(t, server.handleCompetitiveIntel, cookieA, "/brand/competitive-intel"), dealA)
-	if deal["category_rank"].(float64) != 0 || deal["category_rank_band"] != "4 to 10" {
-		t.Errorf("below the floor: want rank hidden and band \"4 to 10\", got %v (%v)", deal["category_rank"], deal["category_rank_band"])
+	if deal["category_rank"].(float64) != 0 || deal["category_rank_band"] != "" {
+		t.Errorf("below the floor: want neither rank nor band, got %v (%v)", deal["category_rank"], deal["category_rank_band"])
 	}
 }
 

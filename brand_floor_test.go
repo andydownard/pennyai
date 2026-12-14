@@ -155,8 +155,10 @@ func TestFloor_DealDailyChart(t *testing.T) {
 }
 
 // Decline reasons and the numbers beside them on the deal page: three
-// shoppers' offers and declines are withheld, and no recommendation prints a
-// withheld count or a rate that would reveal one.
+// shoppers' offers and declines are withheld, a reason fewer than five
+// shoppers gave is not listed at all, and no recommendation fires on a
+// withheld count, since whether it fires would reveal it (security review
+// 2026-12-14).
 func TestFloor_DeclineReasonsAndRecommendations(t *testing.T) {
 	server := newTestServer(t)
 	cookie, brandID, dealID := floorBrandWithDeal(t, server, "floor-opt@camp.com")
@@ -180,19 +182,18 @@ func TestFloor_DeclineReasonsAndRecommendations(t *testing.T) {
 			t.Errorf("metrics %s = %v (present %v), want %v", k, got, ok, v)
 		}
 	}
-	reasons, _ := body["decline_reasons"].([]interface{})
-	if len(reasons) != 1 {
-		t.Fatalf("decline reasons %v, want one", reasons)
+	if reasons, _ := body["decline_reasons"].([]interface{}); len(reasons) != 0 {
+		t.Errorf("decline reasons %v, want none listed under the floor", reasons)
 	}
-	if r := reasons[0].(map[string]interface{}); r["reason"] != "price" || r["count"] != nil {
-		t.Errorf("decline reason %v, want price with a withheld count", r)
+	if strings.Contains(raw, `"reason"`) {
+		t.Errorf("the reason three shoppers gave is named: %s", raw)
 	}
 	if strings.Contains(raw, "7 impressions") || !strings.Contains(raw, "Fewer than 5 shoppers have seen this deal so far.") {
 		t.Errorf("the impressions recommendation shows a withheld count: %s", raw)
 	}
 
-	// Ten offers from three shoppers and one acceptance: the low-rate advice
-	// still comes, without the 10% that would reveal one acceptance.
+	// Ten offers from three shoppers and one acceptance: no low-rate advice,
+	// which would say the hidden rate is under 20%, and no 10%.
 	lowDeal := mlSkuDeal(t, server, brandID, 200, 0)
 	floorEvents(t, server, lowDeal, "offered", "NOW()", append(three, three[0], three[0], three[0], three[1], three[1], three[2], three[2])...)
 	floorEvents(t, server, lowDeal, "accepted", "NOW()", three[2])
@@ -200,12 +201,14 @@ func TestFloor_DeclineReasonsAndRecommendations(t *testing.T) {
 	if strings.Contains(raw, "10%") {
 		t.Errorf("a recommendation shows the rate of one acceptance: %s", raw)
 	}
-	found := false
 	for _, rec := range body["recommendations"].([]interface{}) {
-		found = found || rec.(map[string]interface{})["title"] == "Increase discount to boost acceptance"
+		switch title := rec.(map[string]interface{})["title"]; title {
+		case "Increase discount to boost acceptance", "Fine-tune your discount":
+			t.Errorf("rate advice %q fired under the floor: %s", title, raw)
+		}
 	}
-	if !found {
-		t.Errorf("low acceptance advice missing: %s", raw)
+	if !strings.Contains(raw, "Fewer than 5 shoppers have seen this deal so far.") {
+		t.Errorf("ten offers from three shoppers: the volume tip must say fewer than 5 shoppers: %s", raw)
 	}
 }
 
@@ -265,17 +268,22 @@ func TestFloor_WeeklyRecap(t *testing.T) {
 }
 
 // Category alerts name one brand and give that brand's own rate, so a brand
-// sees only alerts about its own deals' brand. Alerts about a rival, and
-// category-wide alerts (which one rival's volume can drive), are admin only.
+// sees only the alerts keyed to its own account (security review 2026-12-14:
+// never matched by the free-text brand name). Alerts about a rival, unkeyed
+// alerts (under the floor, or raised before the key existed) and
+// category-wide alerts are admin only.
 func TestFloor_CategoryAlertsOnlyOwnBrand(t *testing.T) {
 	server := newTestServer(t)
-	cookie, _, dealID := floorBrandWithDeal(t, server, "floor-alert-own@camp.com")
-	_, _, rivalID := floorBrandWithDeal(t, server, "floor-alert-rival@camp.com")
+	cookie, ownBrand, dealID := floorBrandWithDeal(t, server, "floor-alert-own@camp.com")
+	_, rivalBrand, rivalID := floorBrandWithDeal(t, server, "floor-alert-rival@camp.com")
 	server.db.Exec(`UPDATE brand_deals SET offer_brand = 'OwnCo', category_id = 7 WHERE id = ?`, dealID)
 	server.db.Exec(`UPDATE brand_deals SET offer_brand = 'RivalCo', category_id = 7 WHERE id = ?`, rivalID)
-	for _, b := range []string{"OwnCo", "RivalCo", ""} {
-		if _, err := server.db.Exec(`INSERT INTO category_alerts (alert_type, brand, category_id, severity, message, data_json) VALUES ('rate_drop', ?, 7, 'high', ?, '{}')`, b, b+" alert"); err != nil {
-			t.Fatalf("seed alert %q: %v", b, err)
+	for _, a := range []struct {
+		brand string
+		owner interface{}
+	}{{"OwnCo", ownBrand}, {"RivalCo", rivalBrand}, {"", nil}, {"OwnCo", nil}} {
+		if _, err := server.db.Exec(`INSERT INTO category_alerts (alert_type, brand, category_id, severity, message, data_json, brand_user_id) VALUES ('rate_drop', ?, 7, 'high', ?, '{}', ?)`, a.brand, a.brand+" alert", a.owner); err != nil {
+			t.Fatalf("seed alert %q: %v", a.brand, err)
 		}
 	}
 	rr := doRequest(server.handleCategoryAlerts, "GET", "/brand/category-alerts", nil, []*http.Cookie{cookie})

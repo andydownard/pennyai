@@ -104,6 +104,17 @@ func waitForGitHub(t *testing.T, server *Server, rec *ghRecorder, table string, 
 	}
 }
 
+// brn2VerifiedBrand registers a brand and confirms its email: only a verified
+// brand's feedback is filed as a GitHub issue (security review 2026-12-14).
+func brn2VerifiedBrand(t *testing.T, server *Server, email, company string) (*http.Cookie, int) {
+	t.Helper()
+	cookie, brandID := brandRegister(t, server, email, "password1234", company)
+	if _, err := server.db.Exec("UPDATE brand_users SET verified = 1 WHERE id = ?", brandID); err != nil {
+		t.Fatalf("verify brand %d: %v", brandID, err)
+	}
+	return cookie, brandID
+}
+
 func submitBrandFeedback(t *testing.T, server *Server, cookie *http.Cookie, urgency string) int64 {
 	t.Helper()
 	rr := doRequest(server.handleBrandFeedback, "POST", "/brand/feedback", map[string]string{
@@ -141,7 +152,7 @@ func assertNoContentsRequests(t *testing.T, rec *ghRecorder) {
 func TestBrandFeedback_HighUrgency_NeverTouchesRepoContents(t *testing.T) {
 	server := newTestServer(t)
 	rec := installGHRecorder(t, server)
-	cookie, _ := brandRegister(t, server, "brn2-crit@brand.com", "password1234", "CritCo")
+	cookie, _ := brn2VerifiedBrand(t, server, "brn2-crit@brand.com", "CritCo")
 
 	id := submitBrandFeedback(t, server, cookie, "critical")
 	waitForGitHub(t, server, rec, "brand_feedback_requests", id)
@@ -151,7 +162,7 @@ func TestBrandFeedback_HighUrgency_NeverTouchesRepoContents(t *testing.T) {
 func TestBrandFeedback_NormalUrgency_NeverTouchesRepoContents(t *testing.T) {
 	server := newTestServer(t)
 	rec := installGHRecorder(t, server)
-	cookie, _ := brandRegister(t, server, "brn2-norm@brand.com", "password1234", "NormCo")
+	cookie, _ := brn2VerifiedBrand(t, server, "brn2-norm@brand.com", "NormCo")
 
 	id := submitBrandFeedback(t, server, cookie, "normal")
 	waitForGitHub(t, server, rec, "brand_feedback_requests", id)
@@ -161,7 +172,7 @@ func TestBrandFeedback_NormalUrgency_NeverTouchesRepoContents(t *testing.T) {
 func TestBrandFeedback_StillSavesRowAndIssue(t *testing.T) {
 	server := newTestServer(t)
 	rec := installGHRecorder(t, server)
-	cookie, brandUserID := brandRegister(t, server, "brn2-row@brand.com", "password1234", "RowCo")
+	cookie, brandUserID := brn2VerifiedBrand(t, server, "brn2-row@brand.com", "RowCo")
 
 	id := submitBrandFeedback(t, server, cookie, "high")
 	waitForGitHub(t, server, rec, "brand_feedback_requests", id)
@@ -289,7 +300,7 @@ func TestAdminFeedback_ReplayIsOneRowOneIssue(t *testing.T) {
 func TestBrandFeedback_ReplayIsOneRowOneIssue(t *testing.T) {
 	server := newTestServer(t)
 	rec := installGHRecorder(t, server)
-	cookie, _ := brandRegister(t, server, "replay@brand.com", "password1234", "ReplayCo")
+	cookie, _ := brn2VerifiedBrand(t, server, "replay@brand.com", "ReplayCo")
 	replayFeedback(t, server, rec, server.handleBrandFeedback, "/brand/feedback", "brand_feedback_requests", cookie)
 }
 

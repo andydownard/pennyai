@@ -1045,9 +1045,10 @@ func generatePennyQuote(apiKey, context, userName string) (string, error) {
 	if userName != "" {
 		nameHint = fmt.Sprintf(" The user's name is %s — about 2%% of the time, address them by name.", userName)
 	}
+	// No "login" prompt: the signed-out login screen gets only the static
+	// quotes (handlePennyQuote).
 	prompts := map[string]string{
-		"login": `You are Penny, a warm and helpful AI grocery shopping assistant. Write ONE short sentence (under 120 characters) greeting the user or sharing what you can help with. Be friendly, knowledgeable, and slightly playful. Focus on food, cooking, or grocery logistics — NOT the app or its features. Vary your style — sometimes be witty, sometimes sincere, sometimes use a food metaphor. Don't use emojis. Don't start with "I'm" every time. Don't mention "Groflo" or "the app" or "navigating". Examples of tone: "Your grocery list called — I answered.", "Meal prep starts here, stress ends here.", "I sort the aisles so you don't have to." Return ONLY the quote, nothing else.`,
-		"chime": `You are Penny, a wry AI grocery assistant. Write ONE very short phrase (2-5 words) for someone checking items off their shopping list. Be dry, witty, or use a food pun. Never be flattering or sycophantic. Don't use emojis. Examples: "Cart goals.", "Aisle be darned.", "Smooth shopping.", "Check." Return ONLY the phrase, nothing else.`,
+		"chime":`You are Penny, a wry AI grocery assistant. Write ONE very short phrase (2-5 words) for someone checking items off their shopping list. Be dry, witty, or use a food pun. Never be flattering or sycophantic. Don't use emojis. Examples: "Cart goals.", "Aisle be darned.", "Smooth shopping.", "Check." Return ONLY the phrase, nothing else.`,
 		"done":  `You are Penny, a cheerful AI grocery assistant. Write ONE short congratulations (under 60 characters) for someone who just finished their entire shopping list. Be warm and playful. Don't use emojis. Examples: "That's a wrap — pantry's gonna be stoked!", "Mission accomplished, chef!" Return ONLY the phrase, nothing else.`,
 	}
 	prompt, ok := prompts[context]
@@ -1073,8 +1074,9 @@ func generatePennyQuote(apiKey, context, userName string) (string, error) {
 }
 
 // handlePennyQuote handles GET /api/penny/quote?context=login|chime|done
-// Returns a Penny quote. ~25% of the time generates a fresh one via LLM;
-// otherwise picks from fallback + cached quotes.
+// Returns a Penny quote. For a signed-in context, ~25% of the time it
+// generates a fresh one via LLM; otherwise it picks from fallback + cached
+// quotes. The signed-out login context gets the static quotes only.
 func (s *Server) handlePennyQuote(w http.ResponseWriter, r *http.Request) {
 	ctx := r.URL.Query().Get("context")
 	if ctx == "" {
@@ -1093,12 +1095,15 @@ func (s *Server) handlePennyQuote(w http.ResponseWriter, r *http.Request) {
 	}, userName)
 	userName = strings.TrimSpace(userName)
 
-	// Login context doesn't require auth (user isn't logged in yet)
-	// Other contexts require a valid session to prevent API credit abuse
+	// The login context needs no sign-in, so it gets only the static quotes
+	// and never costs a model call (security review 2026-12-14). Every other
+	// context needs a session.
+	signedIn := false
 	if ctx != "login" {
 		if _, ok := s.requireSession(w, r); !ok {
 			return
 		}
+		signedIn = true
 	}
 
 	// Build the pool: fallback + any cached LLM quotes
@@ -1114,7 +1119,7 @@ func (s *Server) handlePennyQuote(w http.ResponseWriter, r *http.Request) {
 
 	// ~25% chance: generate a fresh quote via LLM, rate-limited to 1 call per 10s
 	s.pennyQuoteMu.Lock()
-	canCallLLM := time.Since(s.pennyQuoteLast) > pennyQuoteRateLimit
+	canCallLLM := signedIn && time.Since(s.pennyQuoteLast) > pennyQuoteRateLimit
 	if canCallLLM && mrand.Float64() < 0.25 && s.config.AnthropicAPIKey != "" {
 		s.pennyQuoteLast = time.Now() // claim the slot before unlocking
 	} else {
@@ -1126,9 +1131,10 @@ func (s *Server) handlePennyQuote(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			log.Printf("[penny-quote] LLM error: %v", err)
 		} else if quote != "" {
-			// Cache it (cap at 20 per context to avoid unbounded growth)
+			// Cache it for everyone (cap at 20 per context to avoid unbounded
+			// growth), unless it was made with this shopper's name.
 			s.pennyQuoteMu.Lock()
-			if len(s.pennyQuotes[ctx]) < 20 {
+			if userName == "" && len(s.pennyQuotes[ctx]) < 20 {
 				s.pennyQuotes[ctx] = append(s.pennyQuotes[ctx], quote)
 			}
 			s.pennyQuoteMu.Unlock()

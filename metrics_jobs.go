@@ -921,6 +921,10 @@ func (s *Server) processSegmentAnalysis() {
 func (s *Server) processCategoryAlerts() {
 	// Step 1: Collect per-brand acceptance rates for recent vs prior periods
 	// Recent = last 7 days, Prior = 8-30 days ago
+	//
+	// Each brand's numbers are its own: grouped by brand account, never by the
+	// free-text offer_brand, which any brand can type. ownerID is the account
+	// that may read the alert (0: admin only).
 	type brandMetric struct {
 		brand       string
 		categoryID  int
@@ -928,18 +932,28 @@ func (s *Server) processCategoryAlerts() {
 		recentCount int
 		priorRate   float64
 		priorCount  int
+		ownerID     int
 	}
 
+	const (
+		recent = "se.created_at >= datetime('now', '-7 days')"
+		prior  = "se.created_at < datetime('now', '-7 days') AND se.created_at >= datetime('now', '-30 days')"
+	)
 	rows, err := s.db.Query(`
-		SELECT bd.offer_brand, COALESCE(bd.category_id, 0),
-			COALESCE(SUM(CASE WHEN se.created_at >= datetime('now', '-7 days') AND se.action = 'offered' THEN 1 ELSE 0 END), 0) as recent_offered,
-			COALESCE(SUM(CASE WHEN se.created_at >= datetime('now', '-7 days') AND se.action = 'accepted' THEN 1 ELSE 0 END), 0) as recent_accepted,
-			COALESCE(SUM(CASE WHEN se.created_at < datetime('now', '-7 days') AND se.created_at >= datetime('now', '-30 days') AND se.action = 'offered' THEN 1 ELSE 0 END), 0) as prior_offered,
-			COALESCE(SUM(CASE WHEN se.created_at < datetime('now', '-7 days') AND se.created_at >= datetime('now', '-30 days') AND se.action = 'accepted' THEN 1 ELSE 0 END), 0) as prior_accepted
+		SELECT COALESCE(bd.brand_user_id, 0), bd.offer_brand, COALESCE(bd.category_id, 0),
+			COUNT(CASE WHEN ` + recent + ` AND se.action = 'offered' THEN 1 END),
+			COUNT(CASE WHEN ` + recent + ` AND se.action = 'accepted' THEN 1 END),
+			COUNT(CASE WHEN ` + prior + ` AND se.action = 'offered' THEN 1 END),
+			COUNT(CASE WHEN ` + prior + ` AND se.action = 'accepted' THEN 1 END),
+			COUNT(DISTINCT CASE WHEN ` + recent + ` AND se.action = 'offered' THEN se.user_id END),
+			COUNT(DISTINCT CASE WHEN ` + recent + ` AND se.action = 'accepted' THEN se.user_id END),
+			COUNT(DISTINCT CASE WHEN ` + prior + ` AND se.action = 'offered' THEN se.user_id END),
+			COUNT(DISTINCT CASE WHEN ` + prior + ` AND se.action = 'accepted' THEN se.user_id END),
+			BOOL_AND(COALESCE(bd.status = 'active' AND bd.review_status = 'approved', FALSE))
 		FROM swap_events se
 		JOIN brand_deals bd ON bd.id = se.deal_id
 		WHERE se.created_at >= datetime('now', '-30 days')
-		GROUP BY bd.offer_brand, bd.category_id
+		GROUP BY COALESCE(bd.brand_user_id, 0), bd.offer_brand, COALESCE(bd.category_id, 0)
 		HAVING SUM(CASE WHEN se.action = 'offered' THEN 1 ELSE 0 END) >= 5
 	`)
 	if err != nil {
@@ -950,8 +964,10 @@ func (s *Server) processCategoryAlerts() {
 	var metrics []brandMetric
 	for rows.Next() {
 		var m brandMetric
-		var recentOff, recentAcc, priorOff, priorAcc int
-		if err := rows.Scan(&m.brand, &m.categoryID, &recentOff, &recentAcc, &priorOff, &priorAcc); err != nil {
+		var ownerID, recentOff, recentAcc, priorOff, priorAcc, recentOffBy, recentAccBy, priorOffBy, priorAccBy int
+		var live bool
+		if err := rows.Scan(&ownerID, &m.brand, &m.categoryID, &recentOff, &recentAcc, &priorOff, &priorAcc,
+			&recentOffBy, &recentAccBy, &priorOffBy, &priorAccBy, &live); err != nil {
 			continue
 		}
 		m.recentCount = recentOff
@@ -961,6 +977,13 @@ func (s *Server) processCategoryAlerts() {
 		}
 		if priorOff > 0 {
 			m.priorRate = float64(priorAcc) / float64(priorOff)
+		}
+		// The brand may read the alert only when it comes from its live
+		// (active, approved) deals alone and every number in it has five
+		// shoppers behind it (shownCount). Otherwise it is admin only.
+		if live && shownCount(recentOff, recentOffBy) != nil && shownCount(recentAcc, recentAccBy) != nil &&
+			shownCount(priorOff, priorOffBy) != nil && shownCount(priorAcc, priorAccBy) != nil {
+			m.ownerID = ownerID
 		}
 		metrics = append(metrics, m)
 	}
@@ -974,6 +997,7 @@ func (s *Server) processCategoryAlerts() {
 		severity   string // "high", "medium", "low"
 		message    string
 		dataJSON   string
+		ownerID    int // the brand account that may read it; 0 is admin only
 	}
 	var alerts []alert
 
@@ -993,6 +1017,7 @@ func (s *Server) processCategoryAlerts() {
 				severity:   severity,
 				message:    fmt.Sprintf("%s acceptance rate surged %.0f%% → %.0f%% (Δ+%.0f%%)", m.brand, m.priorRate*100, m.recentRate*100, rateDelta*100),
 				dataJSON:   fmt.Sprintf(`{"prior_rate":%.3f,"recent_rate":%.3f,"delta":%.3f,"recent_count":%d}`, m.priorRate, m.recentRate, rateDelta, m.recentCount),
+				ownerID:    m.ownerID,
 			})
 		}
 
@@ -1009,6 +1034,7 @@ func (s *Server) processCategoryAlerts() {
 				severity:   severity,
 				message:    fmt.Sprintf("%s acceptance rate dropped %.0f%% → %.0f%% (Δ%.0f%%)", m.brand, m.priorRate*100, m.recentRate*100, rateDelta*100),
 				dataJSON:   fmt.Sprintf(`{"prior_rate":%.3f,"recent_rate":%.3f,"delta":%.3f,"prior_count":%d}`, m.priorRate, m.recentRate, rateDelta, m.priorCount),
+				ownerID:    m.ownerID,
 			})
 		}
 	}
@@ -1055,8 +1081,9 @@ func (s *Server) processCategoryAlerts() {
 
 	// Step 4: Write alerts. This job runs after every boot and every 24 hours, so
 	// each insert is conditional and atomic: it adds nothing when an alert with
-	// the same (alert_type, brand, category_id) was raised in the last 7 days. A
-	// condition that lasts surfaces once a week, not once per run and per deploy.
+	// the same (alert_type, brand, category_id, brand account) was raised in the
+	// last 7 days. A condition that lasts surfaces once a week, not once per run
+	// and per deploy.
 	// (The statement is atomic but two instances running the job at the same
 	// instant could both insert: a rolling window cannot be a unique index, and
 	// one instance runs the job.)
@@ -1066,15 +1093,15 @@ func (s *Server) processCategoryAlerts() {
 
 	inserted := 0
 	for _, a := range alerts {
-		res, err := s.db.Exec(`INSERT INTO category_alerts (alert_type, brand, category_id, severity, message, data_json)
-			SELECT ?, ?, ?, ?, ?, ?
+		res, err := s.db.Exec(`INSERT INTO category_alerts (alert_type, brand, category_id, severity, message, data_json, brand_user_id)
+			SELECT ?, ?, ?, ?, ?, ?, NULLIF(?, 0)
 			WHERE NOT EXISTS (
 				SELECT 1 FROM category_alerts
-				WHERE alert_type = ? AND brand = ? AND category_id = ?
+				WHERE alert_type = ? AND brand = ? AND category_id = ? AND COALESCE(brand_user_id, 0) = ?
 					AND created_at >= datetime('now', '-7 days')
 			)`,
-			a.alertType, a.brand, a.categoryID, a.severity, a.message, a.dataJSON,
-			a.alertType, a.brand, a.categoryID)
+			a.alertType, a.brand, a.categoryID, a.severity, a.message, a.dataJSON, a.ownerID,
+			a.alertType, a.brand, a.categoryID, a.ownerID)
 		if err != nil {
 			log.Printf("[alerts] failed to insert alert: %v", err)
 			continue
