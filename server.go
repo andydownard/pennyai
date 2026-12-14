@@ -640,10 +640,39 @@ func main() {
 	log.Fatal(newHTTPServer(":"+cfg.Port, handler).ListenAndServe())
 }
 
+// newCrossSiteGuard refuses a browser's unsafe request (POST, PUT, PATCH,
+// DELETE) from another origin: a Sec-Fetch-Site other than same-origin or
+// none, or, without that header, an Origin whose host is not the request's
+// (net/http's CrossOriginProtection). The session cookie is SameSite=Lax and
+// every *.rallytasks.com app is the same site, so the cookie alone would let
+// a page on another Rally app act for the shopper. A request with neither
+// header is not a browser's and passes. The paths below are exempt: no
+// shopper's cookie authorises them (Stripe signs its webhook, SendGrid's
+// carries the secret, the unsubscribe link is signed, and the Clerk exchange
+// reads only a Bearer token).
+func newCrossSiteGuard() *http.CrossOriginProtection {
+	g := http.NewCrossOriginProtection()
+	for _, pattern := range []string{
+		"POST /brand/stripe-webhook",
+		"POST /api/email",
+		"/brand/unsubscribe",
+		"POST /auth/clerk/exchange",
+	} {
+		g.AddInsecureBypassPattern(pattern)
+	}
+	g.SetDenyHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		log.Printf("[csrf] refused %s %s (Sec-Fetch-Site %q, Origin %q)", r.Method, r.URL.Path, r.Header.Get("Sec-Fetch-Site"), r.Header.Get("Origin"))
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "Request refused."})
+	}))
+	return g
+}
+
 // appHandler wraps mux with what every request gets: panic recovery, the
 // legacy thrift.ly redirects, the security headers (CSP, framing, HSTS, the
-// /embed CORS answer) and request logging. main serves it; tests drive it.
+// /embed CORS answer), the cross-site guard and request logging. main serves
+// it; tests drive it.
 func (s *Server) appHandler(mux http.Handler) http.Handler {
+	mux = newCrossSiteGuard().Handler(mux)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		defer func() {
 			if rv := recover(); rv != nil {
