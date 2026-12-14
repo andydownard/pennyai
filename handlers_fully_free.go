@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"strings"
 	"time"
 )
 
@@ -190,7 +191,8 @@ func (s *Server) verifyFullyFreeRebate(userID string, rebateID int) (ffVerifyRes
 	}
 
 	// Server proof of purchase (REB-5): the line on this event's own verified
-	// claim (ProvenLine), priced alone.
+	// claim (ProvenLine), priced alone; a claim made before receipt proof
+	// shipped is priced as before.
 	receiptPrice, found, err := s.fullyFreeReceiptPrice(userID, swapEventID, offerBrand, offerProduct)
 	if err != nil {
 		return ffVerifyResult{}, fmt.Errorf("load receipt proof: %w", err)
@@ -236,7 +238,7 @@ func (s *Server) verifyFullyFreeRebate(userID string, rebateID int) (ffVerifyRes
 		`SELECT reserved_cents, (reserved_cents > 0 AND (reserved_until > NOW() OR EXISTS (
 		        SELECT 1 FROM swap_claims sc JOIN receipts r ON r.id = sc.receipt_id AND `+claimReceiptSQL("sc", "r")+`
 		        WHERE sc.swap_event_id = swap_rebates.swap_event_id AND sc.user_id = swap_rebates.user_id
-		          AND sc.status = 'verified' AND sc.line_proof = 1 AND `+receiptArrivalSQL("r")+` < swap_rebates.reserved_until)))
+		          AND sc.status = 'verified' AND `+receiptArrivalSQL("r")+` < swap_rebates.reserved_until)))
 		 FROM swap_rebates WHERE id = ? AND user_id = ? AND status = 'pending_purchase' FOR UPDATE`,
 		rebateID, userID,
 	).Scan(&heldCents, &holdLive)
@@ -248,11 +250,22 @@ func (s *Server) verifyFullyFreeRebate(userID string, rebateID int) (ffVerifyRes
 	}
 	// Recheck the proof inside this transaction with its line locked: a
 	// rejection that committed after the price was read wins, and one that
-	// comes later waits for this commit (PR 160 re-review 3).
-	if lockedPrice, proven, err := lockProvenLine(tx, swapEventID); err != nil {
+	// comes later waits for this commit (PR 160 re-review 3). A claim made
+	// before receipt proof shipped verifies as before (owner decision
+	// 2026-12-14).
+	lockedPrice, proven, err := lockProvenLine(tx, swapEventID)
+	if err != nil {
 		return ffVerifyResult{}, fmt.Errorf("lock proof: %w", err)
-	} else if !proven || lockedPrice != receiptPrice {
+	}
+	if proven && lockedPrice != receiptPrice {
 		return ffVerifyResult{outcome: ffNoProof}, nil
+	}
+	if !proven {
+		if pre, err := hasPreProofClaim(tx, swapEventID); err != nil {
+			return ffVerifyResult{}, fmt.Errorf("lock proof: %w", err)
+		} else if !pre {
+			return ffVerifyResult{outcome: ffNoProof}, nil
+		}
 	}
 
 	// Move the hold from reserved to spent, in one UPDATE. A live reservation
@@ -392,13 +405,64 @@ func (s *Server) endFullyFreeRebateAfterRefusal(rebateID int, userID string, dea
 // verified claim (provenLineForAcceptance). Each claim has its own
 // positive-priced line, so two claims on one receipt can never both be priced
 // from the same line (release review item 1). offerBrand and offerProduct are
-// rechecked against the line before any money moves.
+// rechecked against the line before any money moves. A claim made before
+// receipt proof shipped is priced as before (preProofReceiptPrice).
 func (s *Server) fullyFreeReceiptPrice(userID string, swapEventID int, offerBrand, offerProduct string) (int, bool, error) {
 	p, found, err := provenLineForAcceptance(s.db, swapEventID)
-	if err != nil || !found || p.UserID != userID || !p.stillNames(offerBrand, offerProduct) {
+	if err != nil {
 		return 0, false, err
 	}
+	if !found {
+		return s.preProofReceiptPrice(userID, swapEventID, offerBrand, offerProduct)
+	}
+	if p.UserID != userID || !p.stillNames(offerBrand, offerProduct) {
+		return 0, false, nil
+	}
 	return p.PriceCents, true, nil
+}
+
+// preProofReceiptPrice prices a claim made before receipt proof shipped as
+// it was priced then (owner decision 2026-12-14): the smallest price on a
+// line of a receipt userID scanned that holds that verified claim for
+// swapEventID, whose server-extracted matched_name contains the offer product
+// or brand. Empty needles never match, so a deal with a blank brand cannot
+// match any line.
+func (s *Server) preProofReceiptPrice(userID string, swapEventID int, offerBrand, offerProduct string) (int, bool, error) {
+	rows, err := s.db.Query(
+		`SELECT rli.matched_name, rli.price_cents
+		 FROM swap_claims sc
+		 JOIN receipts r ON r.id = sc.receipt_id AND r.user_id = sc.user_id
+		 JOIN receipt_line_items rli ON rli.receipt_id = sc.receipt_id
+		 WHERE sc.swap_event_id = ? AND sc.user_id = ? AND sc.status = 'verified' AND sc.line_proof = 0
+		   AND rli.confidence IN ('high', 'medium') AND rli.matched_name != '' AND rli.price_cents > 0`,
+		swapEventID, userID,
+	)
+	if err != nil {
+		return 0, false, err
+	}
+	defer rows.Close()
+
+	productLower := strings.ToLower(strings.TrimSpace(offerProduct))
+	brandLower := strings.ToLower(strings.TrimSpace(offerBrand))
+	best, found := 0, false
+	for rows.Next() {
+		var name string
+		var price int
+		if err := rows.Scan(&name, &price); err != nil {
+			return 0, false, err
+		}
+		nameLower := strings.ToLower(name)
+		if (productLower != "" && strings.Contains(nameLower, productLower)) ||
+			(brandLower != "" && strings.Contains(nameLower, brandLower)) {
+			if !found || price < best {
+				best, found = price, true
+			}
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return 0, false, err
+	}
+	return best, found, nil
 }
 
 // handleFullyFreeRebates returns fully_free rebates awaiting verification for a user.

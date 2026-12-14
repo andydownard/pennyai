@@ -105,6 +105,49 @@ func TestCodex_PrePRVerifiedFullyFreePaysAsBefore(t *testing.T) {
 	}
 }
 
+// A claim made before receipt proof shipped and still mid-settlement at the
+// deploy settles as before: its on-time receipt keeps the brand's hold, and
+// the retry sweep settles it without a line proof.
+func TestCodex_PrePRClaimMidSettlementSettlesAsBefore(t *testing.T) {
+	server := newTestServer(t)
+	_, brandID := mlFundedBrand(t, server, "midsettle@cx.com", 50000)
+	dealID := mlSkuDeal(t, server, brandID, 200, 100000)
+	s := reb10Shoppers(t, server, dealID, 1)[0]
+	if code, body := reb10Accept(server, dealID, s); code != 201 {
+		t.Fatalf("accept: %d %v", code, body)
+	}
+	ev := mlEventID(t, server, dealID, s.id)
+	server.db.Exec("UPDATE swap_events SET created_at = NOW() - INTERVAL '3 hours' WHERE id = ?", ev)
+	receiptID, line := cxLegacyReceipt(t, server, s.id, "mid-settlement")
+	server.db.Exec("UPDATE receipts SET arrived_at = NOW() - INTERVAL '2 hours' WHERE id = ?", receiptID)
+	cxLegacyClaim(t, server, receiptID, ev, dealID, s.id, line)
+	server.db.Exec("UPDATE brand_transactions SET hold_expires_at = NOW() - INTERVAL '1 hour' WHERE swap_event_id = ? AND type = 'rebate_hold'", ev)
+
+	if n := server.releaseExpiredLedgerHolds(0); n != 0 {
+		t.Fatalf("expiry released %d holds the claim's on-time receipt protects", n)
+	}
+	server.retryProvenSettlements()
+	if paid := fbRebatesPaid(t, server, dealID); paid != 1 {
+		t.Fatalf("the claim made before receipt proof shipped settled %d times, want 1", paid)
+	}
+	if got := cxEarnings(t, server, s.cookies)["available_cents"]; got != float64(200) {
+		t.Fatalf("after settling, the rebate is not available: %v cents", got)
+	}
+}
+
+func TestCodex_PrePRFullyFreeClaimMidSettlementVerifiesAsBefore(t *testing.T) {
+	server := newTestServer(t)
+	dealID := createFullyFreeDeal(t, server, "Acme", "Acme Organic Milk", "milk", 500, 1200)
+	s, rebateID := y14AcceptedRebate(t, server, dealID)
+	receiptID := y14Receipt(t, server, s.id, "Acme Organic Milk", 450)
+	line := mlCount(t, server, "SELECT id FROM receipt_line_items WHERE receipt_id = ?", receiptID)
+	cxLegacyClaim(t, server, receiptID, mlEventID(t, server, dealID, s.id), dealID, s.id, line)
+	server.retryProvenSettlements()
+	if r := y14LoadRebate(t, server, rebateID); r.status != "verified" || r.verified != 450 {
+		t.Fatalf("the fully_free claim made before receipt proof shipped = %+v, want verified at 450", r)
+	}
+}
+
 // =============================================================================
 // 2. One purchase pays once per household: a housemate who leaves and claims
 // first does not open it to the household again, and a purchase whose date,

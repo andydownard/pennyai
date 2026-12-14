@@ -80,11 +80,10 @@ func initReceiptTripSchema(db dbExecer) error {
 		ON receipts(household_id, image_hash) WHERE household_id IS NOT NULL`)
 
 	// line_proof marks a claim written by the verified-line matcher
-	// (recordVerifiedClaim). Only those price a rebate (ProvenLine) and settle
-	// a brand's hold (onSwapPurchaseProven, retryProvenSettlements). A claim
-	// written before has 0 and keeps its status: owner decision 2026-12-14,
-	// claims made before receipt proof shipped pay as before
-	// (payableRebateSQL).
+	// (recordVerifiedClaim), priced and settled from its own line
+	// (ProvenLine). A claim written before has 0 and keeps its status: owner
+	// decision 2026-12-14, claims made before receipt proof shipped pay and
+	// settle as before (hasPreProofClaim).
 	addColumnIfNotExists(db, "swap_claims", "line_proof", "INTEGER NOT NULL DEFAULT 0")
 
 	// Check-item review: which acceptance a line was flagged for, and whether
@@ -1061,10 +1060,9 @@ func (p ProvenLine) stillNames(offerBrand, offerProduct string) bool {
 
 // provenLineForAcceptance returns the proven line for swapEventID, or false
 // when there is none. Only a claim written by the verified-line path counts
-// (line_proof = 1), and only while
-// its line is positive-priced and not rejected by the shopper. A claim saved
-// before that path existed proves nothing here: it stays pending for admin
-// review instead of debiting a brand from proof nobody rechecked.
+// (line_proof = 1), and only while its line is positive-priced and not
+// rejected by the shopper. A claim saved before that path existed is priced
+// and settled as before instead (hasPreProofClaim, preProofReceiptPrice).
 func provenLineForAcceptance(db dbExecer, swapEventID int) (ProvenLine, bool, error) {
 	var p ProvenLine
 	err := db.QueryRow(`SELECT sc.id, sc.swap_event_id, sc.deal_id, sc.receipt_id, rli.id, sc.user_id, rli.price_cents,
@@ -1080,6 +1078,16 @@ func provenLineForAcceptance(db dbExecer, swapEventID int) (ProvenLine, bool, er
 		return ProvenLine{}, false, err
 	}
 	return p, true, nil
+}
+
+// hasPreProofClaim reports whether swapEventID's verified claim was made
+// before receipt proof shipped (line_proof = 0). Owner decision 2026-12-14:
+// such a claim pays and settles as before, with no line proof.
+func hasPreProofClaim(q dbExecer, swapEventID int) (bool, error) {
+	var pre bool
+	err := q.QueryRow("SELECT EXISTS (SELECT 1 FROM swap_claims WHERE swap_event_id = ? AND status = 'verified' AND line_proof = 0)",
+		swapEventID).Scan(&pre)
+	return pre, err
 }
 
 // lockProvenLine locks, inside tx, the line that proves swapEventID and

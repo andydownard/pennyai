@@ -590,9 +590,10 @@ func TestSettle_StrandedNewClaimIsRetriedOnce(t *testing.T) {
 	}
 }
 
-// PR 160 review item 1: the sweep at boot must never debit a brand from a
-// claim written before the verified-line path. It stays pending for admin.
-func TestSettle_SweepNeverSettlesLegacyClaims(t *testing.T) {
+// Owner decision 2026-12-14: a claim written before the verified-line path
+// settles as before, by the rule of then: only a confident server match
+// naming the product or brand prices it. A line without one proves nothing.
+func TestSettle_PrePRClaimSettlesOnlyByTheOldRule(t *testing.T) {
 	f := newReceiptFixture(t)
 	dealID := f.deal(t, "Oatly", "Oat Milk", "", "fully_free", 1000)
 	eventID := f.accept(t, f.userID, dealID)
@@ -605,14 +606,14 @@ func TestSettle_SweepNeverSettlesLegacyClaims(t *testing.T) {
 	}
 	f.server.retryProvenSettlements()
 	if s, _ := f.rebate(t, rebateID); s != "pending_purchase" {
-		t.Fatalf("legacy claim settled the rebate: %s", s)
+		t.Fatalf("a claim without a qualifying line settled the rebate: %s", s)
 	}
 	if got := f.spent(t, dealID); got != 0 {
-		t.Fatalf("legacy claim debited the brand %d cents", got)
+		t.Fatalf("a claim without a qualifying line debited the brand %d cents", got)
 	}
 	// Nor can the shopper-triggered verify use it.
 	if res, err := f.server.verifyFullyFreeRebate(f.userID, rebateID); err != nil || res.outcome != ffNoProof {
-		t.Fatalf("verify on a legacy claim = %+v, %v; want no proof", res, err)
+		t.Fatalf("verify on a claim without a qualifying line = %+v, %v; want no proof", res, err)
 	}
 }
 

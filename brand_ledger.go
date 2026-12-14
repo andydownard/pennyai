@@ -127,7 +127,7 @@ func holdProtectedSQL(ev, deadline string) string {
 	return fmt.Sprintf(`(EXISTS (SELECT 1 FROM swap_events pe JOIN receipt_uploads pu ON `+uploadCoversAcceptanceSQL("pu", "pe")+`
 		WHERE pe.id = %[1]s AND pu.pending_until > NOW() AND pu.arrived_at < %[2]s)
 	OR EXISTS (SELECT 1 FROM swap_claims pc JOIN receipts pcr ON pcr.id = pc.receipt_id AND `+claimReceiptSQL("pc", "pcr")+`
-		WHERE pc.swap_event_id = %[1]s AND pc.status = 'verified' AND pc.line_proof = 1 AND `+receiptArrivalSQL("pcr")+` < %[2]s)
+		WHERE pc.swap_event_id = %[1]s AND pc.status = 'verified' AND `+receiptArrivalSQL("pcr")+` < %[2]s)
 	OR `+reviewLineProtectsSQL("%[1]s", "%[2]s")+`)`, ev, deadline)
 }
 
@@ -542,12 +542,18 @@ func (s *Server) settleSwapInTx(tx *PGTx, swapEventID int) (ledgerOutcome, error
 	if err != nil {
 		return 0, fmt.Errorf("lock rebate: %w", err)
 	}
-	// Only a verified-line claim on a line still not rejected pays; the line
-	// row is locked so a rejection waits (PR 160 re-review 3).
+	// A verified-line claim pays only while its line is not rejected; the line
+	// row is locked so a rejection waits (PR 160 re-review 3). A claim made
+	// before receipt proof shipped settles as before, with no line proof
+	// (owner decision 2026-12-14).
 	if _, proven, err := lockProvenLine(tx, swapEventID); err != nil {
 		return 0, fmt.Errorf("lock proof: %w", err)
 	} else if !proven {
-		return ledgerAlready, nil
+		if pre, err := hasPreProofClaim(tx, swapEventID); err != nil {
+			return 0, err
+		} else if !pre {
+			return ledgerAlready, nil
+		}
 	}
 	out, paid, err := ledgerSettle(tx, swapEventID, -1, s.config.BrandFundsRequired)
 	if err != nil {
@@ -651,7 +657,7 @@ func (s *Server) onSwapPurchaseProven(userID string, swapEventID int) {
 		return
 	}
 	var proven int
-	if s.db.QueryRow("SELECT 1 FROM swap_claims WHERE swap_event_id = ? AND user_id = ? AND status = 'verified' AND line_proof = 1 LIMIT 1",
+	if s.db.QueryRow("SELECT 1 FROM swap_claims WHERE swap_event_id = ? AND user_id = ? AND status = 'verified' LIMIT 1",
 		swapEventID, userID).Scan(&proven) != nil {
 		return
 	}
@@ -681,7 +687,7 @@ func (s *Server) retryProvenSettlements() int {
 		return 0
 	}
 	rows, err := s.db.Query(`SELECT DISTINCT sc.swap_event_id, sc.user_id FROM swap_claims sc
-		WHERE sc.status = 'verified' AND sc.line_proof = 1 AND (
+		WHERE sc.status = 'verified' AND (
 		  (EXISTS (SELECT 1 FROM brand_transactions h WHERE h.swap_event_id = sc.swap_event_id AND h.type = 'rebate_hold')
 		   AND NOT EXISTS (SELECT 1 FROM brand_transactions p WHERE p.swap_event_id = sc.swap_event_id AND p.type = 'rebate_paid')
 		   AND NOT EXISTS (SELECT 1 FROM swap_rebates sr WHERE sr.swap_event_id = sc.swap_event_id AND sr.status = 'ended'))

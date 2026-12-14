@@ -263,27 +263,6 @@ func TestRecordVerifiedClaim_RejectedOrForeignLineWritesNothing(t *testing.T) {
 	}
 }
 
-// 5. Retry selection and settlement need a line proof.
-func TestRetryProvenSettlements_IgnoresLegacyClaims(t *testing.T) {
-	server := newTestServer(t)
-	_, brandID := mlFundedBrand(t, server, "legacy@ml.com", 5000)
-	dealID := mlSkuDeal(t, server, brandID, 200, 0)
-	s := reb10Shoppers(t, server, dealID, 1)[0]
-	reb10Accept(server, dealID, s)
-	ev := mlEventID(t, server, dealID, s.id)
-	var receiptID int
-	server.db.QueryRow("INSERT INTO receipts (user_id, image_hash) VALUES (?, 'legacy-claim') RETURNING id", s.id).Scan(&receiptID)
-	server.db.Exec(`INSERT INTO swap_claims (receipt_id, swap_event_id, deal_id, user_id, status, verified_at, line_item_id)
-		VALUES (?, ?, ?, ?, 'verified', CURRENT_TIMESTAMP, ?)`, receiptID, ev, dealID, s.id, mlLine(t, server, receiptID, 399))
-	if n := server.retryProvenSettlements(); n != 0 {
-		t.Fatalf("retry tried %d legacy claims, want 0", n)
-	}
-	server.onSwapPurchaseProven(s.id, ev)
-	if n := mlCount(t, server, "SELECT COUNT(*) FROM brand_transactions WHERE swap_event_id = ? AND type = 'rebate_paid'", ev); n != 0 {
-		t.Fatalf("a legacy claim paid the rebate (%d rows)", n)
-	}
-}
-
 // 6. A deal with no grace days gets the ledger's seven days for its trip too.
 func TestZeroGraceDaysUseTheSharedSevenDayWindow(t *testing.T) {
 	if receiptGraceWindow(0) != 7*24*time.Hour || receiptGraceWindow(-1) != 7*24*time.Hour || receiptGraceWindow(3) != 3*24*time.Hour {
