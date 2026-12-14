@@ -467,6 +467,18 @@ func TestCodex_FailedRecheckIsNotMarkedDone(t *testing.T) {
 	}
 }
 
+// A boot whose set-aside failed leaves the recheck to a later boot: it is not
+// marked done before the claims it would read again were set aside.
+func TestCodex_RecheckWaitsForTheSetAside(t *testing.T) {
+	f := newReceiptFixture(t)
+	cxSupersededLegacyClaim(t, f)
+	f.server.db.Exec("DELETE FROM data_migrations WHERE name = 'pr160_supersede_unsettled_legacy_claims'")
+	f.server.reproveSupersededClaims()
+	if n := f.count(t, "SELECT COUNT(*) FROM data_migrations WHERE name = 'pr160_reprove_superseded_claims'"); n != 0 {
+		t.Fatal("the recheck was marked done before the set-aside ran")
+	}
+}
+
 func TestCodex_OnTimeLegacyReceiptKeepsTheHoldUntilTheRecheck(t *testing.T) {
 	server := newTestServer(t)
 	_, brandID := mlFundedBrand(t, server, "recheckhold@cx.com", 50000)

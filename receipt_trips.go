@@ -867,8 +867,11 @@ func (s *Server) reproveSupersededClaims() {
 	if err := lock.QueryRow("SELECT pg_try_advisory_xact_lock(hashtext(?))", reproveSupersededMigration).Scan(&mine); err != nil || !mine {
 		return
 	}
-	var done int
-	if err := lock.QueryRow("SELECT COUNT(*) FROM data_migrations WHERE name = ?", reproveSupersededMigration).Scan(&done); err != nil || done > 0 {
+	// Only after the set-aside ran (a boot whose set-aside failed tries it
+	// again at the next boot, and the recheck waits for it), and only once.
+	var setAside, done bool
+	if err := lock.QueryRow(`SELECT EXISTS (SELECT 1 FROM data_migrations WHERE name = ?), EXISTS (SELECT 1 FROM data_migrations WHERE name = ?)`,
+		supersedeLegacyClaimsMigration, reproveSupersededMigration).Scan(&setAside, &done); err != nil || !setAside || done {
 		return
 	}
 	rows, err := lock.Query(`SELECT DISTINCT r.id, r.user_id FROM receipts r JOIN swap_claims sc ON sc.receipt_id = r.id
