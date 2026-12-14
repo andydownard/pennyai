@@ -54,7 +54,7 @@ func TestCrossSite_SiblingAppCannotLeaveHousehold(t *testing.T) {
 	server := newTestServer(t)
 	mux := secLeaveMux(server)
 	cases := map[string]map[string]string{
-		"sec-fetch-site same-site": {"Origin": "https://some-other-app.rallytasks.com", "Sec-Fetch-Site": "same-site"},
+		"sec-fetch-site same-site":  {"Origin": "https://some-other-app.rallytasks.com", "Sec-Fetch-Site": "same-site"},
 		"sec-fetch-site cross-site": {"Origin": "https://evil.example", "Sec-Fetch-Site": "cross-site"},
 		"old browser, origin only":  {"Origin": "https://some-other-app.rallytasks.com"},
 		"opaque origin":             {"Origin": "null"},
