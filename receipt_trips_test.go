@@ -70,7 +70,28 @@ func TestMatchSwapLine(t *testing.T) {
 		{"bought after the deadline", sw, line("OATLY OAT MILK 64OZ", 499), receiptFacts{StoreName: "Kroger", TransactionDate: "2026-12-30", TotalCents: 2345}, matchNone},
 		{"a receipt without its date proves nothing", sw, line("OATLY OAT MILK 64OZ", 499), receiptFacts{StoreName: "Kroger", TotalCents: 2345}, matchNone},
 		{"a receipt without its total proves nothing", sw, line("OATLY OAT MILK 64OZ", 499), receiptFacts{StoreName: "Kroger", TransactionDate: "2026-12-11"}, matchNone},
-		{"a date printed but unreadable goes to review", sw, line("OATLY OAT MILK 64OZ", 499), receiptFacts{StoreName: "Kroger", TransactionDate: "12/11/26", TotalCents: 2345}, matchReview},
+		{"a date not in canonical form proves nothing (final review A)", sw, line("OATLY OAT MILK 64OZ", 499), receiptFacts{StoreName: "Kroger", TransactionDate: "12/11/26", TotalCents: 2345}, matchNone},
+		// Owner decision 2026-12-14 (final review H): on or after the
+		// acceptance in the shopper's local date, after its minute when the
+		// receipt prints a time, with no earlier-day slack.
+		{"bought the day before accepting", sw, line("OATLY OAT MILK 64OZ", 499), receiptFacts{StoreName: "Kroger", TransactionDate: "2026-12-09", TotalCents: 2345}, matchNone},
+		{"bought the same day before the accept time", sw, line("OATLY OAT MILK 64OZ", 499), receiptFacts{StoreName: "Kroger", TransactionDate: "2026-12-10", TransactionTime: "14:59", TotalCents: 2345}, matchNone},
+		{"bought the same day after accepting", sw, line("OATLY OAT MILK 64OZ", 499), receiptFacts{StoreName: "Kroger", TransactionDate: "2026-12-10", TransactionTime: "15:00", TotalCents: 2345}, matchProven},
+		{"bought the same day, no time printed", sw, line("OATLY OAT MILK 64OZ", 499), receiptFacts{StoreName: "Kroger", TransactionDate: "2026-12-10", TotalCents: 2345}, matchProven},
+		{"the shopper's local evening is the day before in UTC", with(func(s *swapCandidate) { s.AcceptedAt, s.AcceptOffset = time.Date(2026, 12, 11, 2, 0, 0, 0, time.UTC), -300 }),
+			line("OATLY OAT MILK 64OZ", 499), receiptFacts{StoreName: "Kroger", TransactionDate: "2026-12-10", TransactionTime: "21:30", TotalCents: 2345}, matchProven},
+		{"before the accept time in the shopper's local time", with(func(s *swapCandidate) { s.AcceptedAt, s.AcceptOffset = time.Date(2026, 12, 11, 2, 0, 0, 0, time.UTC), -300 }),
+			line("OATLY OAT MILK 64OZ", 499), receiptFacts{StoreName: "Kroger", TransactionDate: "2026-12-10", TransactionTime: "20:00", TotalCents: 2345}, matchNone},
+		{"the day before the shopper's local date", with(func(s *swapCandidate) { s.AcceptOffset = 600 }), // accepted 01:00 on Dec 11 local
+			line("OATLY OAT MILK 64OZ", 499), receiptFacts{StoreName: "Kroger", TransactionDate: "2026-12-10", TotalCents: 2345}, matchNone},
+		// Final review E: whole words however spaced, and the competitor even
+		// when it shares the offer's brand.
+		{"a spaced competitor name is the competitor", with(func(s *swapCandidate) { s.Brand, s.Product, s.Size, s.Competitor = "Bubly", "Sparkling Water", "", "LaCroix Sparkling Water" }),
+			confirmed("LA CROIX SPARKLING WATER", 1), good, matchNone},
+		{"an in-brand competitor is the competitor", with(func(s *swapCandidate) { s.Brand, s.Product, s.Size, s.Competitor = "Acme", "Organic Milk", "", "Acme Whole Milk" }),
+			confirmed("ACME WHOLE MILK", 1), good, matchNone},
+		{"a competitor the offer's own name contains is not checked", with(func(s *swapCandidate) { s.Brand, s.Product, s.Size, s.Competitor = "Oatly", "Oat Milk Barista", "", "Oatly Oat Milk" }),
+			line("OATLY OAT MILK BARISTA", 499), good, matchProven},
 		{"goat milk is not oat milk", sw, line("OATLY GOAT MILK 64OZ", 499), good, matchReview},
 		{"no deal size skips the size check", with(func(s *swapCandidate) { s.Size = "" }), line("OATLY OAT MILK", 499), good, matchProven},
 		{"shopper confirmed the line flagged for this swap", sw, confirmed("OATLY OAT MLK", 1), good, matchProven},

@@ -225,7 +225,7 @@ func TestFable_ConcurrentClaimsOnOnePurchaseTakeTurns(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer tx.Rollback()
-	if err := lockPurchaseClaims(tx, receipts[0], lines[0]); err != nil {
+	if err := lockPurchaseClaims(tx, receipts[0]); err != nil {
 		t.Fatalf("lock: %v", err)
 	}
 	if _, err := tx.Exec(`INSERT INTO swap_claims (receipt_id, swap_event_id, deal_id, user_id, status, verified_at, line_item_id, line_proof)

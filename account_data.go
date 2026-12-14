@@ -375,7 +375,7 @@ SELECT json_build_object(
 		'points', rd.points, 'amount_cents', rd.amount_cents, 'status', rd.status, 'at', rd.created_at) ORDER BY rd.id)
 		FROM redemptions rd JOIN me ON rd.user_id = me.id), '[]'::json),
 	'receipts', COALESCE((SELECT json_agg(json_build_object(
-		'store', r.store_name, 'store_address', r.store_address, 'date', r.transaction_date,
+		'store', r.store_name, 'store_address', r.store_address, 'date', r.transaction_date, 'time', r.transaction_time,
 		'subtotal_cents', r.subtotal_cents, 'tax_cents', r.tax_cents, 'total_cents', r.total_cents,
 		'items_found', r.items_found, 'items_matched', r.items_matched, 'status', r.status,
 		'uploaded_at', r.created_at,
@@ -829,7 +829,7 @@ var accountPurgeSQL = []string{
 	"DELETE FROM receipts r WHERE r.user_id = ? AND NOT EXISTS (SELECT 1 FROM swap_claims c WHERE c.receipt_id = r.id)",
 	// A kept receipt keeps its store and date, and its photo's fingerprint so
 	// it cannot be used twice; not where the store is or what the basket cost.
-	"UPDATE receipts SET store_address = '', subtotal_cents = 0, tax_cents = 0, total_cents = 0 WHERE user_id = ?",
+	"UPDATE receipts SET store_address = '', transaction_time = '', subtotal_cents = 0, tax_cents = 0, total_cents = 0 WHERE user_id = ?",
 	"DELETE FROM receipt_uploads WHERE user_id = ?",
 	"UPDATE swap_rebates SET attachment_path = '' WHERE user_id = ? AND attachment_path <> ''",
 	// A settled payout keeps its amount, not where it went.

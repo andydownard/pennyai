@@ -45,7 +45,7 @@ func TestSnapshotTripTx_MatchesAddedItem(t *testing.T) {
 	eventID := f.acceptOn(t, f.userID, f.deal(t, "Oatly", "Oat Milk", "", "trial", 0), trigger)
 	f.server.db.Exec("UPDATE swap_events SET added_item_id = ? WHERE id = ?", added, eventID)
 	tx, _ := f.server.db.Begin()
-	tripID, err := snapshotTripTx(tx, f.userID, []int{added})
+	tripID, err := snapshotTripTx(tx, f.userID, []int{added}, nil)
 	if err != nil || tripID == 0 {
 		tx.Rollback()
 		t.Fatalf("snapshotTripTx(added item) = %d, %v", tripID, err)

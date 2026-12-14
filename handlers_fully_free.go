@@ -174,12 +174,17 @@ func (s *Server) verifyFullyFreeRebate(userID string, rebateID int) (ffVerifyRes
 
 	// The terms are the ones accepted: a pending_purchase rebate is a
 	// fully_free acceptance whatever the deal says now, its cap is the
-	// rebate row's amount, and its fee is the one recorded at accept.
+	// rebate row's amount, its fee is the one recorded at accept, and the
+	// offer its receipt must show is the one its trip froze (trip_swaps),
+	// never a later edit of the deal (final review B). Only an acceptance in
+	// no trip, such as a claim made before trips, reads the deal's.
 	var maxRebateCents, platformFeeCents, budgetTotal int
 	var offerBrand, offerProduct string
 	if err := s.db.QueryRow(
-		"SELECT max_rebate_cents, platform_fee_cents, total_budget_cents, offer_brand, offer_product FROM brand_deals WHERE id = ?",
-		dealID,
+		`SELECT bd.max_rebate_cents, bd.platform_fee_cents, bd.total_budget_cents,
+		        COALESCE(ts.offer_brand, bd.offer_brand), COALESCE(ts.offer_product, bd.offer_product)
+		 FROM brand_deals bd LEFT JOIN trip_swaps ts ON ts.swap_event_id = ? WHERE bd.id = ?`,
+		swapEventID, dealID,
 	).Scan(&maxRebateCents, &platformFeeCents, &budgetTotal, &offerBrand, &offerProduct); err != nil {
 		return ffVerifyResult{}, fmt.Errorf("load deal: %w", err)
 	}

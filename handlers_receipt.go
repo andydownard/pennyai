@@ -7,6 +7,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -211,6 +212,26 @@ func (s *Server) handleReceiptConfirm(w http.ResponseWriter, r *http.Request) {
 	var storeName string
 	tx.QueryRow("SELECT store_name FROM receipts WHERE id = ?", receiptID).Scan(&storeName)
 
+	// Lock every line the request names in one statement, in id order, and
+	// work through them in that order: claim writing locks its lines in id
+	// order too (lockClaimParties), so two requests never wait on each other
+	// in a cycle (final review F).
+	sort.SliceStable(req.Confirmations, func(a, b int) bool {
+		return req.Confirmations[a].LineItemID < req.Confirmations[b].LineItemID
+	})
+	if len(req.Confirmations) > 0 {
+		lineIDs := make([]int, len(req.Confirmations))
+		for i, c := range req.Confirmations {
+			lineIDs[i] = c.LineItemID
+		}
+		in, args := inArgs(lineIDs)
+		if _, err := queryColumn[int](tx, "SELECT id FROM receipt_line_items WHERE receipt_id = ? AND id IN ("+in+") ORDER BY id FOR UPDATE",
+			append([]interface{}{receiptID}, args...)...); err != nil {
+			dbError(w, err, "Failed to confirm receipt")
+			return
+		}
+	}
+
 	confirmed := 0
 	for _, c := range req.Confirmations {
 		if c.Confirmed {
@@ -332,8 +353,8 @@ func (s *Server) verifySwapPurchases(scannerID string, receiptID int) int {
 	}
 
 	var rc receiptFacts
-	if err := s.db.QueryRow("SELECT store_name, transaction_date, total_cents FROM receipts WHERE id = ? AND user_id = ?",
-		receiptID, scannerID).Scan(&rc.StoreName, &rc.TransactionDate, &rc.TotalCents); err != nil {
+	if err := s.db.QueryRow("SELECT store_name, transaction_date, transaction_time, total_cents FROM receipts WHERE id = ? AND user_id = ?",
+		receiptID, scannerID).Scan(&rc.StoreName, &rc.TransactionDate, &rc.TransactionTime, &rc.TotalCents); err != nil {
 		return 0
 	}
 	// Brands the app knows: a line naming another one is never proof, so
@@ -516,9 +537,9 @@ func (s *Server) processReceiptEnhanced(userID string, receiptID int, matchedNam
 	structured := s.extractReceiptStructure(images)
 	if structured != nil {
 		// Update receipt with structured data
-		s.db.Exec(`UPDATE receipts SET store_name = ?, store_address = ?, transaction_date = ?,
+		s.db.Exec(`UPDATE receipts SET store_name = ?, store_address = ?, transaction_date = ?, transaction_time = ?,
 			subtotal_cents = ?, tax_cents = ?, total_cents = ? WHERE id = ?`,
-			structured.StoreName, structured.StoreAddress, structured.TransactionDate,
+			structured.StoreName, structured.StoreAddress, structured.TransactionDate, structured.TransactionTime,
 			structured.SubtotalCents, structured.TaxCents, structured.TotalCents, receiptID)
 
 		// Store line items
@@ -559,7 +580,8 @@ func (s *Server) processReceiptEnhanced(userID string, receiptID int, matchedNam
 type receiptStructure struct {
 	StoreName       string            `json:"store_name"`
 	StoreAddress    string            `json:"store_address"`
-	TransactionDate string            `json:"transaction_date"`
+	TransactionDate string            `json:"transaction_date"` // canonical YYYY-MM-DD or ""
+	TransactionTime string            `json:"transaction_time"` // canonical HH:MM or ""
 	SubtotalCents   int               `json:"subtotal_cents"`
 	TaxCents        int               `json:"tax_cents"`
 	TotalCents      int               `json:"total_cents"`
@@ -580,6 +602,7 @@ Return ONLY a JSON object with this exact structure:
   "store_name": "Store Name",
   "store_address": "123 Main St, City, State",
   "transaction_date": "2026-03-07",
+  "transaction_time": "18:42",
   "subtotal_cents": 2499,
   "tax_cents": 200,
   "total_cents": 2699,
@@ -594,6 +617,7 @@ Rules:
 - quantity defaults to 1 unless specified on the receipt
 - raw_text should be EXACTLY as printed on the receipt
 - transaction_date in YYYY-MM-DD format
+- transaction_time is the purchase time printed on the receipt, 24-hour HH:MM; empty string if none is printed
 - If you can't determine a value, use empty string or 0
 - Return ONLY the JSON, no markdown, no code fences` + injectionBoundaryNotice
 
@@ -646,7 +670,11 @@ Rules:
 		log.Printf("[receipt] structured extraction reply is not the expected JSON (%d bytes)", len(text))
 		return nil
 	}
-	// Sanitize extracted string fields
+	// Sanitize extracted string fields. The date and time are stored in one
+	// form or not at all, so two reads of one receipt name one purchase
+	// (purchaseIdentified, samePurchaseClaimedSQL; final review A).
+	result.TransactionDate = canonicalReceiptDate(result.TransactionDate)
+	result.TransactionTime = canonicalReceiptTime(result.TransactionTime)
 	result.StoreName = stripHTML(result.StoreName)
 	result.StoreAddress = stripHTML(result.StoreAddress)
 	if len(result.StoreName) > 200 {

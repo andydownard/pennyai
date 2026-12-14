@@ -147,7 +147,7 @@ describe('SwapCard on the app\'s swap state', () => {
     const opts = setup()
     fireEvent.click(acceptButton())
     await pass(500)
-    expect(sent()).toEqual([{ text: 'accept_swap', swap_deal_id: 7, swap_item_id: 2 }])
+    expect(sent()).toEqual([{ text: 'accept_swap', swap_deal_id: 7, swap_item_id: 2, tz_offset_minutes: -new Date().getTimezoneOffset() }])
     expect(acceptButton()).toBeEnabled()
     expect(screen.queryByTestId('swap-spinner')).not.toBeInTheDocument()
     expect(opts.showToast).toHaveBeenCalledWith('Something went wrong. Try again.', 'error')

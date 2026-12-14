@@ -28,8 +28,14 @@ import (
 // review and is never verified on its own.
 // =============================================================================
 
+// One-time data migrations of the deploy (data_migrations names).
+const (
+	acceptanceHouseholdsMigration  = "pr160_acceptance_households"
+	orphanAcceptanceTripsMigration = "pr160_orphan_acceptance_trips"
+)
+
 // initReceiptTripSchema adds the trip tables and columns. Additive only.
-func initReceiptTripSchema(db dbExecer) error {
+func initReceiptTripSchema(db *sql.DB) error {
 	if _, err := db.Exec(`
 		CREATE TABLE IF NOT EXISTS trips (
 			id           SERIAL PRIMARY KEY,
@@ -116,6 +122,22 @@ func initReceiptTripSchema(db dbExecer) error {
 	// reserved in that claim's transaction, so no other claim uses it
 	// (recordVerifiedClaim; ChatGPT final red-team item 2).
 	addColumnIfNotExists(db, "receipt_line_items", "unit_of_claim_id", "INTEGER DEFAULT NULL")
+	// The purchase's printed time (HH:MM, "" when none), the shopper's UTC
+	// offset at accept, and the store an acceptance's trip pins it to (only
+	// once its item was bought): a purchase proves a swap only on or after
+	// the acceptance, in the shopper's local date and time (final review H, I).
+	addColumnIfNotExists(db, "receipts", "transaction_time", "TEXT NOT NULL DEFAULT ''")
+	addColumnIfNotExists(db, "swap_events", "utc_offset_minutes", "INTEGER DEFAULT NULL")
+	addColumnIfNotExists(db, "trip_swaps", "store_name", "TEXT NOT NULL DEFAULT ''")
+	// Open acceptances made before the household was recorded at accept get
+	// the household their shopper is in at the deploy, once (final review C).
+	// An acceptance still without one has an unknown household, and a
+	// purchase someone already claimed withholds it (samePurchaseClaimedSQL).
+	if err := runDataMigrationOnce(db, acceptanceHouseholdsMigration, `UPDATE swap_events se SET household_id = u.household_id
+		FROM users u WHERE u.id = se.user_id AND se.action = 'accepted' AND se.household_id IS NULL
+		  AND NOT EXISTS (SELECT 1 FROM swap_claims sc WHERE sc.swap_event_id = se.id AND sc.status = 'verified')`); err != nil {
+		return fmt.Errorf("recording the household of open acceptances: %w", err)
+	}
 
 	// Photo captures: one per user and photo+text within a day (row 31).
 	if _, err := db.Exec(`
@@ -150,10 +172,11 @@ type swapCandidate struct {
 	OwnerID         string // who gets the rebate
 	Brand, Product  string // a trial's are its trial product's (dealProofProductSQL)
 	Size            string
-	Units           int    // units the receipt must show: a BOGO's two (dealProofUnitsSQL)
-	Competitor      string // the product the deal swaps away from
-	StoreName       string // the trip's store; "" when unknown
-	AcceptedAt      time.Time
+	Units           int       // units the receipt must show: a BOGO's two (dealProofUnitsSQL)
+	Competitor      string    // the product the deal swaps away from
+	StoreName       string    // the store its trip pins it to; "" when none
+	AcceptedAt      time.Time // when it was accepted (UTC)
+	AcceptOffset    int       // the shopper's UTC offset then, in minutes (0 when unknown)
 	Deadline        time.Time
 }
 
@@ -171,17 +194,62 @@ type lineCandidate struct {
 // receiptFacts are the receipt header fields the server extracted.
 type receiptFacts struct {
 	StoreName       string
-	TransactionDate string   // YYYY-MM-DD, "" when unknown
+	TransactionDate string   // YYYY-MM-DD, "" when unknown (canonicalReceiptDate)
+	TransactionTime string   // HH:MM as printed, "" when none (canonicalReceiptTime)
 	TotalCents      int      // 0 when unknown
 	KnownBrands     []string // brand names the app knows (brands table)
 }
 
 // purchaseIdentified reports whether a receipt names its purchase: a
-// transaction date and a total. Without them one purchase photographed twice
-// cannot be told from two, so the receipt proves nothing (ChatGPT re-check
-// item 2: withhold rather than pay).
+// canonical transaction date (canonicalReceiptDate) and a total. Without them
+// one purchase photographed twice cannot be told from two, so the receipt
+// proves nothing (ChatGPT re-checks: withhold rather than pay).
 func purchaseIdentified(transactionDate string, totalCents int) bool {
-	return strings.TrimSpace(transactionDate) != "" && totalCents > 0
+	_, err := time.Parse("2006-01-02", transactionDate)
+	return err == nil && totalCents > 0
+}
+
+// receiptDateLayouts are the ways a receipt prints its date.
+var receiptDateLayouts = []string{"2006-01-02", "2006/01/02", "01/02/2006", "1/2/2006", "01/02/06", "1/2/06",
+	"01-02-2006", "1-2-2006", "01-02-06", "Jan 2, 2006", "Jan 2 2006", "January 2, 2006", "2 Jan 2006"}
+
+// canonicalReceiptDate turns the date the extraction read into YYYY-MM-DD,
+// or "" when it is not a calendar date. A time printed after the date is
+// read on its own (canonicalReceiptTime). The extraction stores only this,
+// so the matcher, the duplicate check and the purchase lock all compare one
+// form (final review A).
+func canonicalReceiptDate(s string) string {
+	s = strings.TrimSpace(s)
+	candidates := []string{s}
+	if f := strings.Fields(s); len(f) > 1 {
+		candidates = append(candidates, f[0])
+	}
+	if len(s) > 10 {
+		candidates = append(candidates, s[:10])
+	}
+	for _, c := range candidates {
+		for _, layout := range receiptDateLayouts {
+			if d, err := time.Parse(layout, c); err == nil {
+				return d.Format("2006-01-02")
+			}
+		}
+	}
+	return ""
+}
+
+// receiptTimeLayouts are the ways a receipt prints its time.
+var receiptTimeLayouts = []string{"15:04", "15:04:05", "3:04 PM", "3:04PM", "03:04 PM", "03:04PM", "3:04:05 PM", "3:04:05PM"}
+
+// canonicalReceiptTime turns the time the extraction read into 24-hour
+// HH:MM, or "" when none is printed or it cannot be read.
+func canonicalReceiptTime(s string) string {
+	s = strings.ToUpper(strings.TrimSpace(s))
+	for _, layout := range receiptTimeLayouts {
+		if t, err := time.Parse(layout, s); err == nil {
+			return t.Format("15:04")
+		}
+	}
+	return ""
 }
 
 // condense lowercases s and keeps letters and digits only, so "Hellmann's
@@ -350,9 +418,9 @@ func packSizeEvidence(raw, dealSize string) int {
 // (purchaseIdentified), neither brand nor product on the line, another pack
 // size, another store, a date outside the window. Uncertain evidence is
 // matchReview: brand only (product not printed), brand not printed, product
-// abbreviated, pack size not printed, store unreadable, a date printed but
-// unreadable. The shopper's explicit yes in the check-item review verifies an
-// uncertain line, never a contradiction.
+// abbreviated, pack size not printed, store unreadable. The shopper's
+// explicit yes in the check-item review verifies an uncertain line, never a
+// contradiction.
 func matchSwapLine(sw swapCandidate, ln lineCandidate, rc receiptFacts) (matchVerdict, int) {
 	if ln.PriceCents <= 0 || !purchaseIdentified(rc.TransactionDate, rc.TotalCents) {
 		return matchNone, 0
@@ -395,16 +463,11 @@ func matchSwapLine(sw swapCandidate, ln lineCandidate, rc receiptFacts) (matchVe
 		}
 	}
 
-	// Date: from the day before acceptance (time zones) to the day after the
-	// deadline.
-	if d, err := time.Parse("2006-01-02", strings.TrimSpace(rc.TransactionDate)); err != nil {
-		uncertain = true
-	} else {
-		from := truncDay(sw.AcceptedAt).AddDate(0, 0, -1)
-		to := truncDay(sw.Deadline).AddDate(0, 0, 1)
-		if d.Before(from) || d.After(to) {
-			return matchNone, 0
-		}
+	// Date: on or after the acceptance in the shopper's local date and, when
+	// the receipt prints its time, not before the minute of acceptance (owner
+	// decision 2026-12-14, final review H); up to the day after the deadline.
+	if !purchasedAfterAcceptance(sw, rc) {
+		return matchNone, 0
 	}
 
 	score := len(condense(sw.Product))
@@ -426,41 +489,34 @@ func matchSwapLine(sw swapCandidate, ln lineCandidate, rc receiptFacts) (matchVe
 }
 
 // lineNamesOtherBrand reports whether raw names the deal's competitor or a
-// known brand other than the offer's. A brand inside the offer's own brand or
-// product ("Oat" in "Oatly Oat Milk") never counts against it. The competitor
-// the deal names, and its brand word alone, count at any length ("Jif",
-// "JIF CRMY PEANUT BUTTER"; ChatGPT re-checks); a known brand shorter than
-// four letters is ignored ("All").
+// known brand other than the offer's, as whole words however they are spaced
+// ("LA CROIX" is LaCroix; spanNames). A name inside the offer's own brand or
+// product ("Oat" in "Oatly Oat Milk") never counts against it. The
+// competitor the deal names counts at any length and even when it shares the
+// offer's brand ("Acme Whole Milk" against Acme Organic Milk), and so does
+// its brand word alone ("JIF CRMY PEANUT BUTTER") unless that is the offer's
+// own brand; a known brand shorter than four letters is ignored ("All").
 func lineNamesOtherBrand(raw string, sw swapCandidate, known []string) bool {
-	text := condense(raw)
-	lineWords := map[string]bool{}
-	for _, w := range words(raw) {
-		lineWords[w] = true
-	}
 	offer := condense(sw.Brand + " " + sw.Product)
 	ob := condense(sw.Brand)
-	names := func(name string, minLetters int) bool {
+	names := func(name string, minLetters int, ownBrandToo bool) bool {
 		c := condense(name)
-		if c == "" || len(c) < minLetters || strings.Contains(offer, c) || (ob != "" && strings.Contains(c, ob)) {
+		if c == "" || len(c) < minLetters || strings.Contains(offer, c) ||
+			(!ownBrandToo && ob != "" && strings.Contains(c, ob)) {
 			return false
 		}
-		ws := words(name)
-		if len(ws) == 1 {
-			return lineWords[ws[0]]
-		}
-		return strings.Contains(text, c)
+		return spanNames(raw, name)
 	}
 	if comp := strings.TrimSpace(sw.Competitor); comp != "" {
-		if names(comp, 1) {
+		if names(comp, 1, true) {
 			return true
 		}
-		// The competitor's brand word alone ("SKIPPY CRMY PB").
-		if ws := words(comp); len(ws) > 1 && names(ws[0], 1) {
+		if ws := words(comp); len(ws) > 1 && names(ws[0], 1, false) {
 			return true
 		}
 	}
 	for _, b := range known {
-		if names(b, 4) {
+		if names(b, 4, false) {
 			return true
 		}
 	}
@@ -478,6 +534,37 @@ func truncDay(t time.Time) time.Time {
 	return time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, time.UTC)
 }
 
+// acceptOffsetMinutes is the UTC offset an accept request sent, in minutes
+// east of UTC, or nil (stored NULL, read as UTC) when it sent none or one no
+// place on Earth uses (beyond 14 hours either way).
+func acceptOffsetMinutes(v *int) interface{} {
+	if v == nil || *v < -14*60 || *v > 14*60 {
+		return nil
+	}
+	return *v
+}
+
+// purchasedAfterAcceptance reports whether the receipt's purchase (a
+// canonical date, see purchaseIdentified) falls on or after sw's acceptance
+// in the shopper's local date (their UTC offset at accept; UTC when unknown),
+// no earlier than its minute when the receipt prints a time, and no later
+// than the day after the deadline.
+func purchasedAfterAcceptance(sw swapCandidate, rc receiptFacts) bool {
+	d, err := time.Parse("2006-01-02", rc.TransactionDate)
+	if err != nil {
+		return false
+	}
+	accepted := sw.AcceptedAt.UTC().Add(time.Duration(sw.AcceptOffset) * time.Minute)
+	acceptDay := truncDay(accepted)
+	if d.Before(acceptDay) || d.After(truncDay(sw.Deadline).AddDate(0, 0, 1)) {
+		return false
+	}
+	if t, err := time.Parse("15:04", rc.TransactionTime); err == nil && d.Equal(acceptDay) {
+		return t.Hour()*60+t.Minute() >= accepted.Hour()*60+accepted.Minute()
+	}
+	return true
+}
+
 // --- Trips --------------------------------------------------------------------
 
 // tripHousehold returns userID's household id (0 for none) and its members
@@ -491,7 +578,8 @@ func tripHousehold(db dbExecer, userID string) (int64, []string) {
 	return hh, members
 }
 
-func inArgs(values []string) (string, []interface{}) {
+// inArgs is the placeholders and args of an IN list of values.
+func inArgs[T any](values []T) (string, []interface{}) {
 	args := make([]interface{}, len(values))
 	for i, v := range values {
 		args[i] = v
@@ -499,11 +587,25 @@ func inArgs(values []string) (string, []interface{}) {
 	return strings.TrimSuffix(strings.Repeat("?,", len(values)), ","), args
 }
 
+// acceptanceDeadlineSQL is when acceptance se of deal bd must have its
+// receipt: its brand hold's expiry when it has one, the window the shopper
+// was shown (swapReceiptWindow), else that window computed: 24 hours for
+// fully_free, the deal's grace days (seven by default) otherwise (final
+// review G).
+func acceptanceDeadlineSQL(se, bd string) string {
+	return `COALESCE((SELECT dh.hold_expires_at FROM brand_transactions dh WHERE dh.swap_event_id = ` + se + `.id AND dh.type = 'rebate_hold'),
+		` + se + `.created_at + CASE WHEN ` + bd + `.deal_type = 'fully_free' THEN make_interval(secs => ` + strconv.Itoa(int(fullyFreeReservationTTL.Seconds())) + `)
+		ELSE make_interval(days => ` + receiptGraceDaysSQL(bd+".receipt_grace_days") + `) END)`
+}
+
 // openAcceptanceSQL is true for accepted swap se of deal bd that is inside
-// its receipt window and not proven yet.
+// its receipt window and not proven yet, of an account not being deleted,
+// with no rebate that ended or was paid.
 var openAcceptanceSQL = `se.action = 'accepted'
-	AND se.created_at + make_interval(days => ` + receiptGraceDaysSQL("bd.receipt_grace_days") + `) >= NOW()
-	AND NOT EXISTS (SELECT 1 FROM swap_claims sc WHERE sc.swap_event_id = se.id AND sc.status = 'verified')`
+	AND ` + acceptanceDeadlineSQL("se", "bd") + ` >= NOW()
+	AND NOT EXISTS (SELECT 1 FROM swap_claims sc WHERE sc.swap_event_id = se.id AND sc.status = 'verified')
+	AND NOT EXISTS (SELECT 1 FROM account_deletions oad WHERE oad.user_id = se.user_id)
+	AND NOT EXISTS (SELECT 1 FROM swap_rebates osr WHERE osr.swap_event_id = se.id AND osr.status IN ('ended', 'paid', 'issued'))`
 
 // What a receipt must show to prove an acceptance of the deal aliased a
 // (ChatGPT re-check item 5): a trial's trial product and size, what its
@@ -526,16 +628,23 @@ func dealProofUnitsSQL(a string) string {
 	return `(CASE WHEN ` + a + `.deal_type = 'bogo' THEN GREATEST(` + a + `.quantity_offered, 2) ELSE 1 END)`
 }
 
+// tripSwapColumns are a trip_swaps row's columns, and tripSwapValuesSQL
+// their values for acceptance se of deal bd in trip tripExpr: the terms a
+// receipt must match, as accepted, and the deadline.
+const tripSwapColumns = `trip_id, swap_event_id, deal_id, rebate_user_id, offer_brand, offer_product, offer_size, accepted_at, deadline,
+	competitor_product, required_quantity`
+
+func tripSwapValuesSQL(tripExpr string) string {
+	return tripExpr + `, se.id, se.deal_id, se.user_id, bd.offer_brand, ` + dealProofProductSQL("bd") + `, ` + dealProofSizeSQL("bd") + `, se.created_at,
+		` + acceptanceDeadlineSQL("se", "bd") + `, COALESCE(bd.competitor_product, ''), ` + dealProofUnitsSQL("bd")
+}
+
 // insertTripSwapsSQL saves into trip ? (its first placeholder) the open
 // acceptances matching where (conditions on se and bd, whose placeholders
-// follow), with the terms a receipt must match and the deadline. An
-// acceptance already in a trip stays in that one.
+// follow). An acceptance already in a trip stays in that one.
 func insertTripSwapsSQL(where string) string {
-	return `INSERT INTO trip_swaps (trip_id, swap_event_id, deal_id, rebate_user_id, offer_brand, offer_product, offer_size, accepted_at, deadline,
-			competitor_product, required_quantity)
-		SELECT ?, se.id, se.deal_id, se.user_id, bd.offer_brand, ` + dealProofProductSQL("bd") + `, ` + dealProofSizeSQL("bd") + `, se.created_at,
-		       se.created_at + make_interval(days => ` + receiptGraceDaysSQL("bd.receipt_grace_days") + `), COALESCE(bd.competitor_product, ''),
-		       ` + dealProofUnitsSQL("bd") + `
+	return `INSERT INTO trip_swaps (` + tripSwapColumns + `)
+		SELECT ` + tripSwapValuesSQL("?") + `
 		FROM swap_events se JOIN brand_deals bd ON bd.id = se.deal_id
 		WHERE ` + openAcceptanceSQL + ` AND ` + where + `
 		ON CONFLICT (swap_event_id) DO NOTHING`
@@ -552,17 +661,15 @@ const orphanAcceptanceSQL = `NOT EXISTS (SELECT 1 FROM trip_swaps ots WHERE ots.
 // nothing to save (no trip row is left behind). Run it in the same
 // transaction that removes those items, so an acceptance is snapshotted
 // exactly when its item leaves the list, and a failed clear saves nothing.
-func snapshotTripTx(tx dbExecer, userID string, itemIDs []int) (int, error) {
+// Only the swaps on boughtIDs (items checked off) are pinned to the trip's
+// store: a swap not bought yet may be bought elsewhere (final review I).
+func snapshotTripTx(tx dbExecer, userID string, itemIDs, boughtIDs []int) (int, error) {
 	if len(itemIDs) == 0 {
 		return 0, nil
 	}
 	hh, members := tripHousehold(tx, userID)
 	memberIn, memberArgs := inArgs(members)
-	itemIn := strings.TrimSuffix(strings.Repeat("?,", len(itemIDs)), ",")
-	itemArgs := make([]interface{}, len(itemIDs))
-	for i, id := range itemIDs {
-		itemArgs[i] = id
-	}
+	itemIn, itemArgs := inArgs(itemIDs)
 
 	// The store is the one the household chose in Store Mode
 	// (householdSelectedStore), when chosen in the last day; otherwise none,
@@ -588,6 +695,14 @@ func snapshotTripTx(tx dbExecer, userID string, itemIDs []int) (int, error) {
 		}
 		return 0, nil
 	}
+	if storeName != "" && len(boughtIDs) > 0 {
+		boughtIn, boughtArgs := inArgs(boughtIDs)
+		if _, err := tx.Exec(`UPDATE trip_swaps SET store_name = ? WHERE trip_id = ? AND swap_event_id IN
+			(SELECT id FROM swap_events WHERE item_id IN (`+boughtIn+`) OR added_item_id IN (`+boughtIn+`))`,
+			append(append([]interface{}{storeName, tripID}, boughtArgs...), boughtArgs...)...); err != nil {
+			return 0, err
+		}
+	}
 	return tripID, nil
 }
 
@@ -612,36 +727,41 @@ func tripStore(q dbExecer, householdID int64) (string, int64) {
 // first (the shopper scanned before clearing), otherwise the household's
 // latest trip. A household that has never saved a trip gets an empty one, so
 // every new receipt names a trip and is never matched against acceptances
-// outside it.
+// outside it. The household is read under its users locks (final review F).
 func currentTripFor(db *PGDB, userID string) (int, error) {
-	hh, members := tripHousehold(db, userID)
-	memberIn, memberArgs := inArgs(members)
-
 	tx, err := db.Begin()
 	if err != nil {
 		return 0, err
 	}
 	defer tx.Rollback()
+	if err := lockHouseholdUsers(tx, userID); err != nil {
+		return 0, err
+	}
+	hh, members := tripHousehold(tx, userID)
+	memberIn, memberArgs := inArgs(members)
 
-	var itemIDs []int
-	rows, err := tx.Query("SELECT id FROM list_items WHERE user_id IN ("+memberIn+")", memberArgs...)
+	var itemIDs, bought []int
+	rows, err := tx.Query("SELECT id, checked FROM list_items WHERE user_id IN ("+memberIn+")", memberArgs...)
 	if err != nil {
 		return 0, err
 	}
 	for rows.Next() {
-		var id int
-		if err := rows.Scan(&id); err != nil {
+		var id, checked int
+		if err := rows.Scan(&id, &checked); err != nil {
 			rows.Close()
 			return 0, err
 		}
 		itemIDs = append(itemIDs, id)
+		if checked == 1 {
+			bought = append(bought, id)
+		}
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
 		return 0, err
 	}
 
-	tripID, err := snapshotTripTx(tx, userID, itemIDs)
+	tripID, err := snapshotTripTx(tx, userID, itemIDs, bought)
 	if err != nil {
 		return 0, err
 	}
@@ -673,8 +793,7 @@ const visibleTripSQL = `((household_id IS NOT NULL AND household_id = (SELECT ho
 // clearListSavingTrip deletes the household's whole list and, in the same
 // transaction, saves the trip for the accepted swaps on the deleted items.
 func (s *Server) clearListSavingTrip(userID string) error {
-	whereClause, whereArgs := householdItemsWhereClause(s.db, userID)
-	_, err := s.deleteListItemsSavingTrip(userID, "DELETE FROM list_items WHERE "+whereClause, whereArgs...)
+	_, err := s.deleteListItemsSavingTrip(userID, "TRUE")
 	return err
 }
 
@@ -696,54 +815,59 @@ func claimHouseholdsSQL(r, e string) []string {
 	return []string{r + ".household_id", tripHouseholdSQL(e + ".id"), e + ".household_id"}
 }
 
-// samePurchaseClaimedSQL is true when line lineExpr of receipt receiptExpr,
-// offered as proof of acceptance eventExpr, is a purchase the household
-// already claimed (Fable re-check item 1): another receipt with the same
-// purchase date and total holds a verified claim on a line with the same
-// printed text (letters and digits) and price, and the two claims share a
-// scanner or a household (claimHouseholdsSQL), so a housemate who leaves,
-// before or after a trip is saved and before or after the household claims,
-// cannot claim the household's purchase again (ChatGPT re-checks). A receipt
-// saved with no household might be anyone's, so it shares one with every
-// claim, and a claimed receipt whose total is gone (a purged account's, or
-// one read before totals mattered) is matched on its date alone: either way
-// withheld rather than paid. A retaken photo has new bytes, so image dedupe
-// misses it; this catches it. A receipt without its date or total proves
-// nothing at all (purchaseIdentified). Two households may each claim one
-// paper receipt (Andy decides). Placeholders, in order: receipt, line,
-// acceptance. Run it after lockPurchaseClaims.
-func samePurchaseClaimedSQL(receiptExpr, lineExpr, eventExpr string) string {
+// offerKeySQL is the offer acceptance e claims, letters and digits only:
+// its brand and the product a receipt must show, as accepted (trip_swaps)
+// or else as the deal states them.
+func offerKeySQL(e string) string {
+	return `(SELECT ` + condenseSQL("COALESCE(okt.offer_brand, okd.offer_brand) || COALESCE(okt.offer_product, "+dealProofProductSQL("okd")+")") + `
+		FROM brand_deals okd LEFT JOIN trip_swaps okt ON okt.swap_event_id = ` + e + `.id WHERE okd.id = ` + e + `.deal_id)`
+}
+
+// samePurchaseClaimedSQL is true when receipt receiptExpr, offered as proof
+// of acceptance eventExpr, is a purchase already claimed (Fable re-check
+// item 1): another receipt of the same canonical purchase date and total
+// holds a verified claim for the same offer (the same deal, or the same
+// brand and product, offerKeySQL), and the two claims share a scanner or a
+// household (claimHouseholdsSQL). The purchase is named by those facts, never
+// by the line text and price a model read, which differ between two photos
+// of one paper receipt (final review A). A housemate who leaves, before or
+// after a trip is saved and before or after the household claims, cannot
+// claim the household's purchase again. A receipt or an acceptance whose
+// household is unknown might be anyone's, so it shares one with every claim,
+// and a claimed receipt whose total is gone (a purged account's) is matched
+// on its date alone: either way withheld rather than paid. Two households may
+// each claim one paper receipt (Andy decides). Placeholders, in order:
+// receipt, acceptance. Run it after lockPurchaseClaims.
+func samePurchaseClaimedSQL(receiptExpr, eventExpr string) string {
 	theirs := strings.Join(claimHouseholdsSQL("orr", "oe"), ", ")
 	var shared []string
 	for _, mine := range claimHouseholdsSQL("nr", "ne") {
 		shared = append(shared, mine+" IN ("+theirs+")")
 	}
-	return `EXISTS (SELECT 1 FROM receipts nr JOIN receipt_line_items nl ON nl.receipt_id = nr.id AND nr.id = ` + receiptExpr + ` AND nl.id = ` + lineExpr + `
-		LEFT JOIN swap_events ne ON ne.id = ` + eventExpr + `
+	return `EXISTS (SELECT 1 FROM receipts nr JOIN swap_events ne ON nr.id = ` + receiptExpr + ` AND ne.id = ` + eventExpr + `
 		JOIN receipts orr ON orr.id <> nr.id AND orr.transaction_date = nr.transaction_date
 		  AND (orr.total_cents = nr.total_cents OR orr.total_cents = 0)
 		JOIN swap_claims oc ON oc.receipt_id = orr.id AND oc.status = 'verified'
 		LEFT JOIN swap_events oe ON oe.id = oc.swap_event_id
-		JOIN receipt_line_items ol ON ol.id = oc.line_item_id AND ol.price_cents = nl.price_cents
-		  AND ` + condenseSQL("ol.raw_text") + ` = ` + condenseSQL("nl.raw_text") + `
-		WHERE orr.user_id = nr.user_id OR orr.household_id IS NULL OR nr.household_id IS NULL
-		   OR ` + strings.Join(shared, " OR ") + `)`
+		WHERE (oc.deal_id = ne.deal_id OR ` + offerKeySQL("oe") + ` = ` + offerKeySQL("ne") + `)
+		  AND (orr.user_id = nr.user_id OR orr.household_id IS NULL OR nr.household_id IS NULL
+		       OR oe.household_id IS NULL OR ne.household_id IS NULL
+		       OR ` + strings.Join(shared, " OR ") + `))`
 }
 
 // reserveClaimUnits reserves for claimID, inside tx, the further lines a BOGO
-// counts as units (unitLines) and rechecks that the claim's lines show the
-// units its acceptance needs (ChatGPT final red-team item 2). Each further
-// line must be printed like the claim's own line (text and price), priced,
-// not rejected, and back no verified claim; one conditional UPDATE locks and
-// reserves it, so two claims never count one box. The purchase lock
-// (lockPurchaseClaims) covers every such line, since they print the same.
-// false means write no claim.
+// counts as units (unitLines, each of which proved the product itself) and
+// rechecks that the claim's lines show the units its acceptance needs
+// (ChatGPT final red-team item 2). Each further line must be on the receipt,
+// priced, not rejected, and back no verified claim; the claim locked every
+// line in id order first (lockClaimParties), and one conditional UPDATE
+// reserves it, so two claims never count one box. false means write no
+// claim.
 func reserveClaimUnits(tx dbExecer, claimID, swapEventID, lineItemID int, unitLineIDs []int) (bool, error) {
 	for _, id := range unitLineIDs {
 		res, err := tx.Exec(`UPDATE receipt_line_items u SET unit_of_claim_id = ?
 			FROM receipt_line_items p
-			WHERE u.id = ? AND p.id = ? AND u.id <> p.id AND u.receipt_id = p.receipt_id AND u.price_cents = p.price_cents
-			  AND `+condenseSQL("u.raw_text")+` = `+condenseSQL("p.raw_text")+`
+			WHERE u.id = ? AND p.id = ? AND u.id <> p.id AND u.receipt_id = p.receipt_id
 			  AND u.price_cents > 0 AND u.confidence <> 'rejected' AND NOT `+lineSpentSQL("u"),
 			claimID, id, lineItemID)
 		if err != nil {
@@ -766,21 +890,23 @@ func reserveClaimUnits(tx dbExecer, claimID, swapEventID, lineItemID int, unitLi
 	return shown >= need, nil
 }
 
-// lockPurchaseClaims makes, inside tx, claims on one purchase (the receipt's
-// date and total, the line's printed text and price) take turns, so two
-// photos of one receipt proven at the same moment cannot both find no claim
+// lockPurchaseClaims makes, inside tx, claims on one purchase (the
+// receipt's canonical date and total) take turns, so two photos of one
+// receipt proven at the same moment cannot both find no claim
 // (samePurchaseClaimedSQL). Take it before any other lock of the claim.
-func lockPurchaseClaims(tx dbExecer, receiptID, lineItemID int) error {
-	_, err := tx.Exec(`SELECT pg_advisory_xact_lock(hashtext('purchase:' || r.transaction_date || ':' || r.total_cents || ':' || li.price_cents || ':' || `+condenseSQL("li.raw_text")+`))
-		FROM receipts r JOIN receipt_line_items li ON li.receipt_id = r.id WHERE r.id = ? AND li.id = ?`, receiptID, lineItemID)
+func lockPurchaseClaims(tx dbExecer, receiptID int) error {
+	_, err := tx.Exec(`SELECT pg_advisory_xact_lock(hashtext('purchase:' || transaction_date || ':' || total_cents))
+		FROM receipts WHERE id = ?`, receiptID)
 	return err
 }
 
-// deleteListItemsSavingTrip runs deleteSQL (a DELETE FROM list_items ...
-// with its args) and, in the same transaction, saves the trip for the
-// accepted swaps on the deleted items, so a swipe delete or Penny's "remove"
-// never strands a rebate (Fable re-check item 5). Returns the rows deleted.
-func (s *Server) deleteListItemsSavingTrip(userID, deleteSQL string, args ...interface{}) (int, error) {
+// deleteListItemsSavingTrip deletes the household's list items matching
+// itemCond (with its args) and, in the same transaction, saves the trip for
+// the accepted swaps on them, so a swipe delete or Penny's "remove" never
+// strands a rebate (Fable re-check item 5). The household is read after its
+// users rows are locked (final review F), so a shopper who has just left
+// deletes nothing of a former housemate's. Returns the rows deleted.
+func (s *Server) deleteListItemsSavingTrip(userID, itemCond string, args ...interface{}) (int, error) {
 	tx, err := s.db.Begin()
 	if err != nil {
 		return 0, err
@@ -792,66 +918,50 @@ func (s *Server) deleteListItemsSavingTrip(userID, deleteSQL string, args ...int
 	if err := lockHouseholdUsers(tx, userID); err != nil {
 		return 0, err
 	}
-	rows, err := tx.Query(deleteSQL+" RETURNING id", args...)
+	whereClause, whereArgs := householdItemsWhereClause(tx, userID)
+	rows, err := tx.Query("DELETE FROM list_items WHERE ("+itemCond+") AND "+whereClause+" RETURNING id, checked",
+		append(append([]interface{}{}, args...), whereArgs...)...)
 	if err != nil {
 		return 0, err
 	}
-	var ids []int
+	var ids, bought []int
 	for rows.Next() {
-		var id int
-		if err := rows.Scan(&id); err != nil {
+		var id, checked int
+		if err := rows.Scan(&id, &checked); err != nil {
 			rows.Close()
 			return 0, err
 		}
 		ids = append(ids, id)
+		if checked == 1 {
+			bought = append(bought, id)
+		}
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
 		return 0, err
 	}
-	if _, err := snapshotTripTx(tx, userID, ids); err != nil {
+	if _, err := snapshotTripTx(tx, userID, ids, bought); err != nil {
 		return 0, err
 	}
 	return len(ids), tx.Commit()
 }
 
-// backfillOrphanAcceptances puts into a trip every open acceptance that is
-// in none and whose list items are gone (cleared before trips existed, the
-// deploy boundary), one trip per rebate owner. Idempotent: an acceptance in
-// a trip is never touched again.
+// backfillOrphanAcceptances puts into a trip, once at the deploy, every open
+// acceptance that is in none and whose list items are gone (cleared before
+// trips existed), one trip per rebate owner. The trip records no household:
+// nobody knows which household the shopping was for, so only its owner may
+// prove it (final review C). Open excludes deleted accounts and ended
+// rebates (openAcceptanceSQL).
 func (s *Server) backfillOrphanAcceptances() {
-	users, err := queryColumn[string](s.db, `SELECT DISTINCT se.user_id FROM swap_events se JOIN brand_deals bd ON bd.id = se.deal_id
-		WHERE `+openAcceptanceSQL+` AND `+orphanAcceptanceSQL)
-	if err != nil {
-		log.Printf("[trips] orphan acceptance lookup failed: %v", err)
-		return
+	orphans := `FROM swap_events se JOIN brand_deals bd ON bd.id = se.deal_id WHERE ` + openAcceptanceSQL + ` AND ` + orphanAcceptanceSQL
+	if err := runDataMigrationOnce(s.db.DB, orphanAcceptanceTripsMigration, `WITH owners AS (
+			INSERT INTO trips (user_id, household_id) SELECT DISTINCT se.user_id, NULL::integer `+orphans+`
+			RETURNING id, user_id)
+		INSERT INTO trip_swaps (`+tripSwapColumns+`)
+		SELECT `+tripSwapValuesSQL("owners.id")+` `+strings.Replace(orphans, "WHERE ", "JOIN owners ON owners.user_id = se.user_id WHERE ", 1)+`
+		ON CONFLICT (swap_event_id) DO NOTHING`); err != nil {
+		log.Printf("[trips] orphan acceptance backfill failed: %v", err)
 	}
-	for _, u := range users {
-		if err := s.backfillOrphansFor(u); err != nil {
-			log.Printf("[trips] orphan backfill for %s failed: %v", u, err)
-		}
-	}
-}
-
-func (s *Server) backfillOrphansFor(userID string) error {
-	tx, err := s.db.Begin()
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	var tripID int
-	if err := tx.QueryRow("INSERT INTO trips (user_id, household_id) VALUES (?, (SELECT household_id FROM users WHERE id = ?)) RETURNING id",
-		userID, userID).Scan(&tripID); err != nil {
-		return err
-	}
-	res, err := tx.Exec(insertTripSwapsSQL("se.user_id = ? AND "+orphanAcceptanceSQL), tripID, userID)
-	if err != nil {
-		return err
-	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return nil // nothing left: the deferred rollback drops the empty trip
-	}
-	return tx.Commit()
 }
 
 // tripVisibleTo reports whether userID may use tripID now.
@@ -880,13 +990,17 @@ func claimableSwaps(db dbExecer, receiptID int, scannerID string) ([]swapCandida
 	if err := db.QueryRow("SELECT trip_id FROM receipts WHERE id = ? AND user_id = ?", receiptID, scannerID).Scan(&tripID); err != nil {
 		return nil, err
 	}
+	// The acceptance's moment in UTC, its shopper's offset then and its
+	// deadline's day: purchasedAfterAcceptance reads them.
+	const acceptedCols = `to_char(%s AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS'), COALESCE(se.utc_offset_minutes, 0),
+		to_char(%s AT TIME ZONE 'UTC', 'YYYY-MM-DD')`
 	var rows *sql.Rows
 	var err error
 	if tripID.Valid {
 		rows, err = db.Query(`SELECT ts.swap_event_id, ts.deal_id, ts.rebate_user_id, ts.offer_brand, ts.offer_product, ts.offer_size,
-				ts.required_quantity, ts.competitor_product, t.store_name,
-				to_char(ts.accepted_at AT TIME ZONE 'UTC', 'YYYY-MM-DD'), to_char(ts.deadline AT TIME ZONE 'UTC', 'YYYY-MM-DD')
+				ts.required_quantity, ts.competitor_product, ts.store_name, `+fmt.Sprintf(acceptedCols, "ts.accepted_at", "ts.deadline")+`
 			FROM trip_swaps ts JOIN trips t ON t.id = ts.trip_id
+			JOIN swap_events se ON se.id = ts.swap_event_id
 			JOIN receipts r ON r.id = ?
 			WHERE (ts.rebate_user_id = ?
 			       OR (t.household_id IS NOT NULL
@@ -900,8 +1014,7 @@ func claimableSwaps(db dbExecer, receiptID int, scannerID string) ([]swapCandida
 	} else {
 		rows, err = db.Query(`SELECT se.id, se.deal_id, se.user_id, bd.offer_brand, `+dealProofProductSQL("bd")+`, `+dealProofSizeSQL("bd")+`,
 				`+dealProofUnitsSQL("bd")+`, COALESCE(bd.competitor_product, ''), '',
-				to_char(se.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD'),
-				to_char((se.created_at + make_interval(days => `+receiptGraceDaysSQL("bd.receipt_grace_days")+`)) AT TIME ZONE 'UTC', 'YYYY-MM-DD')
+				`+fmt.Sprintf(acceptedCols, "se.created_at", "("+acceptanceDeadlineSQL("se", "bd")+")")+`
 			FROM swap_events se JOIN brand_deals bd ON bd.id = se.deal_id
 			WHERE se.user_id = ? AND se.action = 'accepted'
 			  AND NOT EXISTS (SELECT 1 FROM swap_claims sc WHERE sc.swap_event_id = se.id AND sc.status = 'verified')
@@ -915,10 +1028,11 @@ func claimableSwaps(db dbExecer, receiptID int, scannerID string) ([]swapCandida
 	for rows.Next() {
 		var c swapCandidate
 		var accepted, deadline string
-		if err := rows.Scan(&c.EventID, &c.DealID, &c.OwnerID, &c.Brand, &c.Product, &c.Size, &c.Units, &c.Competitor, &c.StoreName, &accepted, &deadline); err != nil {
+		if err := rows.Scan(&c.EventID, &c.DealID, &c.OwnerID, &c.Brand, &c.Product, &c.Size, &c.Units, &c.Competitor, &c.StoreName,
+			&accepted, &c.AcceptOffset, &deadline); err != nil {
 			return nil, err
 		}
-		c.AcceptedAt, _ = time.Parse("2006-01-02", accepted)
+		c.AcceptedAt, _ = time.Parse("2006-01-02T15:04:05", accepted)
 		c.Deadline, _ = time.Parse("2006-01-02", deadline)
 		out = append(out, c)
 	}
@@ -943,17 +1057,19 @@ func lineUnits(l lineCandidate) int {
 
 // unitLines returns the lines an acceptance that needs `need` units spends
 // with line li: li itself and, while its units fall short, the next lines
-// not in used that are printed the same (text and price), as a BOGO's second
-// box usually is. ok is false when the receipt shows fewer units (ChatGPT
+// not in used that prove the acceptance on their own (proves: brand,
+// product, pack size, every rule matchSwapLine applies), as a BOGO's second
+// box does. A line of another size ("1.5 OZ" for "15 OZ") is not a unit
+// (final review D). ok is false when the receipt shows fewer units (ChatGPT
 // re-check item 5). The claim reserves the further lines in its own
 // transaction (recordVerifiedClaim), so no other claim counts them again.
-func unitLines(lines []lineCandidate, li, need int, used map[int]bool) (spent []int, ok bool) {
+func unitLines(lines []lineCandidate, li, need int, used map[int]bool, proves func(lj int) bool) (spent []int, ok bool) {
 	spent, units := []int{li}, lineUnits(lines[li])
 	for lj := range lines {
 		if units >= need {
 			break
 		}
-		if lj == li || used[lj] || lines[lj].PriceCents != lines[li].PriceCents || condense(lines[lj].RawText) != condense(lines[li].RawText) {
+		if lj == li || used[lj] || !proves(lj) {
 			continue
 		}
 		spent = append(spent, lj)
@@ -995,7 +1111,8 @@ func assignLines(swaps []swapCandidate, lines []lineCandidate, rc receiptFacts) 
 		if usedSwap[p.si] || usedLine[p.li] {
 			continue
 		}
-		spent, ok := unitLines(lines, p.li, swaps[p.si].Units, usedLine)
+		si := p.si
+		spent, ok := unitLines(lines, p.li, swaps[si].Units, usedLine, func(lj int) bool { return verdicts[[2]int{si, lj}] == matchProven })
 		if !ok {
 			continue // fewer units than the deal needs: a BOGO's one box
 		}
@@ -1116,10 +1233,13 @@ func lockProvenLine(tx dbExecer, swapEventID int) (int, bool, error) {
 // and rechecks that the scanner may prove this acceptance now (PR 160
 // re-review item 4): their own acceptance, or one on a trip of the household
 // the receipt was sent in, which both are still in (ChatGPT re-check item 3).
-// It also locks the line and rechecks it is priced and not rejected (item 3),
-// and that the receipt names its purchase (purchaseIdentified). false means
-// write no claim.
-func lockClaimParties(tx dbExecer, receiptID, swapEventID int, ownerID string, lineItemID int) (bool, error) {
+// It also locks the claim's line and its further units in one statement, in
+// id order like a confirm (final review F), and rechecks the line is priced
+// and not rejected (item 3), and that the receipt names its purchase
+// (purchaseIdentified). The users rows are locked FOR NO KEY UPDATE: a join
+// or leave still waits, a trip's foreign key does not. false means write no
+// claim.
+func lockClaimParties(tx dbExecer, receiptID, swapEventID int, ownerID string, lineItemID int, unitLineIDs []int) (bool, error) {
 	var scanner, purchaseDate string
 	var tripID, receiptHH sql.NullInt64
 	var totalCents int
@@ -1139,7 +1259,7 @@ func lockClaimParties(tx dbExecer, receiptID, swapEventID int, ownerID string, l
 	}
 	sort.Strings(ids)
 	in, args := inArgs(ids)
-	rows, err := tx.Query("SELECT id, COALESCE(household_id, 0) FROM users WHERE id IN ("+in+") ORDER BY id FOR UPDATE", args...)
+	rows, err := tx.Query("SELECT id, COALESCE(household_id, 0) FROM users WHERE id IN ("+in+") ORDER BY id FOR NO KEY UPDATE", args...)
 	if err != nil {
 		return false, err
 	}
@@ -1161,8 +1281,12 @@ func lockClaimParties(tx dbExecer, receiptID, swapEventID int, ownerID string, l
 		return false, nil
 	}
 
+	lineIn, lineArgs := inArgs(append([]int{lineItemID}, unitLineIDs...))
+	if _, err := queryColumn[int](tx, "SELECT id FROM receipt_line_items WHERE id IN ("+lineIn+") ORDER BY id FOR UPDATE", lineArgs...); err != nil {
+		return false, err
+	}
 	var line int
-	err = tx.QueryRow(`SELECT id FROM receipt_line_items WHERE id = ? AND receipt_id = ? AND price_cents > 0 AND confidence <> 'rejected' FOR UPDATE`,
+	err = tx.QueryRow(`SELECT id FROM receipt_line_items WHERE id = ? AND receipt_id = ? AND price_cents > 0 AND confidence <> 'rejected'`,
 		lineItemID, receiptID).Scan(&line)
 	if err == sql.ErrNoRows {
 		return false, nil

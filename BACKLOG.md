@@ -119,7 +119,7 @@ Raised by the lanes that merged (W1 to W14, then Y1 to Y15). Not yet triaged int
   - `receipt_grace_days` is not enforced and contradicts the 24-hour window.
   - The brand portal's "remaining" ignores reserved money.
   - Old pending fully_free rebates that no verified receipt line proves: reconcile or end them (Andy). Proven ones are retried since PR 161 (`retryProvenSettlements`).
-  - Should a receipt postdate the swap accept? (Andy) Since PR 161 the photo must arrive at or after the accept. PR 160 (open) also lets the printed purchase date be the day before the accept, for time zones. Andy decides whether a purchase made before the accept earns the rebate.
+  - Decided 2026-12-14 (Andy): a receipt proves a swap only if the purchase is on or after the accept in the shopper's local date, and after the accept minute when the receipt prints a time; no earlier-day slack (PR 160).
   - Chat and receipt check-off should gate on `RowsAffected`.
   - `recordSignal` stores allergen values.
   - A 400 "Too many entries." shows a generic error.

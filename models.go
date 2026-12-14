@@ -420,6 +420,9 @@ type ParseAndAddRequest struct {
 	DeclineReason  string   `json:"decline_reason"`
 	TimeToActionMs int      `json:"time_to_action_ms"`
 	WhyTapped      bool     `json:"why_tapped"`
+	// The shopper's UTC offset at accept, minutes east of UTC; nil when not
+	// sent (acceptOffsetMinutes).
+	TzOffsetMinutes *int `json:"tz_offset_minutes"`
 }
 
 type ListAddRequest struct {

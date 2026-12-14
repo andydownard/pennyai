@@ -115,7 +115,7 @@ func TestSnapshotTripTx_SkipsProvenAndExpiredAcceptances(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tripID, err := snapshotTripTx(tx, f.userID, []int{provenItem, expiredItem, liveItem})
+	tripID, err := snapshotTripTx(tx, f.userID, []int{provenItem, expiredItem, liveItem}, nil)
 	if err != nil || tripID == 0 {
 		t.Fatalf("snapshotTripTx = %d, %v", tripID, err)
 	}
@@ -134,7 +134,7 @@ func TestSnapshotTripTx_NoItemsSavesNothing(t *testing.T) {
 	f := newReceiptFixture(t)
 	tx, _ := f.server.db.Begin()
 	defer tx.Rollback()
-	if id, err := snapshotTripTx(tx, f.userID, nil); err != nil || id != 0 {
+	if id, err := snapshotTripTx(tx, f.userID, nil, nil); err != nil || id != 0 {
 		t.Fatalf("snapshotTripTx(nil) = %d, %v; want 0", id, err)
 	}
 }

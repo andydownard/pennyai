@@ -73,7 +73,7 @@ func TestCodex_PrePRClaimTheBrandPaidPaysAsBefore(t *testing.T) {
 	if err := tx.Commit(); err != nil {
 		t.Fatal(err)
 	}
-	if err := initReceiptTripSchema(server.db); err != nil { // a reboot changes nothing
+	if err := initReceiptTripSchema(server.db.DB); err != nil { // a reboot changes nothing
 		t.Fatal(err)
 	}
 	if got := cxEarnings(t, server, s.cookies)["available_cents"]; got != float64(200) {
@@ -97,7 +97,7 @@ func TestCodex_PrePRVerifiedFullyFreePaysAsBefore(t *testing.T) {
 	}
 	receiptID := f.receipt(t, "", todayUTC())
 	cxLegacyClaim(t, f.server, receiptID, ev, dealID, f.userID, f.line(t, receiptID, "OATLY OAT MILK", 400))
-	if err := initReceiptTripSchema(f.server.db); err != nil {
+	if err := initReceiptTripSchema(f.server.db.DB); err != nil {
 		t.Fatal(err)
 	}
 	if got := cxEarnings(t, f.server, f.cookies)["available_cents"]; got != float64(400) {
@@ -698,16 +698,19 @@ func cxWaitFor(t *testing.T, what string, ok func() bool) {
 	}
 }
 
-// 2. Two BOGO acceptances and two single-unit lines: overlapping reads that
-// each count the other's line as a second unit pay one BOGO, never two.
+// 2. Two BOGO acceptances and two single-unit lines: overlapping claims
+// that each count the other's line as a second unit pay one BOGO, never two.
+// Final review D: a unit counts only when it proves the acceptance itself, so
+// a line the shopper confirmed for the other acceptance is no unit at all.
 func TestCodex_OverlappingBOGOClaimsShareNoUnit(t *testing.T) {
 	f := newReceiptFixture(t)
-	bogo := func(product string) int {
+	bogo := func(product string) (int, int) {
 		id := f.deal(t, "Magic Spoon", product, "7 oz", "bogo", 0)
 		f.server.db.Exec("UPDATE brand_deals SET quantity_offered = 2 WHERE id = ?", id)
-		return f.accept(t, f.userID, id)
+		return f.accept(t, f.userID, id), id
 	}
-	plain, fruity := bogo("Cereal"), bogo("Fruity Cereal")
+	plain, plainDeal := bogo("Cereal")
+	fruity, fruityDeal := bogo("Fruity Cereal")
 	tripID, _ := currentTripFor(f.server.db, f.userID)
 	receiptID := f.tripReceipt(t, tripID, "", todayUTC())
 	// No size printed: each line only goes to review, one per acceptance.
@@ -720,26 +723,32 @@ func TestCodex_OverlappingBOGOClaimsShareNoUnit(t *testing.T) {
 	if flagged(first) != plain || flagged(second) != fruity {
 		t.Fatalf("review flags = %d, %d; want %d, %d", flagged(first), flagged(second), plain, fruity)
 	}
-	yes := func(line int) {
-		f.server.db.Exec("UPDATE receipt_line_items SET shopper_confirmed = 1, confidence = 'high' WHERE id = ?", line)
+	f.server.db.Exec("UPDATE receipt_line_items SET shopper_confirmed = 1, confidence = 'high' WHERE id IN (?, ?)", first, second)
+	if n := f.server.verifySwapPurchases(f.userID, receiptID); n != 0 {
+		t.Fatalf("each BOGO has one line that proves it, yet %d verified", n)
 	}
 
-	// Claims on one purchase take turns: hold that turn while two reads run.
+	// Claims on one purchase take turns: hold that turn while two claims that
+	// each count the other's line as a unit wait for it.
 	turn, err := f.server.db.Begin()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := lockPurchaseClaims(turn, receiptID, first); err != nil {
+	if err := lockPurchaseClaims(turn, receiptID); err != nil {
 		t.Fatal(err)
 	}
+	held := time.Now().Add(30 * 24 * time.Hour).UTC().Format("2006-01-02 15:04:05")
 	done := make(chan struct{}, 2)
-	read := func() { f.server.verifySwapPurchases(f.userID, receiptID); done <- struct{}{} }
-	yes(first) // the first OK: its read sees one confirmed line
-	go read()
-	cxWaitFor(t, "the first read to wait for its turn", func() bool { return cxAdvisoryWaiters(t, f.server) >= 1 })
-	yes(second) // the second OK: its read sees both, before the first claim is in
-	go read()
-	cxWaitFor(t, "the second read to wait for its turn", func() bool { return cxAdvisoryWaiters(t, f.server) >= 2 })
+	claim := func(ev, deal, line, unit int) {
+		if _, err := f.server.recordVerifiedClaim(receiptID, ev, deal, f.userID, held, line, []int{unit}); err != nil {
+			t.Errorf("claim: %v", err)
+		}
+		done <- struct{}{}
+	}
+	go claim(plain, plainDeal, first, second)
+	cxWaitFor(t, "the first claim to wait for its turn", func() bool { return cxAdvisoryWaiters(t, f.server) >= 1 })
+	go claim(fruity, fruityDeal, second, first)
+	cxWaitFor(t, "the second claim to wait for its turn", func() bool { return cxAdvisoryWaiters(t, f.server) >= 2 })
 	turn.Rollback()
 	<-done
 	<-done

@@ -967,20 +967,20 @@ func (s *Server) handleListDelete(w http.ResponseWriter, r *http.Request, id int
 		return
 	}
 
-	whereClause, whereArgs := householdItemsWhereClause(s.db, session.UserID)
 	// ON DELETE CASCADE handles item_modifications cleanup
-	args := append([]interface{}{id}, whereArgs...)
-	query := "DELETE FROM list_items WHERE id = ? AND " + whereClause
+	cond := "id = ?"
+	args := []interface{}{id}
 	// A swipe delete is sent after the Undo window and carries the version the
 	// user saw. If a housemate changed the item meanwhile, it stays (409).
 	version := r.URL.Query().Get("version")
 	if version != "" {
-		query += " AND xmin::text = ?"
+		cond += " AND xmin::text = ?"
 		args = append(args, version)
 	}
 	// The delete and the trip snapshot of a swapped item commit together, so
-	// its rebate stays provable (Fable re-check item 5).
-	deleted, err := s.deleteListItemsSavingTrip(session.UserID, query, args...)
+	// its rebate stays provable (Fable re-check item 5); the household is
+	// read inside that transaction (final review F).
+	deleted, err := s.deleteListItemsSavingTrip(session.UserID, cond, args...)
 	if err != nil {
 		dbError(w, err, "We couldn't remove that item. Please try again.")
 		return
@@ -1176,23 +1176,10 @@ func (s *Server) handleListClear(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	whereClause, whereArgs := householdItemsWhereClause(s.db, session.UserID)
-	query := "DELETE FROM list_items WHERE " + whereClause
-	args := append([]interface{}{}, whereArgs...)
-	if !clearAll {
-		query += " AND checked = 1"
+	if hasIDs && len(ids) == 0 {
+		writeJSON(w, http.StatusOK, clearResult(0))
+		return
 	}
-	if hasIDs {
-		if len(ids) == 0 {
-			writeJSON(w, http.StatusOK, clearResult(0))
-			return
-		}
-		query += " AND id IN (" + strings.TrimSuffix(strings.Repeat("?,", len(ids)), ",") + ")"
-		for _, id := range ids {
-			args = append(args, id)
-		}
-	}
-	query += " RETURNING id, name, COALESCE(brand,''), COALESCE(department,''), COALESCE(quantity,1), COALESCE(size,''), COALESCE(notes,'')"
 
 	// Delete, stash and save the trip in one transaction: the stash holds
 	// exactly the rows this request deleted, and the trip holds exactly the
@@ -1220,23 +1207,42 @@ func (s *Server) handleListClear(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// The household is read under its users locks (final review F), so a
+	// shopper who has just left clears nothing of a former housemate's.
+	whereClause, whereArgs := householdItemsWhereClause(tx, session.UserID)
+	query := "DELETE FROM list_items WHERE " + whereClause
+	args := append([]interface{}{}, whereArgs...)
+	if !clearAll {
+		query += " AND checked = 1"
+	}
+	if hasIDs {
+		query += " AND id IN (" + strings.TrimSuffix(strings.Repeat("?,", len(ids)), ",") + ")"
+		for _, id := range ids {
+			args = append(args, id)
+		}
+	}
+	query += " RETURNING id, checked, name, COALESCE(brand,''), COALESCE(department,''), COALESCE(quantity,1), COALESCE(size,''), COALESCE(notes,'')"
+
 	rows, err := tx.Query(query, args...)
 	if err != nil {
 		dbError(w, err, "We couldn't clear your list. Please try again.")
 		return
 	}
 	var stashed []stashedItem
-	var deletedIDs []int
+	var deletedIDs, bought []int
 	for rows.Next() {
 		var si stashedItem
-		var id int
-		if err := rows.Scan(&id, &si.Name, &si.Brand, &si.Department, &si.Quantity, &si.Size, &si.Notes); err != nil {
+		var id, checked int
+		if err := rows.Scan(&id, &checked, &si.Name, &si.Brand, &si.Department, &si.Quantity, &si.Size, &si.Notes); err != nil {
 			rows.Close()
 			dbError(w, err, "We couldn't clear your list. Please try again.")
 			return
 		}
 		stashed = append(stashed, si)
 		deletedIDs = append(deletedIDs, id)
+		if checked == 1 {
+			bought = append(bought, id)
+		}
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
@@ -1244,7 +1250,7 @@ func (s *Server) handleListClear(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	tripID, err := snapshotTripTx(tx, session.UserID, deletedIDs)
+	tripID, err := snapshotTripTx(tx, session.UserID, deletedIDs, bought)
 	if err != nil {
 		dbError(w, err, "We couldn't clear your list. Please try again.")
 		return

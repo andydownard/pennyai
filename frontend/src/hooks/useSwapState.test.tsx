@@ -77,7 +77,11 @@ describe('brand swap accept', () => {
     const [url, init] = fetchMock.mock.calls[0]
     expect(url).toBe('/api/list/parse')
     expect(init.method).toBe('POST')
-    expect(JSON.parse(init.body)).toEqual({ text: 'accept_swap', swap_deal_id: 7, swap_item_id: 2 })
+    // The shopper's UTC offset at accept: a receipt proves the swap only on or
+    // after the acceptance in their local date (owner decision 2026-12-14).
+    expect(JSON.parse(init.body)).toEqual({
+      text: 'accept_swap', swap_deal_id: 7, swap_item_id: 2, tz_offset_minutes: -new Date().getTimezoneOffset(),
+    })
     expect(Object.keys(result.current.swapsByItemId)).toEqual(['3'])
     expect(opts.typePennyHome).toHaveBeenCalledTimes(1)
     expect(opts.typePennyHome).toHaveBeenCalledWith('Swapped to Magic Spoon. Add your receipt by Thu, Dec 19 to get up to $1.50 back.')
