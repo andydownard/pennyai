@@ -28,6 +28,8 @@ export function PennySettings({
   track, showToast,
 }: PennySettingsProps) {
   const sliderSaveTimeout = useRef<ReturnType<typeof setTimeout> | null>(null)
+  // The last value the server holds, so a failed save can put the slider back.
+  const savedSlider = useRef(pennySlider)
   const [showInsights, setShowInsights] = useState(false)
   const [showDietary, setShowDietary] = useState(false)
 
@@ -35,9 +37,10 @@ export function PennySettings({
   const saveFailed = () => showToast?.('Something went wrong. Try again.', 'error')
 
   const saveSlider = (val: number) => {
+    if (!sliderSaveTimeout.current) savedSlider.current = pennySlider
     onSliderChange(val)
     if (sliderSaveTimeout.current) clearTimeout(sliderSaveTimeout.current)
-    sliderSaveTimeout.current = setTimeout(async () => {
+    const timer: ReturnType<typeof setTimeout> = setTimeout(async () => {
       // fetchAction reports { ok, status }. fetchAPI answers null for every failure, so a
       // failed save looked saved. A 401 is the session-expired handler's to announce.
       const r = await fetchAction('/api/settings', {
@@ -45,8 +48,16 @@ export function PennySettings({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ penny_slider: val }),
       })
-      if (!r.ok && r.status !== 401) saveFailed()
+      if (sliderSaveTimeout.current === timer) sliderSaveTimeout.current = null
+      if (r.ok) { savedSlider.current = val; return }
+      if (r.status === 401) return
+      // A failed save goes back to what is saved, so the slider never shows a
+      // setting Penny does not have (owner decision 2026-12-13). A newer move
+      // still waiting to save decides for itself.
+      if (sliderSaveTimeout.current === null) onSliderChange(savedSlider.current)
+      saveFailed()
     }, 400)
+    sliderSaveTimeout.current = timer
   }
 
   return (

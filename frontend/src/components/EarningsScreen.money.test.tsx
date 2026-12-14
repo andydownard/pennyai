@@ -140,6 +140,15 @@ describe('Balance totals are the server\'s', () => {
     expect(screen.queryByRole('button', { name: 'Add receipt' })).not.toBeInTheDocument()
   })
 
+  // Owner decision 2026-12-13: while Penny is still reading the receipt, the card
+  // must not say she has checked it.
+  it('while a receipt is still being checked, it says Penny is checking it, not that she checked it', async () => {
+    open({ transactions: [row(1, 'checking', 200)], coming_cents: 200 }, { onViewReceipts: vi.fn() })
+    expect(await screen.findByText('$2.00 coming.')).toBeInTheDocument()
+    expect(screen.getByText('Penny is checking your receipt. No action needed.')).toBeInTheDocument()
+    expect(screen.queryByText(/Penny checked your receipt/)).not.toBeInTheDocument()
+  })
+
   it('a balance that cannot load shows no number, and Try again loads it', async () => {
     render(<EarningsScreen onBack={vi.fn()} />)
     expect(await screen.findByRole('alert')).toHaveTextContent('Penny couldn\'t load your balance.')
