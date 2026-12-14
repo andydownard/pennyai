@@ -3,9 +3,11 @@ package main
 import (
 	"crypto/hmac"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/csv"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -586,6 +588,36 @@ func (s *Server) handleStripeWebhook(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
+
+	case "charge.refunded", "charge.dispute.created":
+		// A card refund (a Charge; amount_refunded is its total so far) or a
+		// chargeback (a Dispute) of a deposit takes that money back.
+		var ev struct {
+			Object struct {
+				ID             string `json:"id"`
+				PaymentIntent  string `json:"payment_intent"`
+				Amount         int    `json:"amount"`
+				AmountRefunded int    `json:"amount_refunded"`
+			} `json:"object"`
+		}
+		if err := json.Unmarshal(event.Data, &ev); err != nil {
+			log.Printf("[stripe] failed to parse %s: %v", event.Type, err)
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid payload"})
+			return
+		}
+		o := ev.Object
+		var err error
+		if event.Type == "charge.refunded" {
+			err = s.reverseBrandDeposit(o.PaymentIntent, "refund", "", o.AmountRefunded)
+		} else {
+			err = s.reverseBrandDeposit(o.PaymentIntent, "dispute", o.ID, o.Amount)
+		}
+		if err != nil {
+			// Tell Stripe to retry: nothing was committed.
+			log.Printf("[stripe] reversing payment_intent %s failed: %v", o.PaymentIntent, err)
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Could not record refund"})
+			return
+		}
 	}
 
 	w.WriteHeader(http.StatusOK)
@@ -704,6 +736,99 @@ func (s *Server) creditBrandDeposit(brandUserID, stripeID string, amountCents, d
 	}
 
 	log.Printf("[stripe] credited %d cents to brand user %s (pi: %s)", amountCents, brandUserID, stripeID)
+	return nil
+}
+
+// reverseBrandDeposit takes a card refund or a dispute of the Stripe deposit
+// pi (owner decision 2026-12-14) back out of its brand's funds, once, as one
+// deposit_reversed row, and pauses the brand's active deals, all in one
+// transaction. kind is "refund", with cents the charge's total refunded so far
+// as Stripe sends it (so it takes what earlier refunds did not), or "dispute",
+// with ref the dispute id and cents the disputed amount. All of a deposit's
+// reversals together never exceed it. A payment that is not a Groflo deposit,
+// a replay and a late copy of an older refund change nothing. The balance may
+// go negative (owed), never silently: the part it could not cover is recorded
+// on the row (shortfall_cents) and logged. Card deposits still count as
+// funding the moment they arrive.
+func (s *Server) reverseBrandDeposit(pi, kind, ref string, cents int) error {
+	if pi == "" || cents <= 0 {
+		return nil
+	}
+	var brandID, deposited int
+	err := s.db.QueryRow("SELECT brand_user_id, amount_cents FROM brand_transactions WHERE stripe_id = ? AND type = 'deposit'", pi).
+		Scan(&brandID, &deposited)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil // not a deposit Groflo credited
+	}
+	if err != nil {
+		return fmt.Errorf("find deposit: %w", err)
+	}
+
+	tx, err := s.db.Begin()
+	if err != nil {
+		return fmt.Errorf("starting transaction: %w", err)
+	}
+	defer tx.Rollback()
+
+	// Lock order as at accept: the brand's deal rows (in id order), then its
+	// ledger lock, then its balance.
+	if _, err := tx.Exec("SELECT id FROM brand_deals WHERE brand_user_id = ? AND status = 'active' ORDER BY id FOR UPDATE", brandID); err != nil {
+		return fmt.Errorf("lock deals: %w", err)
+	}
+	if err := lockBrandLedger(tx, brandID); err != nil {
+		return err
+	}
+	// What this deposit's reversals took already: in all, and by refunds.
+	var reversed, refunded int
+	if err := tx.QueryRow(`SELECT COALESCE(SUM(amount_cents), 0),
+			COALESCE(SUM(CASE WHEN starts_with(stripe_id, ?) THEN amount_cents END), 0)
+		FROM brand_transactions WHERE brand_user_id = ? AND type = 'deposit_reversed' AND starts_with(stripe_id, ?)`,
+		pi+":refund:", brandID, pi+":").Scan(&reversed, &refunded); err != nil {
+		return fmt.Errorf("read reversals: %w", err)
+	}
+	amount, description := cents, "Card dispute"
+	if kind == "refund" {
+		amount, description, ref = cents-refunded, "Card refund", strconv.Itoa(cents)
+	}
+	if amount = min(amount, deposited-reversed); amount <= 0 {
+		return nil // nothing left to take back
+	}
+	var rowID int
+	err = tx.QueryRow(`INSERT INTO brand_transactions (brand_user_id, type, amount_cents, description, stripe_id)
+		VALUES (?, 'deposit_reversed', ?, ?, ?) ON CONFLICT DO NOTHING RETURNING id`,
+		brandID, amount, description, pi+":"+kind+":"+ref).Scan(&rowID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil // this event was recorded already
+	}
+	if err != nil {
+		return fmt.Errorf("record reversal: %w", err)
+	}
+	if _, err := ledgerDebit(tx, brandID, amount, false); err != nil {
+		return fmt.Errorf("debit balance: %w", err)
+	}
+	var balance int
+	if err := tx.QueryRow("SELECT balance_cents FROM brand_balance WHERE brand_user_id = ?", brandID).Scan(&balance); err != nil {
+		return fmt.Errorf("read balance: %w", err)
+	}
+	shortfall := min(amount, max(0, -balance))
+	if shortfall > 0 {
+		if _, err := tx.Exec("UPDATE brand_transactions SET shortfall_cents = ? WHERE id = ?", shortfall, rowID); err != nil {
+			return fmt.Errorf("record shortfall: %w", err)
+		}
+	}
+	res, err := tx.Exec("UPDATE brand_deals SET status = 'paused' WHERE brand_user_id = ? AND status = 'active'", brandID)
+	if err != nil {
+		return fmt.Errorf("pause deals: %w", err)
+	}
+	paused, _ := res.RowsAffected()
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("committing reversal: %w", err)
+	}
+
+	log.Printf("[stripe] %s of payment_intent %s took %d cents back from brand %d; paused %d deals", kind, pi, amount, brandID, paused)
+	if shortfall > 0 {
+		log.Printf("[ledger] SHORTFALL brand %d: %d cents of the %s of payment_intent %s not covered; balance %d", brandID, shortfall, kind, pi, balance)
+	}
 	return nil
 }
 
