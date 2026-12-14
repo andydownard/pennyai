@@ -152,10 +152,12 @@ func (r *statusRecorder) Flush() {
 // handler so the Rally sign-in widening is testable — and so the test can assert
 // byte-for-byte equality with these strings while the feature is off.
 const (
-	// Embed routes are framed by approved partner origins.
-	cspEmbedBase = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; connect-src 'self'; frame-src 'self'; frame-ancestors 'self' https://vibeflourishing.com https://vibeflourishing-production.up.railway.app https://deck.groflo.io https://deck.thrift.ly https://localhost:5173"
-	// Every other route.
-	cspAppBase = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; connect-src 'self' https://*.ingest.us.sentry.io https://us.i.posthog.com https://penny.rallytasks.com; frame-src 'self'; frame-ancestors 'self' https://penny.rallytasks.com; font-src 'self'"
+	// Embed routes are framed by the live pitch deck only. A host no service
+	// of ours serves (the deck.* hosts, localhost) could be taken by anyone,
+	// so it is never trusted to frame us (security review 2026-12-14).
+	cspEmbedBase = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; connect-src 'self'; frame-src 'self'; frame-ancestors 'self' https://vibeflourishing.com https://vibeflourishing-production.up.railway.app"
+	// Every other route: framed by nothing but the app itself.
+	cspAppBase = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; connect-src 'self' https://*.ingest.us.sentry.io https://us.i.posthog.com; frame-src 'self'; frame-ancestors 'self'; font-src 'self'"
 )
 
 // cspHeader returns the Content-Security-Policy for a path.
@@ -571,8 +573,8 @@ func main() {
 			return
 		}
 
-		// penny.rallytasks.com serves the consumer app directly (no redirect)
-		// app.groflo.io continues to work as-is
+		// Any other host gets the consumer app. Only groflo.rallytasks.com is
+		// attached today; the CSP trusts no other host to frame it.
 
 		// Brand portal: serve from static-brand/ for brand(s).* subdomain
 		host := r.Host
@@ -716,14 +718,8 @@ func (s *Server) appHandler(mux http.Handler) http.Handler {
 		// Embed routes: allow framing by approved origins; all other routes: DENY
 		if strings.HasPrefix(r.URL.Path, "/embed") {
 			w.Header().Set("Content-Security-Policy", cspHeader(r.URL.Path))
-			// Dynamic CORS origin for approved embed hosts
-			origin := r.Header.Get("Origin")
-			allowedOrigins := map[string]bool{"https://vibeflourishing.com": true, "https://deck.groflo.io": true, "https://deck.thrift.ly": true}
-			if allowedOrigins[origin] {
-				w.Header().Set("Access-Control-Allow-Origin", origin)
-			} else {
-				w.Header().Set("Access-Control-Allow-Origin", "https://vibeflourishing.com")
-			}
+			// CORS for the one embed host, the live pitch deck.
+			w.Header().Set("Access-Control-Allow-Origin", "https://vibeflourishing.com")
 			w.Header().Set("Access-Control-Allow-Methods", "GET, OPTIONS")
 			w.Header().Set("Access-Control-Allow-Headers", "Content-Type")
 			// Handle CORS preflight
