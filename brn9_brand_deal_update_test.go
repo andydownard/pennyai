@@ -66,10 +66,11 @@ func brn9Brand(t *testing.T, server *Server, name string) *http.Cookie {
 }
 
 // brn9Shopper inserts a shopper whose deal slider shows every swap, with the
-// given allergens, and returns the user id.
+// given allergens, and returns the user id. The account is two days old: a
+// newer one is offered no sponsored swap (sponsoredSwapMinAccountAge).
 func brn9Shopper(t *testing.T, server *Server, id string, allergens string) string {
 	t.Helper()
-	if _, err := server.db.Exec("INSERT INTO users (id, penny_slider, penny_deals) VALUES (?, 0, 1)", id); err != nil {
+	if _, err := server.db.Exec("INSERT INTO users (id, penny_slider, penny_deals, created_at) VALUES (?, 0, 1, datetime('now', '-2 days'))", id); err != nil {
 		t.Fatalf("insert user %s: %v", id, err)
 	}
 	if allergens != "" {

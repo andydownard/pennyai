@@ -254,7 +254,7 @@ func (s *Server) livePendingSwaps(userID string, viewer swapViewer) ([]PendingSw
 		       bd.deal_type, bd.quantity_offered, bd.trial_product_name, bd.trial_size, bd.campaign_tag,
 		       COALESCE(bd.ends_at,''), bd.require_verified_identity,
 		       COALESCE(se.item_key, ''), li.name, COALESCE(li.brand, ''),
-		       bd.max_rebate_cents, bd.receipt_grace_days
+		       bd.max_rebate_cents, bd.receipt_grace_days, COALESCE(bd.brand_user_id, 0)
 		FROM swap_events se
 		JOIN brand_deals bd ON bd.id = se.deal_id
 		JOIN list_items li ON li.id = se.item_id AND li.checked = 0
@@ -281,6 +281,7 @@ func (s *Server) livePendingSwaps(userID string, viewer swapViewer) ([]PendingSw
 		itemKey                 string
 		itemName, itemBrand     string
 		graceDays               int
+		brandUserID             int
 	}
 	var found []restored
 	for rows.Next() {
@@ -295,7 +296,7 @@ func (s *Server) livePendingSwaps(userID string, viewer swapViewer) ([]PendingSw
 			&whyJSON, &allergen,
 			&ps.DealType, &ps.QuantityOffered, &ps.TrialProductName, &ps.TrialSize, &ps.CampaignTag,
 			&ps.EndsAt, &rs.requireVerifiedIdentity, &rs.itemKey, &rs.itemName, &rs.itemBrand,
-			&ps.MaxRebateCents, &rs.graceDays,
+			&ps.MaxRebateCents, &rs.graceDays, &rs.brandUserID,
 		); err != nil {
 			log.Printf("[swaps] scan error: %v", err)
 			continue
@@ -316,7 +317,7 @@ func (s *Server) livePendingSwaps(userID string, viewer swapViewer) ([]PendingSw
 			continue
 		}
 		if !swapEligible(s.db, userID, viewer, swapDealGate{
-			id: ps.DealID, dealType: ps.DealType, allergenNotes: ps.AllergenWarning,
+			id: ps.DealID, brandUserID: rs.brandUserID, dealType: ps.DealType, allergenNotes: ps.AllergenWarning,
 			offerProduct: ps.OfferProduct, offerBrand: ps.OfferBrand, trialProductName: ps.TrialProductName,
 			requireVerifiedIdentity: rs.requireVerifiedIdentity,
 		}) {

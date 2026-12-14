@@ -166,7 +166,7 @@ func (s *Server) handleSwapAction(w http.ResponseWriter, req ParseAndAddRequest,
 			}
 		}
 		if !swapEligible(tx, session.UserID, viewer, swapDealGate{
-			id: req.SwapDealID, dealType: dealType, allergenNotes: allergenNotes,
+			id: req.SwapDealID, brandUserID: brandUserID, dealType: dealType, allergenNotes: allergenNotes,
 			offerProduct: offerProduct, offerBrand: offerBrand, trialProductName: trialProductName,
 			requireVerifiedIdentity: requireVerifiedIdentity,
 		}) {

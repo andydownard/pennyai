@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
+	"time"
 )
 
 // One server rule decides whether a shopper may see a sponsored swap. Penny
@@ -23,6 +24,7 @@ type swapViewer struct {
 // swapDealGate is what the rule needs to know about one deal.
 type swapDealGate struct {
 	id                      int
+	brandUserID             int // the brand account paying for the swap; 0 for a house deal
 	dealType                string
 	allergenNotes           string
 	offerProduct            string
@@ -45,8 +47,9 @@ func loadSwapViewer(q dbExecer, userID string) swapViewer {
 	return swapViewer{ok: true, optedIn: deals == 1, allergens: allergens}
 }
 
-// swapEligible is the one eligibility rule. For a fully_free deal at accept
-// time, q is the transaction holding the household advisory lock.
+// swapEligible is the one eligibility rule. At accept time q is the accept
+// transaction: it holds the household advisory lock for a fully_free deal, and
+// the shopper's users row for the sponsored swap cap.
 func swapEligible(q dbExecer, userID string, v swapViewer, d swapDealGate) bool {
 	if !v.ok || !v.optedIn {
 		return false
@@ -58,7 +61,51 @@ func swapEligible(q dbExecer, userID string, v swapViewer, d swapDealGate) bool 
 	if d.dealType == "fully_free" && fullyFreeBlocked(q, userID, d.id, d.requireVerifiedIdentity) {
 		return false
 	}
+	if d.brandUserID > 0 && sponsoredSwapLimited(q, userID, d.brandUserID) {
+		return false
+	}
 	return true
+}
+
+// Sponsored swaps (a deal with a brand account, which pays swapAcceptFeeCents
+// at every accept) have two more gates against fee farming (owner decision,
+// Andy 2026-12-14). Both are part of swapEligible, so a swap the shopper could
+// not accept is never offered either.
+const (
+	// sponsoredAcceptsPerBrandPerWeek is the most sponsored swaps of one brand
+	// account a shopper may accept in any sponsoredAcceptWindow.
+	sponsoredAcceptsPerBrandPerWeek = 3
+	sponsoredAcceptWindow           = 7 * 24 * time.Hour
+	// sponsoredSwapMinAccountAge: a younger account sees no sponsored swap.
+	sponsoredSwapMinAccountAge = 24 * time.Hour
+)
+
+// accountYoungerSQL is true for the users row aliased u when it was created
+// less than its argument (seconds) ago, on the database clock. The fully_free
+// cooling period and the sponsored swap age use it.
+const accountYoungerSQL = "u.created_at > NOW() - make_interval(secs => ?)"
+
+// sponsoredSwapLimited reports whether userID may take no further sponsored
+// swap of brandUserID: the account is younger than sponsoredSwapMinAccountAge,
+// or it accepted sponsoredAcceptsPerBrandPerWeek of that brand account's swaps
+// (whatever brand name each deal shows) within sponsoredAcceptWindow. A read
+// error counts as limited.
+//
+// At accept, q is the accept transaction, which has locked the shopper's users
+// row (lockHouseholdUsers) before this runs. A second accept by the same
+// shopper waits on that lock until the first commits, and this count, a new
+// READ COMMITTED statement, then sees the first accept. So concurrent accepts
+// never pass the cap, without a separate check-then-act.
+func sponsoredSwapLimited(q dbExecer, userID string, brandUserID int) bool {
+	var limited bool
+	err := q.QueryRow(`SELECT `+accountYoungerSQL+` OR (SELECT COUNT(*) FROM swap_events se
+			JOIN brand_deals bd ON bd.id = se.deal_id
+			WHERE se.user_id = u.id AND se.action = 'accepted' AND bd.brand_user_id = ?
+			  AND se.created_at > NOW() - make_interval(secs => ?)) >= ?
+		FROM users u WHERE u.id = ?`,
+		sponsoredSwapMinAccountAge.Seconds(), brandUserID, sponsoredAcceptWindow.Seconds(),
+		sponsoredAcceptsPerBrandPerWeek, userID).Scan(&limited)
+	return err != nil || limited
 }
 
 // dealMatchesItem is the offer-time match: the deal's competitor product

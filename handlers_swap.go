@@ -75,7 +75,7 @@ func (s *Server) checkDealsForItems(userID string, addedItems []ListItem) *Pendi
 		       COALESCE(key_benefits, '[]'),
 		       COALESCE(brand_story, ''),
 		       max_rebate_cents, platform_fee_cents, require_verified_identity,
-		       receipt_grace_days, upc
+		       receipt_grace_days, upc, COALESCE(brand_user_id, 0)
 		FROM brand_deals
 		WHERE status = 'active'
 		  AND (starts_at <= datetime('now') OR starts_at IS NULL)
@@ -118,6 +118,7 @@ func (s *Server) checkDealsForItems(userID string, addedItems []ListItem) *Pendi
 		RequireVerifiedIdentity int
 		ReceiptGraceDays        int
 		UPC                     string
+		BrandUserID             int
 	}
 	var deals []activeDeal
 	for rows.Next() {
@@ -133,7 +134,7 @@ func (s *Server) checkDealsForItems(userID string, addedItems []ListItem) *Pendi
 			&d.EndsAt, &d.CategoryID,
 			&d.ProductDescription, &d.KeyBenefitsJSON, &d.BrandStory,
 			&d.MaxRebateCents, &d.PlatformFeeCents, &d.RequireVerifiedIdentity,
-			&d.ReceiptGraceDays, &d.UPC); err != nil {
+			&d.ReceiptGraceDays, &d.UPC, &d.BrandUserID); err != nil {
 			continue
 		}
 		// Reserved money (fully_free accepts awaiting a receipt, REB-10) is not
@@ -169,7 +170,7 @@ func (s *Server) checkDealsForItems(userID string, addedItems []ListItem) *Pendi
 
 			// SAFETY: the one eligibility rule (allergens, fully_free gates).
 			if !swapEligible(s.db, userID, viewer, swapDealGate{
-				id: deal.ID, dealType: deal.DealType, allergenNotes: deal.AllergenNotes,
+				id: deal.ID, brandUserID: deal.BrandUserID, dealType: deal.DealType, allergenNotes: deal.AllergenNotes,
 				offerProduct: deal.OfferProduct, offerBrand: deal.OfferBrand, trialProductName: deal.TrialProductName,
 				requireVerifiedIdentity: deal.RequireVerifiedIdentity,
 			}) {
@@ -524,23 +525,23 @@ func dealBlockedByAllergens(allergens []string, allergenNotes, offerProduct, off
 	return false
 }
 
-// fullyFreeBlocked applies the fully_free fraud gates: a 72h account age, a
-// verified (Clerk) identity when the deal requires one, and one accepted
-// redemption per deal per household. It fails closed: any read error,
-// including a missing user or a created_at that does not parse, blocks.
+// fullyFreeMinAccountAge is the fully_free cooling period: a younger account
+// cannot accept a fully_free deal.
+const fullyFreeMinAccountAge = 72 * time.Hour
+
+// fullyFreeBlocked applies the fully_free fraud gates: the account age
+// (fullyFreeMinAccountAge), a verified (Clerk) identity when the deal requires
+// one, and one accepted redemption per deal per household. It fails closed:
+// any read error, including a missing user or no created_at, blocks.
 // At accept time q is the transaction, after the household advisory lock.
 func fullyFreeBlocked(q dbExecer, userID string, dealID, requireVerifiedIdentity int) bool {
-	var createdAt, clerkID string
+	var young bool
+	var clerkID string
 	var hhID int64
 	if err := q.QueryRow(
-		"SELECT created_at, COALESCE(clerk_user_id,''), COALESCE(household_id, 0) FROM users WHERE id = ?",
-		userID,
-	).Scan(&createdAt, &clerkID, &hhID); err != nil {
-		return true
-	}
-	// 72h cooling period: accounts < 72h old cannot accept fully_free deals.
-	t, err := parseDBTime(createdAt)
-	if err != nil || time.Since(t) < 72*time.Hour {
+		"SELECT "+accountYoungerSQL+", COALESCE(u.clerk_user_id,''), COALESCE(u.household_id, 0) FROM users u WHERE u.id = ?",
+		fullyFreeMinAccountAge.Seconds(), userID,
+	).Scan(&young, &clerkID, &hhID); err != nil || young {
 		return true
 	}
 	// A verified identity is a Rally (Clerk) sign-in.
