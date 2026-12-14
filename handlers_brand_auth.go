@@ -290,7 +290,7 @@ func (s *Server) handleBrandRegister(w http.ResponseWriter, r *http.Request) {
 	}
 
 	setBrandSessionCookie(w, s.config, token)
-	log.Printf("[brand-auth] brand user %s registered (%s, %s)", brandUserID, req.Email, req.CompanyName)
+	log.Printf("[brand-auth] brand user %s registered", brandUserID) // the id, never the email
 
 	// One verify email per account: this runs only after the INSERT that
 	// the UNIQUE email column lets succeed once, so it cannot repeat. A
@@ -526,7 +526,7 @@ func (s *Server) handleBrandLogin(w http.ResponseWriter, r *http.Request) {
 	}
 
 	setBrandSessionCookie(w, s.config, token)
-	log.Printf("[brand-auth] brand user %s logged in (%s)", brandUserID, req.Email)
+	log.Printf("[brand-auth] brand user %s logged in", brandUserID)
 
 	writeJSON(w, http.StatusOK, map[string]interface{}{
 		"success":       true,

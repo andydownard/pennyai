@@ -18,10 +18,10 @@ func (s *Server) requireSession(w http.ResponseWriter, r *http.Request) (Session
 		if session, ok := s.sessions.GetSession(cookie.Value); ok {
 			return session, true
 		}
-		log.Printf("[auth] invalid/expired session on %s %s", r.Method, r.URL.Path)
+		log.Printf("[auth] invalid/expired session on %s %s", r.Method, logPath(r.URL.Path))
 		staleCookie = true
 	} else {
-		log.Printf("[auth] no session cookie on %s %s: %v", r.Method, r.URL.Path, err)
+		log.Printf("[auth] no session cookie on %s %s: %v", r.Method, logPath(r.URL.Path), err)
 	}
 
 	// No usable cookie: try an Authorization: Bearer Clerk session JWT. With

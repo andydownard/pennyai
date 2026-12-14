@@ -127,6 +127,29 @@ func requireMethod(w http.ResponseWriter, r *http.Request, method string) bool {
 	return true
 }
 
+// logCodePrefixes are the paths whose next segment is a capability code (a
+// household invite, a share link, a referral code): whoever holds it can use
+// it, so it never goes to the log.
+var logCodePrefixes = []string{"/join/", "/shared/", "/api/shared/", "/r/"}
+
+// logPath is a request path as a log line may show it: the segment after
+// /join/, /shared/, /api/shared/ or /r/ becomes <code>; the rest of the path
+// stays.
+func logPath(p string) string {
+	for _, prefix := range logCodePrefixes {
+		rest, ok := strings.CutPrefix(p, prefix)
+		if !ok || rest == "" {
+			continue
+		}
+		tail := ""
+		if i := strings.IndexByte(rest, '/'); i >= 0 {
+			tail = rest[i:]
+		}
+		return prefix + "<code>" + tail
+	}
+	return p
+}
+
 // dbError logs an error and writes a JSON 500 response. Replaces 15+ identical blocks.
 func dbError(w http.ResponseWriter, err error, msg string) {
 	log.Printf("%s: %v", msg, err)

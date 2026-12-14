@@ -93,9 +93,9 @@ func (s *Server) sendPendingBrandDigests() {
 
 	for _, u := range users {
 		if err := s.sendBrandDigest(u.id, u.email, u.companyName); err != nil {
-			log.Printf("[brand-digest] failed for brand_user %s (%s): %v", u.id, u.email, err)
+			log.Printf("[brand-digest] failed for brand_user %s: %v", u.id, err)
 		} else {
-			log.Printf("[brand-digest] sent to %s (%s)", u.email, u.companyName)
+			log.Printf("[brand-digest] sent to brand_user %s", u.id) // the id, never the email
 		}
 	}
 }

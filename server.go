@@ -663,7 +663,7 @@ func newCrossSiteGuard() *http.CrossOriginProtection {
 		g.AddInsecureBypassPattern(pattern)
 	}
 	g.SetDenyHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		log.Printf("[csrf] refused %s %s (Sec-Fetch-Site %q, Origin %q)", r.Method, r.URL.Path, r.Header.Get("Sec-Fetch-Site"), r.Header.Get("Origin"))
+		log.Printf("[csrf] refused %s %s (Sec-Fetch-Site %q, Origin %q)", r.Method, logPath(r.URL.Path), r.Header.Get("Sec-Fetch-Site"), r.Header.Get("Origin"))
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "Request refused."})
 	}))
 	return g
@@ -678,7 +678,7 @@ func (s *Server) appHandler(mux http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		defer func() {
 			if rv := recover(); rv != nil {
-				log.Printf("[panic] %s %s: %v", r.Method, r.URL.Path, rv)
+				log.Printf("[panic] %s %s: %v", r.Method, logPath(r.URL.Path), rv)
 				sentry.CurrentHub().Recover(rv)
 				sentry.Flush(2 * time.Second)
 				http.Error(w, "Internal server error", http.StatusInternalServerError)
@@ -706,7 +706,7 @@ func (s *Server) appHandler(mux http.Handler) http.Handler {
 		}
 		if redirectHost != "" {
 			target := "https://" + redirectHost + r.URL.RequestURI()
-			log.Printf("[redirect] %s%s → %s", r.Host, r.URL.RequestURI(), target)
+			log.Printf("[redirect] %s%s → %s", r.Host, logPath(r.URL.Path), redirectHost) // never the query: it can carry a token
 			http.Redirect(w, r, target, http.StatusMovedPermanently)
 			return
 		}
@@ -734,11 +734,11 @@ func (s *Server) appHandler(mux http.Handler) http.Handler {
 		if s.config.SecureCookies {
 			w.Header().Set("Strict-Transport-Security", "max-age=63072000; includeSubDomains")
 		}
-		log.Printf("[req] %s %s (Content-Length: %d)", r.Method, r.URL.Path, r.ContentLength)
+		log.Printf("[req] %s %s (Content-Length: %d)", r.Method, logPath(r.URL.Path), r.ContentLength)
 		rec := &statusRecorder{ResponseWriter: w, statusCode: 200}
 		mux.ServeHTTP(rec, r)
 		if strings.HasPrefix(r.URL.Path, "/api/") {
-			log.Printf("[res] %s %s → %d", r.Method, r.URL.Path, rec.statusCode)
+			log.Printf("[res] %s %s → %d", r.Method, logPath(r.URL.Path), rec.statusCode)
 		}
 	})
 }
