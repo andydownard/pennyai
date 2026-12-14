@@ -226,7 +226,7 @@ func TestRecordVerifiedClaim_RechecksHouseholdMembership(t *testing.T) {
 				f.leave(t, f.userID)
 			}
 			held := time.Now().Add(30 * 24 * time.Hour).UTC().Format("2006-01-02 15:04:05")
-			n, err := f.server.recordVerifiedClaim(receiptID, eventID, dealID, mate.userID, held, lineID)
+			n, err := f.server.recordVerifiedClaim(receiptID, eventID, dealID, mate.userID, held, lineID, nil)
 			if err != nil {
 				t.Fatalf("recordVerifiedClaim: %v", err)
 			}
@@ -249,16 +249,16 @@ func TestRecordVerifiedClaim_RejectedOrForeignLineWritesNothing(t *testing.T) {
 	lineID := f.line(t, receiptID, "OATLY OAT MILK", 400)
 	f.server.db.Exec("UPDATE receipt_line_items SET confidence = 'rejected' WHERE id = ?", lineID)
 	held := time.Now().Add(30 * 24 * time.Hour).UTC().Format("2006-01-02 15:04:05")
-	if n, err := f.server.recordVerifiedClaim(receiptID, eventID, dealID, f.userID, held, lineID); err != nil || n != 0 {
+	if n, err := f.server.recordVerifiedClaim(receiptID, eventID, dealID, f.userID, held, lineID, nil); err != nil || n != 0 {
 		t.Fatalf("claim on a rejected line = %d, %v; want 0", n, err)
 	}
 	other := f.receipt(t, "", todayUTC())
 	otherLine := f.line(t, other, "OATLY OAT MILK", 400)
-	if n, err := f.server.recordVerifiedClaim(receiptID, eventID, dealID, f.userID, held, otherLine); err != nil || n != 0 {
+	if n, err := f.server.recordVerifiedClaim(receiptID, eventID, dealID, f.userID, held, otherLine, nil); err != nil || n != 0 {
 		t.Fatalf("claim on another receipt's line = %d, %v; want 0", n, err)
 	}
 	stranger := f.withUser(t)
-	if n, err := f.server.recordVerifiedClaim(other, eventID, dealID, stranger.userID, held, otherLine); err != nil || n != 0 {
+	if n, err := f.server.recordVerifiedClaim(other, eventID, dealID, stranger.userID, held, otherLine, nil); err != nil || n != 0 {
 		t.Fatalf("claim for someone else's swap on a legacy receipt = %d, %v; want 0", n, err)
 	}
 }

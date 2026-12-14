@@ -813,11 +813,12 @@ var accountPurgeSQL = []string{
 	`DELETE FROM swap_claims c WHERE c.user_id = ?
 		AND NOT EXISTS (SELECT 1 FROM brand_transactions bt WHERE bt.swap_event_id = c.swap_event_id AND bt.type = 'rebate_paid')
 		AND NOT EXISTS (SELECT 1 FROM swap_rebates sr WHERE sr.swap_event_id = c.swap_event_id AND sr.status IN ('issued', 'paid'))`,
-	// A kept receipt keeps the claimed line and every line that matches the
-	// claim's deal the way the fully_free settlement prices it (the cheapest
-	// such line), so the price charged stays provable.
+	// A kept receipt keeps the claimed line, a BOGO's further boxes, and
+	// every line that matches the claim's deal the way the fully_free
+	// settlement prices it (the cheapest such line), so the price charged
+	// stays provable.
 	`DELETE FROM receipt_line_items li USING receipts r WHERE li.receipt_id = r.id AND r.user_id = ?
-		AND NOT EXISTS (SELECT 1 FROM swap_claims c WHERE c.line_item_id = li.id)
+		AND NOT EXISTS (SELECT 1 FROM swap_claims c WHERE c.line_item_id = li.id OR c.id = li.unit_of_claim_id)
 		AND NOT EXISTS (SELECT 1 FROM swap_claims c JOIN brand_deals bd ON bd.id = c.deal_id
 			WHERE c.receipt_id = li.receipt_id AND li.confidence IN ('high', 'medium') AND li.matched_name <> '' AND li.price_cents > 0
 			  AND ((btrim(bd.offer_product) <> '' AND strpos(lower(li.matched_name), lower(btrim(bd.offer_product))) > 0)

@@ -23,16 +23,6 @@ func cxEarnings(t *testing.T, server *Server, cookies []*http.Cookie) map[string
 	return parseJSON(rr)
 }
 
-// cxRerunDeployMigrations runs the deploy's one-time claim migration again,
-// as a first boot of this PR would.
-func cxRerunDeployMigrations(t *testing.T, server *Server) {
-	t.Helper()
-	server.db.Exec("DELETE FROM data_migrations WHERE name LIKE 'pr160_%'")
-	if err := initReceiptTripSchema(server.db); err != nil {
-		t.Fatal(err)
-	}
-}
-
 // cxLegacyClaim writes a claim the matcher before this PR wrote: verified,
 // no line proof, its payout hold already over.
 func cxLegacyClaim(t *testing.T, server *Server, receiptID, ev, dealID int, userID string, lineID int) {
@@ -56,12 +46,12 @@ func cxLegacyReceipt(t *testing.T, server *Server, userID, hash string) (int, in
 }
 
 // =============================================================================
-// 1. A claim written before the verified-line matcher never pays a shopper,
-// even when the brand already paid or the fully_free rebate was verified:
-// the brand's payment stays, the shopper's waits for a proving line.
+// Owner decision 2026-12-14: claims made before receipt proof shipped pay as
+// before. A claim with no line proof keeps its status and pays through the
+// normal payout path, with nothing set aside or read again.
 // =============================================================================
 
-func TestCodex_LegacyClaimTheBrandPaidWaitsForALineProof(t *testing.T) {
+func TestCodex_PrePRClaimTheBrandPaidPaysAsBefore(t *testing.T) {
 	server := newTestServer(t)
 	_, brandID := mlFundedBrand(t, server, "legacypaid@cx.com", 50000)
 	dealID := mlSkuDeal(t, server, brandID, 200, 100000)
@@ -72,7 +62,7 @@ func TestCodex_LegacyClaimTheBrandPaidWaitsForALineProof(t *testing.T) {
 	ev := mlEventID(t, server, dealID, s.id)
 	receiptID, line := cxLegacyReceipt(t, server, s.id, "legacy-paid")
 	cxLegacyClaim(t, server, receiptID, ev, dealID, s.id, line)
-	// Before the deploy the brand paid from its hold on the old proof.
+	// Before the deploy the brand paid from its hold on that claim.
 	tx, err := server.db.Begin()
 	if err != nil {
 		t.Fatal(err)
@@ -83,28 +73,21 @@ func TestCodex_LegacyClaimTheBrandPaidWaitsForALineProof(t *testing.T) {
 	if err := tx.Commit(); err != nil {
 		t.Fatal(err)
 	}
-
-	cxRerunDeployMigrations(t, server)
-	if got := cxEarnings(t, server, s.cookies)["available_cents"]; got != float64(0) {
-		t.Fatalf("a rebate with no proving line is available to cash out: %v cents", got)
+	if err := initReceiptTripSchema(server.db); err != nil { // a reboot changes nothing
+		t.Fatal(err)
 	}
-	if paid := fbRebatesPaid(t, server, dealID); paid != 1 {
-		t.Fatalf("the brand's payment was undone: %d rebate_paid rows", paid)
-	}
-
-	// The stored receipt is read again: its line proves the purchase, the
-	// brand is not charged again, and the payout hold the old proof served
-	// is kept.
-	server.reproveSupersededClaims()
 	if got := cxEarnings(t, server, s.cookies)["available_cents"]; got != float64(200) {
-		t.Fatalf("after the line proof the rebate is not available: %v", got)
+		t.Fatalf("a claim made before receipt proof shipped is not available: %v cents", got)
+	}
+	if n := mlCount(t, server, "SELECT COUNT(*) FROM swap_claims WHERE swap_event_id = ? AND status = 'verified' AND line_proof = 0", ev); n != 1 {
+		t.Fatal("the claim made before receipt proof shipped lost its status")
 	}
 	if paid := fbRebatesPaid(t, server, dealID); paid != 1 {
-		t.Fatalf("the brand was charged twice: %d rebate_paid rows", paid)
+		t.Fatalf("the brand was charged %d times", paid)
 	}
 }
 
-func TestCodex_LegacyVerifiedFullyFreeWaitsForALineProof(t *testing.T) {
+func TestCodex_PrePRVerifiedFullyFreePaysAsBefore(t *testing.T) {
 	f := newReceiptFixture(t)
 	dealID := f.deal(t, "Oatly", "Oat Milk", "", "fully_free", 1000)
 	ev := f.accept(t, f.userID, dealID)
@@ -114,14 +97,11 @@ func TestCodex_LegacyVerifiedFullyFreeWaitsForALineProof(t *testing.T) {
 	}
 	receiptID := f.receipt(t, "", todayUTC())
 	cxLegacyClaim(t, f.server, receiptID, ev, dealID, f.userID, f.line(t, receiptID, "OATLY OAT MILK", 400))
-
-	cxRerunDeployMigrations(t, f.server)
-	if got := cxEarnings(t, f.server, f.cookies)["available_cents"]; got != float64(0) {
-		t.Fatalf("a verified fully_free rebate with no proving line is available: %v cents", got)
+	if err := initReceiptTripSchema(f.server.db); err != nil {
+		t.Fatal(err)
 	}
-	f.server.reproveSupersededClaims()
 	if got := cxEarnings(t, f.server, f.cookies)["available_cents"]; got != float64(400) {
-		t.Fatalf("after the line proof the rebate is not available: %v", got)
+		t.Fatalf("a verified fully_free rebate made before receipt proof shipped is not available: %v cents", got)
 	}
 }
 
@@ -406,112 +386,6 @@ func TestCodex_BOGOUnitsAreSpentForLaterReads(t *testing.T) {
 }
 
 // =============================================================================
-// 6. The deploy's recheck runs once under a lock, is done only when every
-// receipt was read, and the holds it may prove stay until then.
-// =============================================================================
-
-// cxSupersededLegacyClaim gives the fixture user an acceptance proven before
-// the deploy (a legacy claim on a receipt with the product's line) and runs
-// the deploy migration, which sets the claim aside. Returns the event.
-func cxSupersededLegacyClaim(t *testing.T, f receiptFixture) int {
-	t.Helper()
-	dealID := f.deal(t, "Oatly", "Oat Milk", "", "sku_swap", 0)
-	ev := f.accept(t, f.userID, dealID)
-	f.server.db.Exec(`INSERT INTO swap_rebates (user_id, swap_event_id, deal_id, amount_cents, status) VALUES (?, ?, ?, 100, 'pending')`, f.userID, ev, dealID)
-	receiptID := f.receipt(t, "", todayUTC())
-	cxLegacyClaim(t, f.server, receiptID, ev, dealID, f.userID, f.line(t, receiptID, "OATLY OAT MILK", 400))
-	cxRerunDeployMigrations(t, f.server)
-	if n := f.count(t, "SELECT COUNT(*) FROM swap_claims WHERE swap_event_id = ? AND status = 'superseded'", ev); n != 1 {
-		t.Fatal("the legacy claim was not set aside")
-	}
-	return ev
-}
-
-func TestCodex_RecheckRunsOnceUnderALock(t *testing.T) {
-	f := newReceiptFixture(t)
-	ev := cxSupersededLegacyClaim(t, f)
-	// Another instance is running the recheck.
-	tx, err := f.server.db.Begin()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := tx.Exec("SELECT pg_advisory_xact_lock(hashtext(?))", "pr160_reprove_superseded_claims"); err != nil {
-		t.Fatal(err)
-	}
-	f.server.reproveSupersededClaims()
-	if n := f.count(t, "SELECT COUNT(*) FROM swap_claims WHERE swap_event_id = ? AND status = 'verified'", ev); n != 0 {
-		t.Fatal("a second instance read the receipts again while the first held the lock")
-	}
-	tx.Rollback()
-	f.server.reproveSupersededClaims()
-	if n := f.count(t, "SELECT COUNT(*) FROM swap_claims WHERE swap_event_id = ? AND status = 'verified' AND line_proof = 1", ev); n != 1 {
-		t.Fatalf("the recheck did not prove the acceptance (%d)", n)
-	}
-}
-
-func TestCodex_FailedRecheckIsNotMarkedDone(t *testing.T) {
-	f := newReceiptFixture(t)
-	ev := cxSupersededLegacyClaim(t, f)
-	f.server.moneyIndexesMissing = []string{"idx_swap_claims_one_verified"} // claims cannot be written
-	f.server.reproveSupersededClaims()
-	if n := f.count(t, "SELECT COUNT(*) FROM data_migrations WHERE name = 'pr160_reprove_superseded_claims'"); n != 0 {
-		t.Fatal("a recheck that wrote no claim was marked done")
-	}
-	f.server.moneyIndexesMissing = nil
-	f.server.reproveSupersededClaims()
-	if n := f.count(t, "SELECT COUNT(*) FROM swap_claims WHERE swap_event_id = ? AND status = 'verified' AND line_proof = 1", ev); n != 1 {
-		t.Fatalf("the retried recheck did not prove the acceptance (%d)", n)
-	}
-	if n := f.count(t, "SELECT COUNT(*) FROM data_migrations WHERE name = 'pr160_reprove_superseded_claims'"); n != 1 {
-		t.Fatal("the recheck that succeeded was not marked done")
-	}
-}
-
-// A boot whose set-aside failed leaves the recheck to a later boot: it is not
-// marked done before the claims it would read again were set aside.
-func TestCodex_RecheckWaitsForTheSetAside(t *testing.T) {
-	f := newReceiptFixture(t)
-	cxSupersededLegacyClaim(t, f)
-	f.server.db.Exec("DELETE FROM data_migrations WHERE name = 'pr160_supersede_unsettled_legacy_claims'")
-	f.server.reproveSupersededClaims()
-	if n := f.count(t, "SELECT COUNT(*) FROM data_migrations WHERE name = 'pr160_reprove_superseded_claims'"); n != 0 {
-		t.Fatal("the recheck was marked done before the set-aside ran")
-	}
-}
-
-func TestCodex_OnTimeLegacyReceiptKeepsTheHoldUntilTheRecheck(t *testing.T) {
-	server := newTestServer(t)
-	_, brandID := mlFundedBrand(t, server, "recheckhold@cx.com", 50000)
-	dealID := mlSkuDeal(t, server, brandID, 200, 100000)
-	s := reb10Shoppers(t, server, dealID, 1)[0]
-	if code, body := reb10Accept(server, dealID, s); code != 201 {
-		t.Fatalf("accept: %d %v", code, body)
-	}
-	ev := mlEventID(t, server, dealID, s.id)
-	// Proven before the deploy by a receipt that arrived on time, which the
-	// brand was never charged for; the hold has since lapsed.
-	server.db.Exec("UPDATE swap_events SET created_at = NOW() - INTERVAL '3 hours' WHERE id = ?", ev)
-	receiptID, line := cxLegacyReceipt(t, server, s.id, "on-time-legacy")
-	server.db.Exec("UPDATE receipts SET arrived_at = NOW() - INTERVAL '2 hours' WHERE id = ?", receiptID)
-	cxLegacyClaim(t, server, receiptID, ev, dealID, s.id, line)
-	server.db.Exec("UPDATE brand_transactions SET hold_expires_at = NOW() - INTERVAL '1 hour' WHERE swap_event_id = ? AND type = 'rebate_hold'", ev)
-	cxRerunDeployMigrations(t, server)
-
-	if n := server.releaseExpiredLedgerHolds(0); n != 0 {
-		t.Fatalf("expiry released %d holds an on-time receipt waits to prove", n)
-	}
-	server.config.BrandFundsRequired = true
-	server.db.Exec("UPDATE brand_balance SET balance_cents = 0 WHERE brand_user_id = ?", brandID)
-	server.reproveSupersededClaims()
-	if n := mlCount(t, server, "SELECT COUNT(*) FROM brand_transactions WHERE swap_event_id = ? AND type = 'rebate_paid'", ev); n != 1 {
-		t.Fatal("the recheck's proof was not paid from the hold")
-	}
-	if status := mlCount(t, server, "SELECT COUNT(*) FROM swap_rebates WHERE swap_event_id = ? AND status = 'ended'", ev); status != 0 {
-		t.Fatal("the rebate ended because expiry took its hold first")
-	}
-}
-
-// =============================================================================
 // 7. Locks are taken household users first, then list items, images in
 // sorted order; a receipt that cannot be stored checks nothing off.
 // =============================================================================
@@ -756,5 +630,123 @@ func TestCodex_EarningsSaysWhileAReceiptIsBeingRead(t *testing.T) {
 	f.server.endReceiptUpload(upload)
 	if out := cxEarnings(t, f.server, f.cookies); out["receipts_reading"] != false {
 		t.Fatalf("receipts_reading = %v after the read, want false", out["receipts_reading"])
+	}
+}
+
+// =============================================================================
+// Final red-team (PR 160 at 21b7964), items 2, 4 and 5.
+// =============================================================================
+
+// cxAdvisoryWaiters is how many transactions of this test's database wait
+// for an advisory lock.
+func cxAdvisoryWaiters(t *testing.T, server *Server) int {
+	t.Helper()
+	return mlCount(t, server, `SELECT COUNT(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted
+		AND database = (SELECT oid FROM pg_database WHERE datname = current_database())`)
+}
+
+func cxWaitFor(t *testing.T, what string, ok func() bool) {
+	t.Helper()
+	for deadline := time.Now().Add(10 * time.Second); !ok(); {
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for %s", what)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// 2. Two BOGO acceptances and two single-unit lines: overlapping reads that
+// each count the other's line as a second unit pay one BOGO, never two.
+func TestCodex_OverlappingBOGOClaimsShareNoUnit(t *testing.T) {
+	f := newReceiptFixture(t)
+	bogo := func(product string) int {
+		id := f.deal(t, "Magic Spoon", product, "7 oz", "bogo", 0)
+		f.server.db.Exec("UPDATE brand_deals SET quantity_offered = 2 WHERE id = ?", id)
+		return f.accept(t, f.userID, id)
+	}
+	plain, fruity := bogo("Cereal"), bogo("Fruity Cereal")
+	tripID, _ := currentTripFor(f.server.db, f.userID)
+	receiptID := f.tripReceipt(t, tripID, "", todayUTC())
+	// No size printed: each line only goes to review, one per acceptance.
+	first := f.line(t, receiptID, "MAGIC SPOON FRUITY CEREAL", 449)
+	second := f.line(t, receiptID, "MAGIC SPOON FRUITY CEREAL", 449)
+	f.server.verifySwapPurchases(f.userID, receiptID)
+	flagged := func(line int) int {
+		return f.count(t, "SELECT COALESCE(review_swap_event_id, 0) FROM receipt_line_items WHERE id = ?", line)
+	}
+	if flagged(first) != plain || flagged(second) != fruity {
+		t.Fatalf("review flags = %d, %d; want %d, %d", flagged(first), flagged(second), plain, fruity)
+	}
+	yes := func(line int) {
+		f.server.db.Exec("UPDATE receipt_line_items SET shopper_confirmed = 1, confidence = 'high' WHERE id = ?", line)
+	}
+
+	// Claims on one purchase take turns: hold that turn while two reads run.
+	turn, err := f.server.db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := lockPurchaseClaims(turn, receiptID, first); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{}, 2)
+	read := func() { f.server.verifySwapPurchases(f.userID, receiptID); done <- struct{}{} }
+	yes(first) // the first OK: its read sees one confirmed line
+	go read()
+	cxWaitFor(t, "the first read to wait for its turn", func() bool { return cxAdvisoryWaiters(t, f.server) >= 1 })
+	yes(second) // the second OK: its read sees both, before the first claim is in
+	go read()
+	cxWaitFor(t, "the second read to wait for its turn", func() bool { return cxAdvisoryWaiters(t, f.server) >= 2 })
+	turn.Rollback()
+	<-done
+	<-done
+	if n := f.count(t, "SELECT COUNT(*) FROM swap_claims WHERE swap_event_id IN (?, ?) AND status = 'verified'", plain, fruity); n != 1 {
+		t.Fatalf("two single-unit lines paid %d BOGOs, want 1", n)
+	}
+}
+
+// 4. Housemates who accepted together: one leaves before any trip is saved,
+// and the purchase still pays once.
+func TestCodex_HousematesWhoAcceptedTogetherPayOnceAfterOneLeaves(t *testing.T) {
+	server := newTestServer(t)
+	enhanced := fbStubScan(server)
+	dealID, sh := fbTwoShoppers(t, server, "leftbeforetrip@cx.com")
+	fbHousehold(t, server, sh[0].id, sh[1].id)
+	fbAcceptAll(t, server, dealID, sh)
+	if rr := doRequest(server.handleLeaveHousehold, "POST", "/api/settings/leave-household", nil, sh[1].cookies); rr.Code != 200 {
+		t.Fatalf("leave: %d %s", rr.Code, rr.Body.String())
+	}
+	for i, want := range []int{1, 0} {
+		if out := fbScan(server, sh[i].cookies, fmt.Sprintf("paper-receipt-%d", i), 0); out["_code"] != float64(201) {
+			t.Fatalf("scan %d = %v", i, out)
+		}
+		r := <-enhanced
+		fbPaperReceipt(t, server, r)
+		if n := server.verifySwapPurchases(sh[i].id, r); n != want {
+			t.Fatalf("photo %d of the household's purchase verified %d, want %d", i, n, want)
+		}
+	}
+	if paid := fbRebatesPaid(t, server, dealID); paid != 1 {
+		t.Fatalf("one purchase paid %d rebates", paid)
+	}
+}
+
+// 5. The competitor's brand word counts at any length, even when the rest
+// of its name is abbreviated on the line.
+func TestCodex_CompetitorBrandTokenNeverPays(t *testing.T) {
+	f := newReceiptFixture(t)
+	dealID := f.deal(t, "Skippy", "Peanut Butter", "", "sku_swap", 0)
+	f.server.db.Exec("UPDATE brand_deals SET competitor_product = 'Jif Peanut Butter' WHERE id = ?", dealID)
+	ev := f.accept(t, f.userID, dealID)
+	tripID, _ := currentTripFor(f.server.db, f.userID)
+	receiptID := f.tripReceipt(t, tripID, "", todayUTC())
+	lineID := f.line(t, receiptID, "JIF CRMY PEANUT BUTTER 16OZ", 349)
+	f.server.verifySwapPurchases(f.userID, receiptID)
+	if n := f.count(t, "SELECT COUNT(*) FROM receipt_line_items WHERE id = ? AND review_swap_event_id IS NOT NULL", lineID); n != 0 {
+		t.Fatal("the competitor's line was offered for review")
+	}
+	f.confirm(t, receiptID, lineID, true)
+	if n := f.count(t, "SELECT COUNT(*) FROM swap_claims WHERE swap_event_id = ? AND status = 'verified'", ev); n != 0 {
+		t.Fatal("the competitor's abbreviated line paid the swap on a yes")
 	}
 }

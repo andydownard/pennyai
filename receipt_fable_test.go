@@ -234,7 +234,7 @@ func TestFable_ConcurrentClaimsOnOnePurchaseTakeTurns(t *testing.T) {
 	}
 	second := make(chan int64, 1)
 	go func() {
-		n, err := server.recordVerifiedClaim(receipts[1], ev1, dealID, sh[1].id, "2099-01-01 00:00:00", lines[1])
+		n, err := server.recordVerifiedClaim(receipts[1], ev1, dealID, sh[1].id, "2099-01-01 00:00:00", lines[1], nil)
 		if err != nil {
 			t.Errorf("second claim: %v", err)
 		}
@@ -484,104 +484,6 @@ func TestFable_DeployBackfillPutsClearedAcceptancesInATrip(t *testing.T) {
 	fbLine(t, server, r, "ACME ORGANIC MILK", 399)
 	if n := server.verifySwapPurchases(s.id, r); n != 1 {
 		t.Fatalf("verified %d, want 1", n)
-	}
-}
-
-// 6. Unsettled pre-PR claims are set aside once, never paid on old proof.
-func TestFable_MigrationSupersedesUnsettledLegacyClaimsOnce(t *testing.T) {
-	f := newReceiptFixture(t)
-	dealID := f.deal(t, "Oatly", "Oat Milk", "", "fully_free", 1000)
-	pendingEv := f.accept(t, f.userID, dealID)
-	f.pendingRebate(t, f.userID, pendingEv, dealID)
-	paidEv := f.accept(t, f.userID, f.deal(t, "Siete", "Chips", "", "fully_free", 1000))
-	paidRebate := f.pendingRebate(t, f.userID, paidEv, dealID)
-	f.server.db.Exec("UPDATE swap_rebates SET status = 'paid' WHERE id = ?", paidRebate)
-	// A verified fully_free rebate has not reached the shopper: its claim is
-	// set aside too (ChatGPT re-check item 1).
-	verifiedEv := f.accept(t, f.userID, f.deal(t, "Siete", "Salsa", "", "fully_free", 1000))
-	verifiedRebate := f.pendingRebate(t, f.userID, verifiedEv, dealID)
-	f.server.db.Exec("UPDATE swap_rebates SET status = 'verified' WHERE id = ?", verifiedRebate)
-	receiptID := f.receipt(t, "", todayUTC())
-	for _, ev := range []int{pendingEv, paidEv, verifiedEv} {
-		f.server.db.Exec(`INSERT INTO swap_claims (receipt_id, swap_event_id, deal_id, user_id, status, verified_at)
-			VALUES (?, ?, ?, ?, 'verified', NOW())`, receiptID, ev, dealID, f.userID)
-	}
-	f.server.db.Exec("DELETE FROM data_migrations WHERE name = 'pr160_supersede_unsettled_legacy_claims'")
-	if err := initReceiptTripSchema(f.server.db); err != nil {
-		t.Fatal(err)
-	}
-	status := func(ev int) string {
-		var s string
-		f.server.db.QueryRow("SELECT status FROM swap_claims WHERE swap_event_id = ?", ev).Scan(&s)
-		return s
-	}
-	if status(pendingEv) != "superseded" {
-		t.Fatalf("unsettled legacy claim = %q, want superseded", status(pendingEv))
-	}
-	if status(paidEv) != "verified" {
-		t.Fatalf("a claim whose rebate was paid = %q, want left verified", status(paidEv))
-	}
-	if status(verifiedEv) != "superseded" {
-		t.Fatalf("a verified fully_free rebate's legacy claim = %q, want superseded", status(verifiedEv))
-	}
-	// The acceptance can be proven again by the new matcher.
-	lineReceipt := f.receipt(t, "", todayUTC())
-	f.line(t, lineReceipt, "OATLY OAT MILK", 400)
-	if n := f.server.verifySwapPurchases(f.userID, lineReceipt); n != 1 {
-		t.Fatalf("the superseded acceptance proved %d, want 1", n)
-	}
-	// Runs once: a legacy claim written later is not touched by a reboot.
-	laterEv := f.accept(t, f.userID, f.deal(t, "Hellmanns", "Mayo", "", "sku_swap", 0))
-	f.server.db.Exec(`INSERT INTO swap_claims (receipt_id, swap_event_id, deal_id, user_id, status, verified_at)
-		VALUES (?, ?, ?, ?, 'verified', NOW())`, receiptID, laterEv, dealID, f.userID)
-	if err := initReceiptTripSchema(f.server.db); err != nil {
-		t.Fatal(err)
-	}
-	if status(laterEv) != "verified" {
-		t.Fatalf("the migration ran twice: %q", status(laterEv))
-	}
-}
-
-// 6, continued: a receipt sent before the deploy proves its acceptance
-// again from its own line, without a new photo (the same photo would be
-// answered as already read). The set-aside claim stops counting at once,
-// and the receipts are read again only once.
-func TestFable_SupersededClaimIsProvenAgainFromItsOwnReceipt(t *testing.T) {
-	f := newReceiptFixture(t)
-	legacy := func(dealID int) (int, int, int) {
-		ev := f.accept(t, f.userID, dealID)
-		f.pendingRebate(t, f.userID, ev, dealID)
-		receiptID := f.receipt(t, "", todayUTC())
-		f.line(t, receiptID, "BANANAS", 59)
-		line := f.line(t, receiptID, "OATLY OAT MILK", 400)
-		f.server.db.Exec(`INSERT INTO swap_claims (receipt_id, swap_event_id, deal_id, user_id, status, verified_at)
-			VALUES (?, ?, ?, ?, 'verified', NOW())`, receiptID, ev, dealID, f.userID)
-		f.server.db.Exec("UPDATE receipts SET swaps_verified = 1 WHERE id = ?", receiptID)
-		return ev, receiptID, line
-	}
-	ev, receiptID, line := legacy(f.deal(t, "Oatly", "Oat Milk", "", "fully_free", 1000))
-	f.server.db.Exec("DELETE FROM data_migrations WHERE name LIKE 'pr160_%'")
-	if err := initReceiptTripSchema(f.server.db); err != nil {
-		t.Fatal(err)
-	}
-	if n := f.count(t, "SELECT swaps_verified FROM receipts WHERE id = ?", receiptID); n != 0 {
-		t.Fatalf("the receipt still counts %d verified swaps after its claim was set aside", n)
-	}
-
-	f.server.reproveSupersededClaims()
-	if n := f.count(t, "SELECT COUNT(*) FROM swap_claims WHERE swap_event_id = ? AND status = 'verified' AND line_proof = 1 AND line_item_id = ?", ev, line); n != 1 {
-		t.Fatalf("the stored receipt proved the acceptance %d times by its line, want 1", n)
-	}
-	if n := f.count(t, "SELECT swaps_verified FROM receipts WHERE id = ?", receiptID); n != 1 {
-		t.Fatalf("swaps_verified = %d, want 1", n)
-	}
-
-	// Once: a claim set aside later is not read again by a reboot.
-	laterEv, _, _ := legacy(f.deal(t, "Oatly", "Oat Milk", "", "fully_free", 1000))
-	f.server.db.Exec("UPDATE swap_claims SET status = 'superseded' WHERE swap_event_id = ?", laterEv)
-	f.server.reproveSupersededClaims()
-	if n := f.count(t, "SELECT COUNT(*) FROM swap_claims WHERE swap_event_id = ? AND status = 'verified'", laterEv); n != 0 {
-		t.Fatalf("the receipts were read again on a later boot (%d claims)", n)
 	}
 }
 

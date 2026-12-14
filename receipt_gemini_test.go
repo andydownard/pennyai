@@ -155,7 +155,7 @@ func TestOwnAcceptancesSurviveHouseholdChanges(t *testing.T) {
 	}
 	held := time.Now().Add(30 * 24 * time.Hour).UTC().Format("2006-01-02 15:04:05")
 	lineID := f.line(t, receiptID, "HELLMANNS LIGHT MAYO", 500)
-	if n, err := f.server.recordVerifiedClaim(receiptID, theirs, 0, mate.userID, held, lineID); err != nil || n != 0 {
+	if n, err := f.server.recordVerifiedClaim(receiptID, theirs, 0, mate.userID, held, lineID, nil); err != nil || n != 0 {
 		t.Fatalf("recordVerifiedClaim for a former housemate = %d, %v; want 0", n, err)
 	}
 }

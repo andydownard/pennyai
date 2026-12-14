@@ -632,28 +632,23 @@ const brandMoneyDealSQL = `EXISTS (SELECT 1 FROM brand_deals fd WHERE fd.id = sr
 const grandfatheredRebateSQL = `(NOT sr.ledger_required AND NOT EXISTS (SELECT 1 FROM brand_transactions bh
 	WHERE bh.swap_event_id = sr.swap_event_id AND bh.type = 'rebate_hold'))`
 
-// provenClaimSQL is true for a swap_claims row aliased sc that proves the
-// rebate aliased sr: the owner's verified claim written by the verified-line
-// matcher (line_proof = 1). A claim written before that matcher pays no
-// shopper, whatever the brand already paid on it (ChatGPT re-check item 1).
-const provenClaimSQL = `sc.swap_event_id = sr.swap_event_id AND sc.user_id = sr.user_id AND sc.status = 'verified' AND sc.line_proof = 1`
-
 // payableRebateSQL selects swap_rebates (alias sr) that are owed now and in
-// no payout: 'pending' with a line-proven claim (provenClaimSQL) whose payout
-// hold has passed, or 'verified' (fully_free) with the hold elapsed and a
-// line-proven claim. A brand-money rebate must also be funded: the brand
-// ledger's 'rebate_paid' for its acceptance covers the full rebate and has
-// been collected from the brand's deposits (funded_at). Groflo never fronts
-// brand money: while the brand owes, the rebate stays coming, and it becomes
+// no payout: 'pending' with a verified receipt claim for the same swap event
+// and user whose payout hold has passed, or 'verified' (fully_free) with the
+// hold elapsed. A brand-money rebate must also be funded: the brand ledger's
+// 'rebate_paid' for its acceptance covers the full rebate and has been
+// collected from the brand's deposits (funded_at). Groflo never fronts brand
+// money: while the brand owes, the rebate stays coming, and it becomes
 // payable when a deposit covers it. House deals and grandfathered rows keep
-// the old funding rules. An account that asked to be deleted is never paid,
-// even when a failed payout puts its rebates back. Its one placeholder takes
-// rebateHoldCutoff().
+// the old rules. A claim made before receipt proof shipped (line_proof = 0)
+// pays as before (owner decision 2026-12-14). An account that asked to be
+// deleted is never paid, even when a failed payout puts its rebates back. Its
+// one placeholder takes rebateHoldCutoff().
 const payableRebateSQL = `(sr.payout_id IS NULL AND NOT EXISTS (SELECT 1 FROM account_deletions ad WHERE ad.user_id = sr.user_id)
 	AND ((sr.status = 'pending' AND EXISTS (SELECT 1 FROM swap_claims sc
-	WHERE ` + provenClaimSQL + ` AND sc.payout_held_until IS NOT NULL AND sc.payout_held_until <= NOW()))
-	OR (sr.status = 'verified' AND sr.verified_at IS NOT NULL AND sr.verified_at <= ?
-	  AND EXISTS (SELECT 1 FROM swap_claims sc WHERE ` + provenClaimSQL + `)))
+	WHERE sc.swap_event_id = sr.swap_event_id AND sc.user_id = sr.user_id AND sc.status = 'verified'
+	AND sc.payout_held_until IS NOT NULL AND sc.payout_held_until <= NOW()))
+	OR (sr.status = 'verified' AND sr.verified_at IS NOT NULL AND sr.verified_at <= ?))
 	AND (NOT ` + brandMoneyDealSQL + `
 	  OR ` + grandfatheredRebateSQL + `
 	  OR EXISTS (SELECT 1 FROM brand_transactions bt WHERE bt.swap_event_id = sr.swap_event_id AND bt.type = 'rebate_paid'

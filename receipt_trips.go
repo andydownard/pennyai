@@ -28,14 +28,6 @@ import (
 // review and is never verified on its own.
 // =============================================================================
 
-// The deploy's one-time steps, by their data_migrations names: setting aside
-// claims written before the verified-line matcher, and reading their
-// receipts again.
-const (
-	supersedeLegacyClaimsMigration = "pr160_supersede_unsettled_legacy_claims"
-	reproveSupersededMigration     = "pr160_reprove_superseded_claims"
-)
-
 // initReceiptTripSchema adds the trip tables and columns. Additive only.
 func initReceiptTripSchema(db dbExecer) error {
 	if _, err := db.Exec(`
@@ -74,14 +66,6 @@ func initReceiptTripSchema(db dbExecer) error {
 	// The units the receipt must show: a BOGO's two (ChatGPT re-check item 5).
 	addColumnIfNotExists(db, "trip_swaps", "required_quantity", "INTEGER NOT NULL DEFAULT 1")
 
-	// One-time data migrations, each run at most once (Fable item 6).
-	if _, err := db.Exec(`CREATE TABLE IF NOT EXISTS data_migrations (
-			name   TEXT PRIMARY KEY,
-			ran_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-		)`); err != nil {
-		return fmt.Errorf("creating data_migrations table: %w", err)
-	}
-
 	// The stores row of the Store Mode choice, when one has that name.
 	addColumnIfNotExists(db, "trips", "store_id", "INTEGER DEFAULT NULL")
 
@@ -96,10 +80,11 @@ func initReceiptTripSchema(db dbExecer) error {
 		ON receipts(household_id, image_hash) WHERE household_id IS NOT NULL`)
 
 	// line_proof marks a claim written by the verified-line matcher
-	// (recordVerifiedClaim). Only those price a rebate (ProvenLine); a claim
-	// written before has 0 and never moves money on its own (release review
-	// item 1 of PR 160). Settlement and its retries are the ledger's
-	// (onSwapPurchaseProven, retryProvenSettlements).
+	// (recordVerifiedClaim). Only those price a rebate (ProvenLine) and settle
+	// a brand's hold (onSwapPurchaseProven, retryProvenSettlements). A claim
+	// written before has 0 and keeps its status: owner decision 2026-12-14,
+	// claims made before receipt proof shipped pay as before
+	// (payableRebateSQL).
 	addColumnIfNotExists(db, "swap_claims", "line_proof", "INTEGER NOT NULL DEFAULT 0")
 
 	// Check-item review: which acceptance a line was flagged for, and whether
@@ -124,32 +109,14 @@ func initReceiptTripSchema(db dbExecer) error {
 	// The item a trial or fully_free accept added to the list (Gemini item
 	// 2): clearing it snapshots the acceptance like its trigger item.
 	addColumnIfNotExists(db, "swap_events", "added_item_id", "INTEGER DEFAULT NULL")
-
-	// Fable re-check item 6 and ChatGPT re-check item 1, once: a claim
-	// written before the verified-line matcher (line_proof = 0) whose rebate
-	// has not reached the shopper is set aside as 'superseded', so no
-	// shopper is paid on old proof and the new matcher can prove the
-	// acceptance again from its receipt (reproveSupersededClaims). What the
-	// brand already paid on it stays paid; the shopper's payout waits for a
-	// proving line (payableRebateSQL). A claim whose rebate was paid,
-	// issued, ended or is in a payout is left as it is. Its receipt stops
-	// counting it. The marker insert, the update and the recount are one
-	// statement, so it runs exactly once.
-	if _, err := db.Exec(`WITH m AS (
-			INSERT INTO data_migrations (name) VALUES ('` + supersedeLegacyClaimsMigration + `')
-			ON CONFLICT DO NOTHING RETURNING name),
-		set_aside AS (
-			UPDATE swap_claims sc SET status = 'superseded'
-			WHERE EXISTS (SELECT 1 FROM m)
-			  AND sc.status = 'verified' AND sc.line_proof = 0
-			  AND NOT EXISTS (SELECT 1 FROM swap_rebates sr WHERE sr.swap_event_id = sc.swap_event_id
-			                  AND (sr.status IN ('issued', 'paid', 'ended') OR sr.payout_id IS NOT NULL))
-			RETURNING sc.id, sc.receipt_id)
-		UPDATE receipts r SET swaps_verified = (SELECT COUNT(*) FROM swap_claims c
-			WHERE c.receipt_id = r.id AND c.status = 'verified' AND c.id NOT IN (SELECT id FROM set_aside))
-		WHERE r.id IN (SELECT receipt_id FROM set_aside)`); err != nil {
-		log.Printf("[schema] WARNING superseding legacy claims failed: %v", err)
-	}
+	// The household an acceptance was made in: one purchase pays once per
+	// household even when a housemate leaves before any trip is saved
+	// (samePurchaseClaimedSQL; ChatGPT final red-team item 4).
+	addColumnIfNotExists(db, "swap_events", "household_id", "INTEGER DEFAULT NULL")
+	// The verified claim a line is a further unit of (a BOGO's second box):
+	// reserved in that claim's transaction, so no other claim uses it
+	// (recordVerifiedClaim; ChatGPT final red-team item 2).
+	addColumnIfNotExists(db, "receipt_line_items", "unit_of_claim_id", "INTEGER DEFAULT NULL")
 
 	// Photo captures: one per user and photo+text within a day (row 31).
 	if _, err := db.Exec(`
@@ -462,9 +429,9 @@ func matchSwapLine(sw swapCandidate, ln lineCandidate, rc receiptFacts) (matchVe
 // lineNamesOtherBrand reports whether raw names the deal's competitor or a
 // known brand other than the offer's. A brand inside the offer's own brand or
 // product ("Oat" in "Oatly Oat Milk") never counts against it. The competitor
-// the deal names counts at any length ("Jif", ChatGPT re-check item 4); a
-// known brand or the competitor's first word shorter than four letters is
-// ignored ("All").
+// the deal names, and its brand word alone, count at any length ("Jif",
+// "JIF CRMY PEANUT BUTTER"; ChatGPT re-checks); a known brand shorter than
+// four letters is ignored ("All").
 func lineNamesOtherBrand(raw string, sw swapCandidate, known []string) bool {
 	text := condense(raw)
 	lineWords := map[string]bool{}
@@ -489,7 +456,7 @@ func lineNamesOtherBrand(raw string, sw swapCandidate, known []string) bool {
 			return true
 		}
 		// The competitor's brand word alone ("SKIPPY CRMY PB").
-		if ws := words(comp); len(ws) > 1 && names(ws[0], 4) {
+		if ws := words(comp); len(ws) > 1 && names(ws[0], 1) {
 			return true
 		}
 	}
@@ -723,35 +690,81 @@ func tripHouseholdSQL(ev string) string {
 	return `(SELECT th.household_id FROM trip_swaps ths JOIN trips th ON th.id = ths.trip_id WHERE ths.swap_event_id = ` + ev + `)`
 }
 
+// claimHouseholdsSQL lists the households a claim's purchase belongs to: the
+// one its receipt (alias r) was sent in, the one its acceptance's (swap
+// event alias e) trip was saved in, and the one that acceptance was made in.
+func claimHouseholdsSQL(r, e string) []string {
+	return []string{r + ".household_id", tripHouseholdSQL(e + ".id"), e + ".household_id"}
+}
+
 // samePurchaseClaimedSQL is true when line lineExpr of receipt receiptExpr,
 // offered as proof of acceptance eventExpr, is a purchase the household
 // already claimed (Fable re-check item 1): another receipt with the same
 // purchase date and total holds a verified claim on a line with the same
 // printed text (letters and digits) and price, and the two claims share a
-// scanner or a household. A claim's households are its receipt's (where it
-// was sent) and its acceptance's trip's (where the shopping was), so a
-// housemate who leaves, before or after the household claims, cannot claim
-// the household's purchase again (ChatGPT re-check item 2). A receipt saved
-// with no household might be anyone's, so it shares one with every claim, and
-// a claimed receipt whose total is gone (a purged account's, or one read
-// before totals mattered) is matched on its date alone: either way withheld
-// rather than paid. A retaken photo has new bytes, so image dedupe misses
-// it; this catches it. A receipt without its date or total proves nothing at
-// all (purchaseIdentified). Two households may each claim one paper receipt
-// (Andy decides). Placeholders, in order: receipt, line, acceptance. Run it
-// after lockPurchaseClaims.
+// scanner or a household (claimHouseholdsSQL), so a housemate who leaves,
+// before or after a trip is saved and before or after the household claims,
+// cannot claim the household's purchase again (ChatGPT re-checks). A receipt
+// saved with no household might be anyone's, so it shares one with every
+// claim, and a claimed receipt whose total is gone (a purged account's, or
+// one read before totals mattered) is matched on its date alone: either way
+// withheld rather than paid. A retaken photo has new bytes, so image dedupe
+// misses it; this catches it. A receipt without its date or total proves
+// nothing at all (purchaseIdentified). Two households may each claim one
+// paper receipt (Andy decides). Placeholders, in order: receipt, line,
+// acceptance. Run it after lockPurchaseClaims.
 func samePurchaseClaimedSQL(receiptExpr, lineExpr, eventExpr string) string {
-	theirs := tripHouseholdSQL("oc.swap_event_id")
-	return `EXISTS (SELECT 1 FROM receipts nr JOIN receipt_line_items nl ON nl.receipt_id = nr.id
+	theirs := strings.Join(claimHouseholdsSQL("orr", "oe"), ", ")
+	var shared []string
+	for _, mine := range claimHouseholdsSQL("nr", "ne") {
+		shared = append(shared, mine+" IN ("+theirs+")")
+	}
+	return `EXISTS (SELECT 1 FROM receipts nr JOIN receipt_line_items nl ON nl.receipt_id = nr.id AND nr.id = ` + receiptExpr + ` AND nl.id = ` + lineExpr + `
+		LEFT JOIN swap_events ne ON ne.id = ` + eventExpr + `
 		JOIN receipts orr ON orr.id <> nr.id AND orr.transaction_date = nr.transaction_date
 		  AND (orr.total_cents = nr.total_cents OR orr.total_cents = 0)
 		JOIN swap_claims oc ON oc.receipt_id = orr.id AND oc.status = 'verified'
+		LEFT JOIN swap_events oe ON oe.id = oc.swap_event_id
 		JOIN receipt_line_items ol ON ol.id = oc.line_item_id AND ol.price_cents = nl.price_cents
 		  AND ` + condenseSQL("ol.raw_text") + ` = ` + condenseSQL("nl.raw_text") + `
-		WHERE nr.id = ` + receiptExpr + ` AND nl.id = ` + lineExpr + `
-		  AND (orr.user_id = nr.user_id OR orr.household_id IS NULL OR nr.household_id IS NULL
-		       OR nr.household_id IN (orr.household_id, ` + theirs + `)
-		       OR ` + tripHouseholdSQL(eventExpr) + ` IN (orr.household_id, ` + theirs + `)))`
+		WHERE orr.user_id = nr.user_id OR orr.household_id IS NULL OR nr.household_id IS NULL
+		   OR ` + strings.Join(shared, " OR ") + `)`
+}
+
+// reserveClaimUnits reserves for claimID, inside tx, the further lines a BOGO
+// counts as units (unitLines) and rechecks that the claim's lines show the
+// units its acceptance needs (ChatGPT final red-team item 2). Each further
+// line must be printed like the claim's own line (text and price), priced,
+// not rejected, and back no verified claim; one conditional UPDATE locks and
+// reserves it, so two claims never count one box. The purchase lock
+// (lockPurchaseClaims) covers every such line, since they print the same.
+// false means write no claim.
+func reserveClaimUnits(tx dbExecer, claimID, swapEventID, lineItemID int, unitLineIDs []int) (bool, error) {
+	for _, id := range unitLineIDs {
+		res, err := tx.Exec(`UPDATE receipt_line_items u SET unit_of_claim_id = ?
+			FROM receipt_line_items p
+			WHERE u.id = ? AND p.id = ? AND u.id <> p.id AND u.receipt_id = p.receipt_id AND u.price_cents = p.price_cents
+			  AND `+condenseSQL("u.raw_text")+` = `+condenseSQL("p.raw_text")+`
+			  AND u.price_cents > 0 AND u.confidence <> 'rejected' AND NOT `+lineSpentSQL("u"),
+			claimID, id, lineItemID)
+		if err != nil {
+			return false, err
+		}
+		if n, err := res.RowsAffected(); err != nil || n != 1 {
+			return false, err
+		}
+	}
+	var shown, need int
+	if err := tx.QueryRow(`SELECT COALESCE(SUM(GREATEST(quantity, 1)), 0) FROM receipt_line_items WHERE id = ? OR unit_of_claim_id = ?`,
+		lineItemID, claimID).Scan(&shown); err != nil {
+		return false, err
+	}
+	if err := tx.QueryRow(`SELECT COALESCE((SELECT required_quantity FROM trip_swaps WHERE swap_event_id = ?),
+			(SELECT `+dealProofUnitsSQL("bd")+` FROM swap_events se JOIN brand_deals bd ON bd.id = se.deal_id WHERE se.id = ?), 1)`,
+		swapEventID, swapEventID).Scan(&need); err != nil {
+		return false, err
+	}
+	return shown >= need, nil
 }
 
 // lockPurchaseClaims makes, inside tx, claims on one purchase (the receipt's
@@ -842,85 +855,6 @@ func (s *Server) backfillOrphansFor(userID string) error {
 	return tx.Commit()
 }
 
-// reproveSupersededClaims reads again, once, every receipt holding a claim
-// the one-time migration set aside, with the verified-line matcher: a
-// receipt sent before the deploy proves its acceptance from its own line, or
-// puts the line in the shopper's check-item review, without a new photo
-// (the same photo would be answered as already read). Nothing pays without
-// a line that proves it.
-//
-// One instance reads at a time (ChatGPT re-check item 6): the work runs
-// under an advisory lock held by its own transaction, and an instance that
-// finds the lock taken leaves the work to the one holding it. The done
-// marker is written in that transaction only when every receipt was read
-// without an error; otherwise the next boot reads them again (an acceptance
-// already proven is not read twice). Until the marker exists, a set-aside
-// claim keeps its hold (supersededClaimProtectsSQL).
-func (s *Server) reproveSupersededClaims() {
-	lock, err := s.db.Begin()
-	if err != nil {
-		log.Printf("[trips] %s: %v", reproveSupersededMigration, err)
-		return
-	}
-	defer lock.Rollback()
-	var mine bool
-	if err := lock.QueryRow("SELECT pg_try_advisory_xact_lock(hashtext(?))", reproveSupersededMigration).Scan(&mine); err != nil || !mine {
-		return
-	}
-	// Only after the set-aside ran (a boot whose set-aside failed tries it
-	// again at the next boot, and the recheck waits for it), and only once.
-	var setAside, done bool
-	if err := lock.QueryRow(`SELECT EXISTS (SELECT 1 FROM data_migrations WHERE name = ?), EXISTS (SELECT 1 FROM data_migrations WHERE name = ?)`,
-		supersedeLegacyClaimsMigration, reproveSupersededMigration).Scan(&setAside, &done); err != nil || !setAside || done {
-		return
-	}
-	rows, err := lock.Query(`SELECT DISTINCT r.id, r.user_id FROM receipts r JOIN swap_claims sc ON sc.receipt_id = r.id
-		WHERE sc.status = 'superseded'
-		  AND NOT EXISTS (SELECT 1 FROM swap_claims v WHERE v.swap_event_id = sc.swap_event_id AND v.status = 'verified')
-		ORDER BY r.id`)
-	if err != nil {
-		log.Printf("[trips] superseded claim lookup failed: %v", err)
-		return
-	}
-	type read struct {
-		id   int
-		user string
-	}
-	var receipts []read
-	for rows.Next() {
-		var r read
-		if err := rows.Scan(&r.id, &r.user); err != nil {
-			rows.Close()
-			log.Printf("[trips] superseded claim lookup failed: %v", err)
-			return
-		}
-		receipts = append(receipts, r)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		log.Printf("[trips] superseded claim lookup failed: %v", err)
-		return
-	}
-	failed := 0
-	for _, r := range receipts {
-		if _, err := s.verifySwapPurchasesErr(r.user, r.id); err != nil {
-			failed++
-			log.Printf("[trips] reading receipt %d again failed: %v", r.id, err)
-		}
-	}
-	if failed > 0 {
-		log.Printf("[trips] %d receipts were not read again; %s runs again at the next boot", failed, reproveSupersededMigration)
-		return
-	}
-	if _, err := lock.Exec("INSERT INTO data_migrations (name) VALUES (?) ON CONFLICT DO NOTHING", reproveSupersededMigration); err != nil {
-		log.Printf("[trips] marking %s done failed: %v", reproveSupersededMigration, err)
-		return
-	}
-	if err := lock.Commit(); err != nil {
-		log.Printf("[trips] marking %s done failed: %v", reproveSupersededMigration, err)
-	}
-}
-
 // tripVisibleTo reports whether userID may use tripID now.
 func tripVisibleTo(db dbExecer, tripID int, userID string) bool {
 	var ok int
@@ -992,10 +926,12 @@ func claimableSwaps(db dbExecer, receiptID int, scannerID string) ([]swapCandida
 	return out, rows.Err()
 }
 
-// assignment is one acceptance proven by one line.
+// assignment is one acceptance proven by one line, and for a BOGO the
+// further lines whose units it spends (their ids).
 type assignment struct {
-	swap swapCandidate
-	line lineCandidate
+	swap  swapCandidate
+	line  lineCandidate
+	units []int
 }
 
 // lineUnits is how many units a line shows: its printed quantity, at least one.
@@ -1010,7 +946,8 @@ func lineUnits(l lineCandidate) int {
 // with line li: li itself and, while its units fall short, the next lines
 // not in used that are printed the same (text and price), as a BOGO's second
 // box usually is. ok is false when the receipt shows fewer units (ChatGPT
-// re-check item 5).
+// re-check item 5). The claim reserves the further lines in its own
+// transaction (recordVerifiedClaim), so no other claim counts them again.
 func unitLines(lines []lineCandidate, li, need int, used map[int]bool) (spent []int, ok bool) {
 	spent, units := []int{li}, lineUnits(lines[li])
 	for lj := range lines {
@@ -1024,58 +961,6 @@ func unitLines(lines []lineCandidate, li, need int, used map[int]bool) (spent []
 		units += lineUnits(lines[lj])
 	}
 	return spent, units >= need
-}
-
-// withoutSpentUnits drops from lines (receiptID's lines no claim names) the
-// units that claims already on the receipt spent beyond their own line
-// (unitLines), so reading the receipt again never proves another acceptance
-// with a BOGO's second box.
-func withoutSpentUnits(db dbExecer, receiptID int, lines []lineCandidate) ([]lineCandidate, error) {
-	rows, err := db.Query(`SELECT l.id, l.price_cents, l.quantity, l.raw_text, COALESCE(ts.required_quantity, `+dealProofUnitsSQL("bd")+`)
-		FROM swap_claims sc JOIN receipt_line_items l ON l.id = sc.line_item_id
-		JOIN brand_deals bd ON bd.id = sc.deal_id
-		LEFT JOIN trip_swaps ts ON ts.swap_event_id = sc.swap_event_id
-		WHERE sc.receipt_id = ? AND sc.status = 'verified' ORDER BY sc.id`, receiptID)
-	if err != nil {
-		return nil, err
-	}
-	type claimed struct {
-		line lineCandidate
-		need int
-	}
-	var multi []claimed
-	for rows.Next() {
-		var c claimed
-		if err := rows.Scan(&c.line.ID, &c.line.PriceCents, &c.line.Quantity, &c.line.RawText, &c.need); err != nil {
-			rows.Close()
-			return nil, err
-		}
-		if c.need > lineUnits(c.line) {
-			multi = append(multi, c)
-		}
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	// all is the claim's line followed by lines; used marks, by index in
-	// all, the lines an earlier claim spent.
-	all := append([]lineCandidate{{}}, lines...)
-	used := map[int]bool{}
-	for _, c := range multi {
-		all[0] = c.line
-		spent, _ := unitLines(all, 0, c.need, used)
-		for _, i := range spent[1:] {
-			used[i] = true
-		}
-	}
-	var kept []lineCandidate
-	for i, l := range lines {
-		if !used[i+1] {
-			kept = append(kept, l)
-		}
-	}
-	return kept, nil
 }
 
 // assignLines pairs acceptances with distinct proven lines, most specific
@@ -1116,10 +1001,14 @@ func assignLines(swaps []swapCandidate, lines []lineCandidate, rc receiptFacts) 
 			continue // fewer units than the deal needs: a BOGO's one box
 		}
 		usedSwap[p.si] = true
+		var units []int
 		for _, li := range spent {
 			usedLine[li] = true
+			if li != p.li {
+				units = append(units, lines[li].ID)
+			}
 		}
-		proven = append(proven, assignment{swaps[p.si], lines[p.li]})
+		proven = append(proven, assignment{swaps[p.si], lines[p.li], units})
 	}
 	for si, sw := range swaps {
 		if usedSwap[si] {
@@ -1131,7 +1020,7 @@ func assignLines(swaps []swapCandidate, lines []lineCandidate, rc receiptFacts) 
 			}
 			if verdicts[[2]int{si, li}] == matchReview {
 				usedLine[li] = true
-				review = append(review, assignment{sw, ln})
+				review = append(review, assignment{swap: sw, line: ln})
 				break
 			}
 		}
@@ -1312,6 +1201,13 @@ func claimReceiptSQL(pc, r string) string {
 	return fmt.Sprintf(`(%[2]s.user_id = %[1]s.user_id OR %[1]s.line_proof = 1)`, pc, r)
 }
 
+// lineSpentSQL is true for the receipt line aliased li while it backs a
+// verified claim, as that claim's line or as a further unit of it.
+func lineSpentSQL(li string) string {
+	return `(EXISTS (SELECT 1 FROM swap_claims lsc WHERE lsc.line_item_id = ` + li + `.id AND lsc.status = 'verified')
+		OR EXISTS (SELECT 1 FROM swap_claims luc WHERE luc.id = ` + li + `.unit_of_claim_id AND luc.status = 'verified'))`
+}
+
 // reviewWaitingSQL is true for the receipt line aliased rl while it waits for
 // the shopper's answer in the check-item review: flagged for an acceptance,
 // and neither confirmed nor rejected yet.
@@ -1327,16 +1223,6 @@ func reviewLineProtectsSQL(ev, deadline string) string {
 	return fmt.Sprintf(`EXISTS (SELECT 1 FROM receipt_line_items rl JOIN receipts rr ON rr.id = rl.receipt_id
 		WHERE rl.review_swap_event_id = %[1]s AND rl.confidence <> 'rejected'
 		  AND `+receiptArrivalSQL("rr")+` < %[2]s AND NOW() < %[2]s + INTERVAL '24 hours')`, ev, deadline)
-}
-
-// supersededClaimProtectsSQL is true while acceptance ev has a claim the
-// deploy set aside on a receipt that arrived before deadline and the deploy's
-// recheck has not finished (ChatGPT re-check item 6): expiry never takes a
-// hold the recheck may still prove from that receipt.
-func supersededClaimProtectsSQL(ev, deadline string) string {
-	return fmt.Sprintf(`(NOT EXISTS (SELECT 1 FROM data_migrations dm WHERE dm.name = '`+reproveSupersededMigration+`')
-		AND EXISTS (SELECT 1 FROM swap_claims supc JOIN receipts supr ON supr.id = supc.receipt_id
-			WHERE supc.swap_event_id = %[1]s AND supc.status = 'superseded' AND `+receiptArrivalSQL("supr")+` < %[2]s))`, ev, deadline)
 }
 
 // uploadCoversAcceptanceSQL is true when the pending upload aliased pu may be

@@ -198,9 +198,12 @@ func (s *Server) handleSwapAction(w http.ResponseWriter, req ParseAndAddRequest,
 		if req.WhyTapped {
 			whyTappedInt = 1
 		}
-		result, err := tx.Exec(`INSERT INTO swap_events (user_id, deal_id, item_id, action, time_to_action_ms, why_tapped)
-			VALUES (?, ?, ?, 'accepted', ?, ?) ON CONFLICT DO NOTHING`,
-			session.UserID, req.SwapDealID, req.SwapItemID, req.TimeToActionMs, whyTappedInt)
+		// The acceptance records the household it was made in (locked above):
+		// one purchase pays once per household even when a housemate leaves
+		// before any trip is saved (samePurchaseClaimedSQL).
+		result, err := tx.Exec(`INSERT INTO swap_events (user_id, deal_id, item_id, action, time_to_action_ms, why_tapped, household_id)
+			VALUES (?, ?, ?, 'accepted', ?, ?, (SELECT household_id FROM users WHERE id = ?)) ON CONFLICT DO NOTHING`,
+			session.UserID, req.SwapDealID, req.SwapItemID, req.TimeToActionMs, whyTappedInt, session.UserID)
 		if err != nil {
 			log.Printf("[swaps] failed to insert swap event: %v", err)
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "Failed to process swap"})

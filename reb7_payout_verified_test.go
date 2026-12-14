@@ -38,10 +38,6 @@ func reb7SeedRebate(t *testing.T, server *Server, userID string, amount int, sta
 		t.Fatalf("insert rebate: %v", err)
 	}
 	id, _ := res.LastInsertId()
-	if status == "verified" {
-		// A verified fully_free rebate was verified from its line-proven claim.
-		seedSwapClaim(t, server, userID, swapEventID, dealID, "verified", "-1 days")
-	}
 	return id
 }
 

@@ -32,10 +32,6 @@ func swapuxRebate(t *testing.T, server *Server, userID string, cents int, status
 		userID, eventID, dealID, cents, status, va); err != nil {
 		t.Fatalf("insert rebate: %v", err)
 	}
-	if status == "verified" {
-		// Verified from its line-proven claim.
-		seedSwapClaim(t, server, userID, int64(eventID), int64(dealID), "verified", "-1 days")
-	}
 }
 
 func TestSwapUX_EarningsAvailableIsOnlyPayableRebates(t *testing.T) {

@@ -91,7 +91,7 @@ Raised by the lanes that merged (W1 to W14, then Y1 to Y15). Not yet triaged int
   - A 409 on swap accept shows "Something went wrong. Try again." and leaves the card, so the shopper can loop on it (needs a panel).
   - The SwapCard double-tap test is weak.
   - Done in PR 160 (TECH_DESIGN_PENNY_SWAPS.md 12.9): `fullyFreeReceiptPrice` prices from the claim's own `line_item_id`; a receipt dated before the accept proves nothing; one photo is one upload per household. Since the Fable re-check a retaken photo pays once per household (same date, total, line text and price), but one paper receipt photographed by two unrelated households can still serve both (Andy decides).
-  - Claims written before PR 160 that had not paid are set to `superseded` once at deploy (Fable re-check), and the first boot reads their receipts again with the new matcher, which proves the acceptance from its line or asks the shopper. A receipt with no line for it proves nothing; no admin tool reviews those.
+  - Owner decision 2026-12-14: claims made before receipt proof shipped (PR 160) pay as before; they are treated as proven and need no receipt line.
   - The admin deal PUT has no fully_free budget rule.
 - **Chat (W8).**
   - The 8-second nudge's Try again is inert; consider dropping it (panel).
