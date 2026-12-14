@@ -128,8 +128,10 @@ func TestSwaps_DeclineAndSuppression(t *testing.T) {
 	var dealID int
 	server.db.QueryRow("SELECT id FROM brand_deals WHERE competitor_product = 'skippy'").Scan(&dealID)
 
-	// Decline 3 times
+	// Penny offers it 3 times and the shopper declines each offer (a decline
+	// needs a live offer, security review 2026-12-14).
 	for i := 0; i < 3; i++ {
+		seedSwapOffer(t, server, "user-1", dealID, 1)
 		rr := doRequest(server.handleParseAndAdd, "POST", "/api/list/parse",
 			map[string]interface{}{"text": "decline_swap", "swap_deal_id": dealID, "swap_item_id": 1}, cookies)
 		if rr.Code != 201 {

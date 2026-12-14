@@ -3,6 +3,7 @@ package main
 import (
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"strings"
 )
 
@@ -153,6 +154,39 @@ func lockHouseholdUsers(tx dbExecer, userID string) error {
 // "milk" to "oat milk" is never overwritten by an old swap.
 func offerItemKey(name, brand string) string {
 	return strings.ToLower(strings.TrimSpace(name)) + "\x1f" + strings.ToLower(strings.TrimSpace(brand))
+}
+
+// householdItemSQL reads a list item's name and brand when the item is on
+// the caller's household list; its arguments are the caller's user id and the
+// item id. Membership is resolved in this statement, never from a list read
+// earlier. Accept adds its own conditions and row locks; decline reads it as
+// it is.
+const householdItemSQL = `SELECT li.name, COALESCE(li.brand, '')
+	FROM list_items li
+	JOIN users owner ON owner.id = li.user_id
+	JOIN users me ON me.id = ?
+	WHERE li.id = ?
+	  AND (li.user_id = me.id OR (me.household_id IS NOT NULL AND owner.household_id = me.household_id))`
+
+// hasLiveOffer reports whether Penny offered dealID on itemID to userID at the
+// item's current revision (itemKey, offerItemKey) and the user has not
+// declined that offer since (REB-1). Accept and decline both require it, so a
+// shopper can act only on a swap they were shown.
+func hasLiveOffer(q dbExecer, userID string, dealID, itemID int, itemKey string) (bool, error) {
+	var one int
+	err := q.QueryRow(`SELECT 1 FROM swap_events se
+		WHERE se.user_id = ? AND se.deal_id = ? AND se.item_id = ? AND se.action = 'offered'
+		  AND se.item_key = ?
+		  AND NOT EXISTS (
+		    SELECT 1 FROM swap_events se2
+		    WHERE se2.user_id = se.user_id AND se2.deal_id = se.deal_id AND se2.item_id = se.item_id
+		      AND se2.action = 'declined' AND se2.id > se.id
+		  )
+		LIMIT 1`, userID, dealID, itemID, itemKey).Scan(&one)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	return err == nil, err
 }
 
 // sponsoredDealsBackfill names the one-time data migration that turned "Show
