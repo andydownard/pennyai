@@ -46,7 +46,7 @@ func TestLedger_BudgetCoversOneFullAccept(t *testing.T) {
 	_, brandID := mlFundedBrand(t, server, "room@ml.com", 5000)
 	dealID := mlSkuDeal(t, server, brandID, 200, 700) // two accepts
 	offered := func(id string) bool {
-		server.db.Exec("INSERT INTO users (id, penny_slider) VALUES (?, 0)", id)
+		server.db.Exec("INSERT INTO users (id, penny_slider, created_at) VALUES (?, 0, datetime('now', '-2 days'))", id) // older than sponsoredSwapMinAccountAge
 		server.db.Exec("UPDATE users SET penny_deals = 1") // Show sponsored deals on (raw test insert skips new-user init)
 		reb10ItemSeq++
 		server.db.Exec("INSERT INTO list_items (id, user_id, name, department, checked) VALUES (?, ?, 'Milk', 'Dairy', 0)", reb10ItemSeq, id)

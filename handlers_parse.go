@@ -125,12 +125,7 @@ func (s *Server) handleSwapAction(w http.ResponseWriter, req ParseAndAddRequest,
 		// share, so nobody can leave or join a household until the swap is
 		// written.
 		var itemName, itemBrand string
-		if err := tx.QueryRow(`SELECT li.name, COALESCE(li.brand, '')
-			FROM list_items li
-			JOIN users owner ON owner.id = li.user_id
-			JOIN users me ON me.id = ?
-			WHERE li.id = ? AND li.checked = 0
-			  AND (li.user_id = me.id OR (me.household_id IS NOT NULL AND owner.household_id = me.household_id))
+		if err := tx.QueryRow(householdItemSQL+` AND li.checked = 0
 			FOR NO KEY UPDATE OF li, me FOR SHARE OF owner`,
 			session.UserID, req.SwapItemID).Scan(&itemName, &itemBrand); err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
@@ -148,19 +143,7 @@ func (s *Server) handleSwapAction(w http.ResponseWriter, req ParseAndAddRequest,
 		// Penny must have offered exactly this deal on exactly this item, at
 		// its current revision (offerItemKey), to this user, and the user must
 		// not have declined it since (REB-1).
-		var offered int
-		if err := tx.QueryRow(
-			`SELECT 1 FROM swap_events se
-			 WHERE se.user_id = ? AND se.deal_id = ? AND se.item_id = ? AND se.action = 'offered'
-			   AND se.item_key = ?
-			   AND NOT EXISTS (
-			     SELECT 1 FROM swap_events se2
-			     WHERE se2.user_id = se.user_id AND se2.deal_id = se.deal_id AND se2.item_id = se.item_id
-			       AND se2.action = 'declined' AND se2.id > se.id
-			   )
-			 LIMIT 1`,
-			session.UserID, req.SwapDealID, req.SwapItemID, offerItemKey(itemName, itemBrand),
-		).Scan(&offered); err != nil {
+		if live, err := hasLiveOffer(tx, session.UserID, req.SwapDealID, req.SwapItemID, offerItemKey(itemName, itemBrand)); err != nil || !live {
 			writeBadRequest(w, "Deal no longer available")
 			return
 		}
@@ -183,7 +166,7 @@ func (s *Server) handleSwapAction(w http.ResponseWriter, req ParseAndAddRequest,
 			}
 		}
 		if !swapEligible(tx, session.UserID, viewer, swapDealGate{
-			id: req.SwapDealID, dealType: dealType, allergenNotes: allergenNotes,
+			id: req.SwapDealID, brandUserID: brandUserID, dealType: dealType, allergenNotes: allergenNotes,
 			offerProduct: offerProduct, offerBrand: offerBrand, trialProductName: trialProductName,
 			requireVerifiedIdentity: requireVerifiedIdentity,
 		}) {
@@ -469,25 +452,8 @@ func (s *Server) handleSwapAction(w http.ResponseWriter, req ParseAndAddRequest,
 			}
 		}
 	} else {
-		// decline_swap
-		declineWhyTapped := 0
-		if req.WhyTapped {
-			declineWhyTapped = 1
-		}
-		s.db.Exec("INSERT INTO swap_events (user_id, deal_id, item_id, action, decline_reason, time_to_action_ms, why_tapped) VALUES (?, ?, ?, 'declined', ?, ?, ?)",
-			session.UserID, req.SwapDealID, req.SwapItemID, req.DeclineReason, req.TimeToActionMs, declineWhyTapped)
-		s.db.Exec(`INSERT INTO swap_suppressions (user_id, deal_id, decline_count) VALUES (?, ?, 1)
-			ON CONFLICT(user_id, deal_id) DO UPDATE SET decline_count = swap_suppressions.decline_count + 1`,
-			session.UserID, req.SwapDealID)
-
-		safeGo("recordSignal", func() {
-			s.recordSignal(session.UserID, "swap_declined", "", req.DeclineReason, map[string]interface{}{
-				"deal_id": req.SwapDealID, "reason": req.DeclineReason,
-			})
-		})
-
-		resp.Action = "swap_declined"
-		resp.Message = "No problem, keeping your original choice."
+		s.handleSwapDecline(w, req, session) // swap_decline.go
+		return
 	}
 
 	writeJSON(w, http.StatusCreated, resp)

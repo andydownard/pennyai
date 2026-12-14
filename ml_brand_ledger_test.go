@@ -162,7 +162,7 @@ func TestLedger_FundsGateOffChargesAndShowsOwed(t *testing.T) {
 	if body["available_cents"] != float64(-350) || body["owed_cents"] != float64(150) || body["held_cents"] != float64(200) {
 		t.Errorf("funding %v, want available -350, owed 150 (the fee), held 200", body)
 	}
-	server.db.Exec("INSERT INTO users (id, penny_slider) VALUES ('ml-off-offer', 0)")
+	server.db.Exec("INSERT INTO users (id, penny_slider, created_at) VALUES ('ml-off-offer', 0, datetime('now', '-2 days'))") // older than sponsoredSwapMinAccountAge
 	server.db.Exec("UPDATE users SET penny_deals = 1") // Show sponsored deals on (raw test insert skips new-user init)
 	reb10ItemSeq++
 	server.db.Exec("INSERT INTO list_items (id, user_id, name, department, checked) VALUES (?, 'ml-off-offer', 'Milk', 'Dairy', 0)", reb10ItemSeq)
@@ -197,7 +197,7 @@ func TestLedger_AcceptRefusedWithoutFundsAndDealNotOffered(t *testing.T) {
 
 	// New swaps pause while funds cannot cover fee + cap, and resume on deposit.
 	offered := func(id string) bool {
-		server.db.Exec("INSERT INTO users (id, penny_slider) VALUES (?, 0)", id)
+		server.db.Exec("INSERT INTO users (id, penny_slider, created_at) VALUES (?, 0, datetime('now', '-2 days'))", id) // older than sponsoredSwapMinAccountAge
 		server.db.Exec("UPDATE users SET penny_deals = 1") // Show sponsored deals on (raw test insert skips new-user init)
 		reb10ItemSeq++
 		server.db.Exec("INSERT INTO list_items (id, user_id, name, department, checked) VALUES (?, ?, 'Milk', 'Dairy', 0)", reb10ItemSeq, id)

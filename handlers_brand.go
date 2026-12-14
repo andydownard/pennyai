@@ -998,8 +998,8 @@ func (s *Server) handleOptimizeDeal(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Collect performance metrics — single query. What the brand sees has the
-	// five-shopper floor (shownCount); the rules below read the true counts
-	// but never print one that is withheld.
+	// five-shopper floor (shownCount), and the rules below fire only on counts
+	// the brand can see.
 	var offered, accepted, declined, offeredBy, acceptedBy, declinedBy int
 	s.db.QueryRow(`
 		SELECT COUNT(CASE WHEN action='offered' THEN 1 END),
@@ -1011,28 +1011,26 @@ func (s *Server) handleOptimizeDeal(w http.ResponseWriter, r *http.Request) {
 		FROM swap_events WHERE deal_id = ?`, dealID).Scan(&offered, &accepted, &declined, &offeredBy, &acceptedBy, &declinedBy)
 	shownOffered, shownAccepted := shownCount(offered, offeredBy), shownCount(accepted, acceptedBy)
 
-	// Top decline reasons
+	// Top decline reasons. A reason is listed only when at least
+	// minAggregateShoppers different shoppers gave it: the reason itself is
+	// shopper data, so under the floor it is left out, name and count.
 	type reasonCount struct {
 		Reason string `json:"reason"`
-		Count  *int   `json:"count"`
+		Count  int    `json:"count"`
 	}
 	var declineReasons []reasonCount
-	topDeclines := 0 // the true count of the top reason, for the rules
 	dRows, dErr := s.db.Query(`
-		SELECT COALESCE(NULLIF(decline_reason, ''), 'unspecified') as reason, COUNT(*) as cnt, COUNT(DISTINCT user_id)
+		SELECT COALESCE(NULLIF(decline_reason, ''), 'unspecified') as reason, COUNT(*) as cnt
 		FROM swap_events
 		WHERE deal_id = ? AND action = 'declined'
-		GROUP BY reason ORDER BY cnt DESC LIMIT 5`, dealID)
+		GROUP BY reason HAVING COUNT(DISTINCT user_id) >= ?
+		ORDER BY cnt DESC LIMIT 5`, dealID, minAggregateShoppers)
 	if dErr == nil {
 		for dRows.Next() {
 			var rc reasonCount
-			var cnt, shoppers int
-			dRows.Scan(&rc.Reason, &cnt, &shoppers)
-			if len(declineReasons) == 0 {
-				topDeclines = cnt
+			if dRows.Scan(&rc.Reason, &rc.Count) == nil {
+				declineReasons = append(declineReasons, rc)
 			}
-			rc.Count = shownCount(cnt, shoppers)
-			declineReasons = append(declineReasons, rc)
 		}
 		dRows.Close()
 	}
@@ -1071,22 +1069,20 @@ func (s *Server) handleOptimizeDeal(w http.ResponseWriter, r *http.Request) {
 	}
 	var recs []recommendation
 
-	// yourRate is "Your acceptance rate is N%", or without the number when it
-	// would reveal a count under the floor.
-	yourRate := "Your acceptance rate is low"
-	if rateShown {
-		yourRate = fmt.Sprintf("Your acceptance rate is %.0f%%", acceptRate)
-	}
+	// The rules below read counts only when the brand may see them: under the
+	// five-shopper floor no rule fires on them, since whether it fires would
+	// tell what the hidden count is.
+	yourRate := fmt.Sprintf("Your acceptance rate is %.0f%%", acceptRate)
 
 	// Rule 1: Low acceptance rate
-	if offered >= 10 && acceptRate < 20 {
+	if rateShown && offered >= 10 && acceptRate < 20 {
 		recs = append(recs, recommendation{
 			Priority:    "high",
 			Category:    "discount",
 			Title:       "Increase discount to boost acceptance",
 			Description: fmt.Sprintf("%s, well below the 30%% target. Consider increasing the discount from $%.2f to $%.2f to make the swap more compelling.", yourRate, float64(discountCents)/100, float64(discountCents)*1.5/100),
 		})
-	} else if offered >= 10 && acceptRate < 35 {
+	} else if rateShown && offered >= 10 && acceptRate < 35 {
 		recs = append(recs, recommendation{
 			Priority:    "medium",
 			Category:    "discount",
@@ -1108,8 +1104,9 @@ func (s *Server) handleOptimizeDeal(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// Rule 3: Top decline reason analysis
-	if len(declineReasons) > 0 && topDeclines >= 3 {
+	// Rule 3: Top decline reason analysis. A listed reason already has five
+	// shoppers behind it.
+	if len(declineReasons) > 0 {
 		topReason := declineReasons[0].Reason
 		switch topReason {
 		case "price":
@@ -1183,8 +1180,9 @@ func (s *Server) handleOptimizeDeal(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 
-	// Rule 8: Low impression volume
-	if offered < 10 {
+	// Rule 8: Low impression volume. Under the floor it says so whatever the
+	// offer count, so the tip never tells 9 offers from 10.
+	if shownOffered == nil || offered < 10 {
 		seen := fmt.Sprintf("Only %d impressions so far.", offered)
 		if shownOffered == nil {
 			seen = "Fewer than 5 shoppers have seen this deal so far."
