@@ -49,6 +49,29 @@ describe('useEarningsSummary', () => {
     expect(result.current.availableCents).toBeNull()
   })
 
+  // PR 160 re-check item 8: a receipt is read after the scan answers, so the
+  // summary is read again until the server says the read is done, and the
+  // Home "needs your OK" prompt appears without leaving the screen.
+  it('while a receipt is being read, it checks again until the read is done', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      const reading = { available_cents: 0, needs_receipt_cents: 0, total_cents: 0, receipts_reading: true }
+      api.mockResolvedValueOnce(reading).mockResolvedValueOnce(reading)
+        .mockResolvedValue({ available_cents: 0, needs_receipt_cents: 0, total_cents: 0, needs_ok_count: 1, needs_ok_receipt_id: 9, receipts_reading: false })
+      const { result } = renderHook(() => useEarningsSummary(true, 'home'))
+      await waitFor(() => expect(api).toHaveBeenCalledTimes(1))
+      await act(async () => { await vi.advanceTimersByTimeAsync(5000) })
+      await act(async () => { await vi.advanceTimersByTimeAsync(5000) })
+      await waitFor(() => expect(result.current.needsOkCount).toBe(1))
+      expect(result.current.needsOkReceiptId).toBe(9)
+      const calls = api.mock.calls.length
+      await act(async () => { await vi.advanceTimersByTimeAsync(30000) })
+      expect(api.mock.calls.length).toBe(calls) // the read is done: no more checks
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('refresh picks up a new receipt-required amount (after an accept)', async () => {
     api.mockResolvedValueOnce({ available_cents: 0, needs_receipt_cents: 0, total_cents: 0 })
       .mockResolvedValueOnce({ available_cents: 0, needs_receipt_cents: 150, total_cents: 150 })

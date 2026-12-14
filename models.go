@@ -376,11 +376,15 @@ type EarningsResponse struct {
 	// NeedsReceiptCents is accepted swaps still waiting for a receipt (no
 	// receipt claim in yet). The receipt reminder uses only this.
 	NeedsReceiptCents int `json:"needs_receipt_cents"`
-	// NeedsOKCount is accepted swaps whose receipt is in and has a line
-	// waiting for the shopper's OK in the check-item review (state needs_ok);
-	// NeedsOKReceiptID is the receipt to open for the first of them.
+	// NeedsOKCount is the lines on receipts the shopper sent that wait for
+	// their OK in the check-item review, for any open swap of theirs or a
+	// housemate's: the sender is the one who answers (PR 160 re-check item
+	// 8). NeedsOKReceiptID is the oldest such receipt, the one Home opens.
 	NeedsOKCount     int `json:"needs_ok_count"`
 	NeedsOKReceiptID int `json:"needs_ok_receipt_id,omitempty"`
+	// ReceiptsReading is true while a receipt the shopper sent is still
+	// being read; the app checks again until it is false.
+	ReceiptsReading bool `json:"receipts_reading"`
 	SendingCents      int                  `json:"sending_cents"`
 	VenmoUsername     string               `json:"venmo_username"`
 	CashoutEnabled    bool                 `json:"cashout_enabled"` // SHOPPER_CASHOUT_ENABLED=1

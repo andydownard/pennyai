@@ -706,3 +706,55 @@ func TestCodex_AccountPurgeClearsTripsAndCaptures(t *testing.T) {
 		}
 	}
 }
+
+// =============================================================================
+// 8. The shopper who sent a receipt answers its questions: Home counts every
+// line waiting on their OK, a housemate's swap included, and says while a
+// receipt they sent is still being read.
+// =============================================================================
+
+func TestCodex_EarningsCountsReviewsForTheReceiptOwner(t *testing.T) {
+	server := newTestServer(t)
+	enhanced := fbStubScan(server)
+	dealID, sh := fbTwoShoppers(t, server, "receiptowner@cx.com")
+	scanner, owner := sh[0], sh[1]
+	fbHousehold(t, server, scanner.id, owner.id)
+	fbAcceptAll(t, server, dealID, sh[1:])
+	if out := fbScan(server, scanner.cookies, "housemate-swap-review", 0); out["_code"] != float64(201) {
+		t.Fatalf("scan = %v", out)
+	}
+	r := <-enhanced
+	fbLine(t, server, r, "ACME ORG MLK", 399) // abbreviated: review, for the housemate's swap
+	server.verifySwapPurchases(scanner.id, r)
+	ev := mlEventID(t, server, dealID, owner.id)
+	if n := mlCount(t, server, "SELECT COUNT(*) FROM receipt_line_items WHERE receipt_id = ? AND review_swap_event_id = ?", r, ev); n != 1 {
+		t.Fatal("the line was not flagged for the housemate's swap")
+	}
+	out := cxEarnings(t, server, scanner.cookies)
+	if out["needs_ok_count"] != float64(1) || out["needs_ok_receipt_id"] != float64(r) {
+		t.Fatalf("the shopper who sent the receipt: needs_ok_count %v receipt %v, want 1 and %d", out["needs_ok_count"], out["needs_ok_receipt_id"], r)
+	}
+	// Once the swap is proven another way, nothing waits on that line.
+	if _, err := server.db.Exec(`INSERT INTO swap_claims (receipt_id, swap_event_id, deal_id, user_id, status, verified_at, line_proof)
+		VALUES (?, ?, ?, ?, 'verified', NOW(), 1)`, r, ev, dealID, owner.id); err != nil {
+		t.Fatal(err)
+	}
+	if out := cxEarnings(t, server, scanner.cookies); out["needs_ok_count"] != float64(0) || out["needs_ok_receipt_id"] != nil {
+		t.Fatalf("a proven swap still waits for an OK: count %v receipt %v", out["needs_ok_count"], out["needs_ok_receipt_id"])
+	}
+}
+
+func TestCodex_EarningsSaysWhileAReceiptIsBeingRead(t *testing.T) {
+	f := newReceiptFixture(t)
+	if out := cxEarnings(t, f.server, f.cookies); out["receipts_reading"] != false {
+		t.Fatalf("receipts_reading = %v before any receipt, want false", out["receipts_reading"])
+	}
+	upload := f.server.beginReceiptUpload(f.userID)
+	if out := cxEarnings(t, f.server, f.cookies); out["receipts_reading"] != true {
+		t.Fatalf("receipts_reading = %v while a receipt is read, want true", out["receipts_reading"])
+	}
+	f.server.endReceiptUpload(upload)
+	if out := cxEarnings(t, f.server, f.cookies); out["receipts_reading"] != false {
+		t.Fatalf("receipts_reading = %v after the read, want false", out["receipts_reading"])
+	}
+}

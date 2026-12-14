@@ -1312,6 +1312,13 @@ func claimReceiptSQL(pc, r string) string {
 	return fmt.Sprintf(`(%[2]s.user_id = %[1]s.user_id OR %[1]s.line_proof = 1)`, pc, r)
 }
 
+// reviewWaitingSQL is true for the receipt line aliased rl while it waits for
+// the shopper's answer in the check-item review: flagged for an acceptance,
+// and neither confirmed nor rejected yet.
+func reviewWaitingSQL(rl string) string {
+	return rl + ".review_swap_event_id IS NOT NULL AND " + rl + ".confidence <> 'rejected' AND " + rl + ".shopper_confirmed = 0"
+}
+
 // reviewLineProtectsSQL is true while acceptance ev has a line waiting in
 // the shopper's check-item review on a receipt that arrived before deadline,
 // for at most a day past the deadline (Gemini re-check item 6): a shopper

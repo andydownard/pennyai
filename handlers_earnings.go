@@ -81,7 +81,7 @@ func (s *Server) handleEarnings(w http.ResponseWriter, r *http.Request) {
 		       sr.reserved_until, sr.payout_id, COALESCE(p.venmo_username, ''), p.settled_at,
 		       (SELECT CASE WHEN rr.user_id = sr.user_id THEN rl.receipt_id ELSE 0 END
 		        FROM receipt_line_items rl JOIN receipts rr ON rr.id = rl.receipt_id
-		        WHERE rl.review_swap_event_id = sr.swap_event_id AND rl.confidence <> 'rejected' AND rl.shopper_confirmed = 0
+		        WHERE rl.review_swap_event_id = sr.swap_event_id AND ` + reviewWaitingSQL("rl") + `
 		        ORDER BY rr.user_id = sr.user_id DESC, rl.id LIMIT 1)
 		FROM swap_rebates sr
 		JOIN brand_deals bd ON bd.id = sr.deal_id
@@ -157,13 +157,7 @@ func (s *Server) handleEarnings(w http.ResponseWriter, r *http.Request) {
 		case "needs_receipt":
 			resp.NeedsReceiptCents += t.AmountCents
 			resp.ComingCents += t.AmountCents
-		case "needs_ok":
-			resp.ComingCents += t.AmountCents
-			resp.NeedsOKCount++
-			if resp.NeedsOKReceiptID == 0 {
-				resp.NeedsOKReceiptID = t.ReviewReceiptID
-			}
-		case "checking", "checked", "waiting_funding":
+		case "needs_ok", "checking", "checked", "waiting_funding":
 			resp.ComingCents += t.AmountCents
 		case "available":
 			resp.AvailableCents += t.AmountCents
@@ -185,6 +179,25 @@ func (s *Server) handleEarnings(w http.ResponseWriter, r *http.Request) {
 		dbError(w, err, "Failed to load earnings")
 		return
 	}
+
+	// The shopper who sent a receipt answers its questions, whoever's swap a
+	// line is for (ChatGPT re-check item 8): Home counts every line on their
+	// receipts waiting for their OK on a swap still open, and opens the oldest
+	// such receipt. It also says while a receipt they sent is still being
+	// read, so the app checks again when the read is done.
+	var okReceipt sql.NullInt64
+	if err := s.db.QueryRow(`SELECT COUNT(*), MIN(rl.receipt_id),
+			EXISTS (SELECT 1 FROM receipt_uploads ru WHERE ru.user_id = ? AND ru.pending_until > NOW())
+		FROM receipt_line_items rl JOIN receipts rr ON rr.id = rl.receipt_id
+		WHERE rr.user_id = ? AND `+reviewWaitingSQL("rl")+`
+		  AND NOT EXISTS (SELECT 1 FROM swap_claims sc WHERE sc.swap_event_id = rl.review_swap_event_id AND sc.status = 'verified')
+		  AND NOT EXISTS (SELECT 1 FROM swap_rebates xr WHERE xr.swap_event_id = rl.review_swap_event_id
+		                  AND xr.status NOT IN ('pending', 'pending_purchase'))`,
+		session.UserID, session.UserID).Scan(&resp.NeedsOKCount, &okReceipt, &resp.ReceiptsReading); err != nil {
+		dbError(w, err, "Failed to load earnings")
+		return
+	}
+	resp.NeedsOKReceiptID = int(okReceipt.Int64)
 
 	if err := s.db.QueryRow("SELECT COALESCE(venmo_username,'') FROM users WHERE id = ?", session.UserID).Scan(&resp.VenmoUsername); err != nil && err != sql.ErrNoRows {
 		log.Printf("[earnings] venmo username: %v", err)

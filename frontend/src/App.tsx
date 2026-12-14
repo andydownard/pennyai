@@ -552,6 +552,8 @@ function AppInner() {
     useEarningsSummary(currentUserId !== null, screen)
   // The receipt Home's "needs your OK" link opens.
   const [openReceiptId, setOpenReceiptId] = useState<number | undefined>(undefined)
+  // Opens one receipt on the Receipts screen: every "needs your OK" link.
+  const openReceipt = (receiptId?: number) => { setOpenReceiptId(receiptId || undefined); setScreen('receipts') }
 
   // --- Swap, review, and disambiguation state (extracted) ---
   const {
@@ -1729,6 +1731,9 @@ function AppInner() {
           answer(data.message || 'Receipt processed!')
         }
         if (screenRef.current === 'receipts') setReceiptsVersion(v => v + 1)
+        // The receipt is read after this answer: the summary is read again
+        // until the read is done, so a line waiting for an OK shows on Home.
+        refreshEarnings()
         // The receipt flow is done: the one moment the NPS question may appear.
         askNPSAfterReceipt()
       } else {
@@ -2311,6 +2316,7 @@ function AppInner() {
             onBack={() => setScreen('home')}
 
             onViewReceipts={() => setScreen('receipts')}
+            onOpenReceipt={openReceipt}
             onGoToList={() => setScreen('home')}
             onEarningsLoaded={(cents) => setEarningsTotalCents(cents)}
           />
@@ -2530,7 +2536,7 @@ function AppInner() {
           borderBottom: '1px solid var(--border)',
         }}>
           <button
-            onClick={() => { setOpenReceiptId(needsOkReceiptId || undefined); setScreen('receipts') }}
+            onClick={() => openReceipt(needsOkReceiptId)}
             style={{ ...buttons.reset, flex: 1, textAlign: 'left' as const, cursor: 'pointer', minHeight: '44px' }}
           >
             <span style={{ fontFamily: FONT, fontSize: FONT_2XS, color: 'var(--text)', lineHeight: 1.45 }}>
