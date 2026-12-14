@@ -1,7 +1,8 @@
 // The Balance page shows the server's money as the server states it: each
 // rebate's state and dates, and totals that are never summed on the page. Cash
 // out goes out once, asks for the Venmo username once, reloads on a conflict,
-// and says Sending, never Paid, until the server confirms.
+// and says Sending, never Paid, until the server confirms. A receipt uploaded
+// from a row is claimed only when the server's row has it, and a refusal is said.
 
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { render, screen, fireEvent, waitFor, within } from '@testing-library/react'
@@ -287,5 +288,66 @@ describe('Balance cash out', () => {
     expect(await screen.findByRole('button', { name: 'Send $4.00 to @alex-new' })).toBeInTheDocument()
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
     expect(sentTo('/api/earnings/cashout')).toHaveLength(0)
+  })
+})
+
+describe('Balance receipt upload from a row', () => {
+  const UPLOAD = '/api/earnings/1/upload'
+  const photo = new File(['receipt'], 'receipt.jpg', { type: 'image/jpeg' })
+  const needsReceipt = (attachment = '') => ({
+    transactions: [row(1, 'needs_receipt', 80, { attachment_path: attachment }), row(2, 'needs_receipt', 60)],
+    coming_cents: 140, needs_receipt_cents: 140,
+  })
+
+  /** Open a rebate's sheet from its row. */
+  async function sheetFor(id: number, amount: string) {
+    fireEvent.click(await screen.findByRole('button', { name: `Kroger eggs ${id}, Up to ${amount}, Coming` }))
+    return screen.getByRole('dialog', { name: `Kroger eggs ${id}` })
+  }
+  /** Tap "Upload receipt" and choose the photo, as the file picker would. */
+  function choosePhoto(sheet: HTMLElement) {
+    fireEvent.click(within(sheet).getByRole('button', { name: 'Upload receipt' }))
+    fireEvent.change(screen.getByLabelText('Upload receipt image or PDF'), { target: { files: [photo] } })
+  }
+
+  it('sends the photo once for that rebate, and says Receipt uploaded only when the server\'s row has it', async () => {
+    open(needsReceipt())
+    const sheet = await sheetFor(1, '$0.80')
+    const answer = holdAction()
+    choosePhoto(sheet)
+    expect(await within(sheet).findByRole('button', { name: 'Uploading...' })).toBeDisabled()
+    expect(within(sheet).queryByText('Receipt uploaded')).not.toBeInTheDocument()
+
+    server = balance(needsReceipt('uploads/rebate_1.jpg'))
+    answer({ ok: true, status: 200 })
+    expect(await within(sheet).findByText('Receipt uploaded')).toBeInTheDocument()
+    expect(within(sheet).queryByRole('button', { name: /Upload/ })).not.toBeInTheDocument()
+    expect(sentTo(UPLOAD)).toHaveLength(1)
+    const init = sentTo(UPLOAD)[0][1]!
+    expect(init.method).toBe('POST')
+    expect((init.body as FormData).get('file')).toBe(photo)
+  })
+
+  it('a refused upload shows the server\'s words on that rebate only, claims nothing, and the next try sends exactly one more', async () => {
+    open(needsReceipt())
+    let sheet = await sheetFor(1, '$0.80')
+    vi.mocked(fetchAction).mockResolvedValueOnce({ ok: false, status: 400, error: 'Invalid file type. Must be image or PDF.' })
+    choosePhoto(sheet)
+    expect(await within(sheet).findByRole('alert')).toHaveTextContent('Invalid file type. Must be image or PDF.')
+    expect(within(sheet).queryByText('Receipt uploaded')).not.toBeInTheDocument()
+    expect(within(sheet).getByRole('button', { name: 'Upload receipt' })).toBeEnabled()
+    expect(sentTo(UPLOAD)).toHaveLength(1)
+
+    fireEvent.click(within(sheet).getByRole('button', { name: 'Close' }))
+    const other = await sheetFor(2, '$0.60')
+    expect(within(other).queryByRole('alert')).not.toBeInTheDocument()
+    fireEvent.click(within(other).getByRole('button', { name: 'Close' }))
+
+    sheet = await sheetFor(1, '$0.80')
+    server = balance(needsReceipt('uploads/rebate_1.jpg'))
+    choosePhoto(sheet)
+    expect(await within(sheet).findByText('Receipt uploaded')).toBeInTheDocument()
+    expect(within(sheet).queryByRole('alert')).not.toBeInTheDocument()
+    expect(sentTo(UPLOAD)).toHaveLength(2)
   })
 })

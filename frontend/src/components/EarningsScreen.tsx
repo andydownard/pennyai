@@ -120,6 +120,8 @@ const sheet: React.CSSProperties = {
   boxShadow: '0 -4px 20px rgba(0,0,0,0.15)',
 }
 const scrim: React.CSSProperties = { position: 'fixed', inset: 0, zIndex: Z_MODAL, backgroundColor: 'rgba(0,0,0,0.35)' }
+// A refusal said inside a sheet, where the shopper is looking.
+const sheetError: React.CSSProperties = { ...text.caption, color: 'var(--error)', marginTop: '8px' }
 
 function CloseButton({ onClose }: { onClose: () => void }) {
   return (
@@ -142,6 +144,8 @@ export function EarningsScreen({ onViewReceipts, onGoToList, onEarningsLoaded }:
   const [sending, setSending] = useState(false)
   const [error, setError] = useState('')
   const [uploadingId, setUploadingId] = useState<number | null>(null)
+  // Why the last receipt upload failed, and the row it was for.
+  const [uploadError, setUploadError] = useState<{ id: number; text: string } | null>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
   const uploadTargetId = useRef<number | null>(null)
   const celebrated = useRef<number | null>(null)
@@ -267,13 +271,14 @@ export function EarningsScreen({ onViewReceipts, onGoToList, onEarningsLoaded }:
     const targetId = uploadTargetId.current
     if (!file || !targetId) return
     setUploadingId(targetId)
+    setUploadError(null)
     const formData = new FormData()
     formData.append('file', file)
     try {
-      const res = await fetch(`/api/earnings/${targetId}/upload`, { method: 'POST', body: formData })
+      // fetchAction never rejects: a refusal or a lost request comes back with the words to show.
+      const res = await fetchAction(`/api/earnings/${targetId}/upload`, { method: 'POST', body: formData })
       if (res.ok) await loadEarnings()
-    } catch {
-      // the row keeps its upload button
+      else setUploadError({ id: targetId, text: res.error || 'Something went wrong. Try again.' })
     } finally {
       setUploadingId(null)
       uploadTargetId.current = null
@@ -492,6 +497,7 @@ export function EarningsScreen({ onViewReceipts, onGoToList, onEarningsLoaded }:
               onAddReceipt={onViewReceipts}
               onUpload={() => { uploadTargetId.current = detail.id; fileInputRef.current?.click() }}
               uploading={uploadingId === detail.id}
+              uploadError={uploadError?.id === detail.id ? uploadError.text : ''}
             />
           </div>
         </>
@@ -517,7 +523,7 @@ export function EarningsScreen({ onViewReceipts, onGoToList, onEarningsLoaded }:
                 style={{ flex: 1, minWidth: 0, minHeight: '44px', border: 0, background: 'transparent', outline: 0, fontFamily: FONT, fontSize: FONT_LG, padding: '12px 16px 12px 0', color: 'var(--text)' }}
               />
             </div>
-            {error && <div role="alert" style={{ ...text.caption, color: 'var(--error)', marginTop: '8px' }}>{error}</div>}
+            {error && <div role="alert" style={sheetError}>{error}</div>}
             <button
               onClick={() => { if (draft.trim()) (changeOnly ? saveVenmo(draft) : cashOut(draft)) }}
               disabled={!draft.trim() || sending}
@@ -534,7 +540,7 @@ export function EarningsScreen({ onViewReceipts, onGoToList, onEarningsLoaded }:
 }
 
 // DetailNext is the one next step for a row's state.
-function DetailNext({ tx, state, cashLabel, cashOpen, onCash, onAddReceipt, onUpload, uploading }: {
+function DetailNext({ tx, state, cashLabel, cashOpen, onCash, onAddReceipt, onUpload, uploading, uploadError }: {
   tx: EarningTransaction
   state: RebateState
   cashLabel: string
@@ -543,6 +549,8 @@ function DetailNext({ tx, state, cashLabel, cashOpen, onCash, onAddReceipt, onUp
   onAddReceipt?: () => void
   onUpload: () => void
   uploading: boolean
+  /** Why this row's last upload failed; '' when it did not. */
+  uploadError: string
 }) {
   const none = <div style={{ ...text.secondary, marginTop: '4px' }}>No action needed.</div>
   switch (state) {
@@ -556,6 +564,7 @@ function DetailNext({ tx, state, cashLabel, cashOpen, onCash, onAddReceipt, onUp
             : <button onClick={onUpload} disabled={uploading} style={{ ...buttons.reset, ...text.secondary, minHeight: '44px', marginTop: '4px', textDecoration: 'underline' }}>
                 {uploading ? 'Uploading...' : 'Upload receipt'}
               </button>}
+          {uploadError && <div role="alert" style={sheetError}>{uploadError}</div>}
         </>
       )
     case 'checking':
