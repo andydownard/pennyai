@@ -4,6 +4,12 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { QRCodeSVG } from 'qrcode.react'
 import { homeInput, login } from './helpers'
 
+// These tests mock API replies with page.route. Once the service worker takes control
+// of the page (skipWaiting + clients.claim), requests pass through it and the mock is
+// sometimes missed, so a mocked /api/list/parse reached the real server and Penny said
+// "I couldn't do that" (CI flake on PRs 160 and 170). Same as the other mocking specs.
+test.use({ serviceWorkers: 'block' })
+
 // The "Invite your household" sheet's QR code carries the household join link,
 // the same link its button shares. It used to carry a Share & Earn referral
 // link, so a scan never joined anyone. Minting a join link is a server mutation
