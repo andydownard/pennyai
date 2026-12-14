@@ -79,7 +79,8 @@ func adAcceptedSwap(t *testing.T, server *Server, userID string, dealID, cents i
 
 // adProve records a verified receipt claim for swap event ev whose payout
 // hold ends at heldUntil, on a receipt with one claimed and one other line.
-// Returns the receipt id.
+// It is a line proof, as the receipt matcher writes since PR 160: only such
+// a claim pays a shopper (provenClaimSQL). Returns the receipt id.
 func adProve(t *testing.T, server *Server, userID string, dealID, ev int, heldUntil time.Time) int {
 	t.Helper()
 	var receiptID, lineID int
@@ -92,8 +93,8 @@ func adProve(t *testing.T, server *Server, userID string, dealID, ev int, heldUn
 		t.Fatalf("line: %v", err)
 	}
 	adExec(t, server, "INSERT INTO receipt_line_items (receipt_id, raw_text, price_cents) VALUES (?, 'BANANAS', 129)", receiptID)
-	adExec(t, server, `INSERT INTO swap_claims (receipt_id, swap_event_id, deal_id, user_id, status, verified_at, payout_held_until, line_item_id)
-		VALUES (?, ?, ?, ?, 'verified', CURRENT_TIMESTAMP, ?, ?)`,
+	adExec(t, server, `INSERT INTO swap_claims (receipt_id, swap_event_id, deal_id, user_id, status, verified_at, payout_held_until, line_item_id, line_proof)
+		VALUES (?, ?, ?, ?, 'verified', CURRENT_TIMESTAMP, ?, ?, 1)`,
 		receiptID, ev, dealID, userID, heldUntil.UTC().Format("2006-01-02 15:04:05"), lineID)
 	return receiptID
 }

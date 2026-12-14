@@ -615,3 +615,82 @@ func TestCodex_ReceiptStorageFailureChecksNothingOff(t *testing.T) {
 		t.Fatal("a receipt that was not stored checked items off")
 	}
 }
+
+// The account purge keeps a claimed receipt but empties its total; the
+// purchase it proved still pays no housemate again (matched on its date).
+func TestCodex_ClaimedReceiptWithoutItsTotalStillBlocksTheSamePurchase(t *testing.T) {
+	server := newTestServer(t)
+	enhanced := fbStubScan(server)
+	dealID, sh := fbTwoShoppers(t, server, "purgedtotal@cx.com")
+	fbHousehold(t, server, sh[0].id, sh[1].id)
+	fbAcceptAll(t, server, dealID, sh)
+	if out := fbScan(server, sh[0].cookies, "kept-receipt", 0); out["_code"] != float64(201) {
+		t.Fatalf("scan 1 = %v", out)
+	}
+	r1 := <-enhanced
+	fbPaperReceipt(t, server, r1)
+	if n := server.verifySwapPurchases(sh[0].id, r1); n != 1 {
+		t.Fatalf("first photo verified %d, want 1", n)
+	}
+	server.db.Exec("UPDATE receipts SET total_cents = 0 WHERE id = ?", r1) // what the account purge leaves
+	if out := fbScan(server, sh[1].cookies, "rephoto-after-purge", 0); out["_code"] != float64(201) {
+		t.Fatalf("scan 2 = %v", out)
+	}
+	r2 := <-enhanced
+	fbPaperReceipt(t, server, r2)
+	if n := server.verifySwapPurchases(sh[1].id, r2); n != 0 {
+		t.Fatalf("a purchase on a receipt whose total is gone verified %d more", n)
+	}
+}
+
+// The account purge clears what this PR stores about the account (trip
+// snapshots of its swaps, the trips it saved, list-photo captures, the
+// fingerprints of receipts that go) and keeps a trip a housemate's swap
+// rests on.
+func TestCodex_AccountPurgeClearsTripsAndCaptures(t *testing.T) {
+	f := newReceiptFixture(t)
+	mate := f.withUser(t)
+	f.household(t, f.userID, mate.userID)
+	mine := f.acceptOn(t, f.userID, f.deal(t, "Oatly", "Oat Milk", "", "sku_swap", 0), f.item(t, f.userID, "Oat Milk", true))
+	theirs := f.acceptOn(t, mate.userID, f.deal(t, "Hellmanns", "Light Mayo", "", "sku_swap", 0), f.item(t, mate.userID, "Mayo", true))
+	clear := func() {
+		if rr := doRequest(f.server.handleListClear, "POST", "/api/list/clear", nil, f.cookies); rr.Code != 200 {
+			t.Fatalf("clear: %d %s", rr.Code, rr.Body.String())
+		}
+	}
+	clear() // one trip holds both swaps
+	shared := f.count(t, "SELECT trip_id FROM trip_swaps WHERE swap_event_id = ?", theirs)
+	solo := f.acceptOn(t, f.userID, f.deal(t, "Siete", "Chips", "", "sku_swap", 0), f.item(t, f.userID, "Chips", true))
+	clear() // a trip of only their own swap
+	soloTrip := f.count(t, "SELECT trip_id FROM trip_swaps WHERE swap_event_id = ?", solo)
+	if ok, err := claimPhotoCapture(f.server.db, f.userID, "a-list-photo"); err != nil || !ok {
+		t.Fatalf("capture = %v, %v", ok, err)
+	}
+	receiptID := f.tripReceipt(t, soloTrip, "", todayUTC())
+	if _, err := claimReceiptImages(f.server.db, receiptID, receiptImageOwnerKeys(f.userID, 0), []string{"a-photo"}); err != nil {
+		t.Fatal(err)
+	}
+
+	adDeleteNow(t, f.server, f.userID)
+	f.server.db.Exec("UPDATE account_deletions SET purge_after = NOW() WHERE user_id = ?", f.userID)
+	if n := f.server.purgeDueAccounts(); n != 1 {
+		t.Fatalf("purged %d accounts, want 1", n)
+	}
+	for _, c := range []struct {
+		what  string
+		query string
+		arg   interface{}
+		want  int
+	}{
+		{"their swaps' trip snapshots", "SELECT COUNT(*) FROM trip_swaps WHERE swap_event_id IN (?, " + fmt.Sprint(solo) + ")", mine, 0},
+		{"the housemate's trip snapshot", "SELECT COUNT(*) FROM trip_swaps WHERE swap_event_id = ?", theirs, 1},
+		{"the trip the housemate's swap rests on", "SELECT COUNT(*) FROM trips WHERE id = ?", shared, 1},
+		{"the trip of only their swap", "SELECT COUNT(*) FROM trips WHERE id = ?", soloTrip, 0},
+		{"their list-photo captures", "SELECT COUNT(*) FROM photo_captures WHERE user_id = ?", f.userID, 0},
+		{"the photo fingerprints of their deleted receipt", "SELECT COUNT(*) FROM receipt_images WHERE receipt_id = ?", receiptID, 0},
+	} {
+		if n := f.count(t, c.query, c.arg); n != c.want {
+			t.Errorf("%s: %d rows, want %d", c.what, n, c.want)
+		}
+	}
+}

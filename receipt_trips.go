@@ -732,16 +732,19 @@ func tripHouseholdSQL(ev string) string {
 // was sent) and its acceptance's trip's (where the shopping was), so a
 // housemate who leaves, before or after the household claims, cannot claim
 // the household's purchase again (ChatGPT re-check item 2). A receipt saved
-// with no household might be anyone's, so it shares one with every claim:
-// withheld rather than paid. A retaken photo has new bytes, so image dedupe
-// misses it; this catches it. A receipt without its date or total proves
-// nothing at all (purchaseIdentified). Two households may each claim one
-// paper receipt (Andy decides). Placeholders, in order: receipt, line,
-// acceptance. Run it after lockPurchaseClaims.
+// with no household might be anyone's, so it shares one with every claim, and
+// a claimed receipt whose total is gone (a purged account's, or one read
+// before totals mattered) is matched on its date alone: either way withheld
+// rather than paid. A retaken photo has new bytes, so image dedupe misses
+// it; this catches it. A receipt without its date or total proves nothing at
+// all (purchaseIdentified). Two households may each claim one paper receipt
+// (Andy decides). Placeholders, in order: receipt, line, acceptance. Run it
+// after lockPurchaseClaims.
 func samePurchaseClaimedSQL(receiptExpr, lineExpr, eventExpr string) string {
 	theirs := tripHouseholdSQL("oc.swap_event_id")
 	return `EXISTS (SELECT 1 FROM receipts nr JOIN receipt_line_items nl ON nl.receipt_id = nr.id
-		JOIN receipts orr ON orr.id <> nr.id AND orr.transaction_date = nr.transaction_date AND orr.total_cents = nr.total_cents
+		JOIN receipts orr ON orr.id <> nr.id AND orr.transaction_date = nr.transaction_date
+		  AND (orr.total_cents = nr.total_cents OR orr.total_cents = 0)
 		JOIN swap_claims oc ON oc.receipt_id = orr.id AND oc.status = 'verified'
 		JOIN receipt_line_items ol ON ol.id = oc.line_item_id AND ol.price_cents = nl.price_cents
 		  AND ` + condenseSQL("ol.raw_text") + ` = ` + condenseSQL("nl.raw_text") + `
@@ -805,20 +808,12 @@ func (s *Server) deleteListItemsSavingTrip(userID, deleteSQL string, args ...int
 // deploy boundary), one trip per rebate owner. Idempotent: an acceptance in
 // a trip is never touched again.
 func (s *Server) backfillOrphanAcceptances() {
-	rows, err := s.db.Query(`SELECT DISTINCT se.user_id FROM swap_events se JOIN brand_deals bd ON bd.id = se.deal_id
-		WHERE ` + openAcceptanceSQL + ` AND ` + orphanAcceptanceSQL)
+	users, err := queryColumn[string](s.db, `SELECT DISTINCT se.user_id FROM swap_events se JOIN brand_deals bd ON bd.id = se.deal_id
+		WHERE `+openAcceptanceSQL+` AND `+orphanAcceptanceSQL)
 	if err != nil {
 		log.Printf("[trips] orphan acceptance lookup failed: %v", err)
 		return
 	}
-	var users []string
-	for rows.Next() {
-		var u string
-		if rows.Scan(&u) == nil {
-			users = append(users, u)
-		}
-	}
-	rows.Close()
 	for _, u := range users {
 		if err := s.backfillOrphansFor(u); err != nil {
 			log.Printf("[trips] orphan backfill for %s failed: %v", u, err)

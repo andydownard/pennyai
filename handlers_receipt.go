@@ -346,20 +346,7 @@ func (s *Server) verifySwapPurchasesErr(scannerID string, receiptID int) (int, e
 		return 0, fmt.Errorf("loading the receipt: %w", err)
 	}
 	// Brands the app knows: a line naming another one is never proof.
-	brandRows, err := s.db.Query("SELECT name FROM brands")
-	if err != nil {
-		return 0, fmt.Errorf("loading brands: %w", err)
-	}
-	for brandRows.Next() {
-		var b string
-		if err := brandRows.Scan(&b); err != nil {
-			brandRows.Close()
-			return 0, fmt.Errorf("loading brands: %w", err)
-		}
-		rc.KnownBrands = append(rc.KnownBrands, b)
-	}
-	brandRows.Close()
-	if err := brandRows.Err(); err != nil {
+	if rc.KnownBrands, err = queryColumn[string](s.db, "SELECT name FROM brands"); err != nil {
 		return 0, fmt.Errorf("loading brands: %w", err)
 	}
 

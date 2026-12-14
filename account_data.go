@@ -794,13 +794,19 @@ var accountTombstone = []string{
 var accountPurgeSQL = []string{
 	// The list and what hangs off it.
 	"DELETE FROM item_modifications WHERE user_id = ?",
-	"DELETE FROM list_item_ops WHERE user_id = ?", // Store Mode check-off replay guard (who checked what)
+	"DELETE FROM list_item_ops WHERE user_id = ?",  // Store Mode check-off replay guard (who checked what)
+	"DELETE FROM photo_captures WHERE user_id = ?", // list-photo replay guard (receipt_trips.go)
 	"DELETE FROM list_items WHERE user_id = ?",
 	"UPDATE list_items SET claimed_by = NULL, claimed_at = NULL WHERE claimed_by = ?",
 	"UPDATE list_items SET checked_by = NULL WHERE checked_by = ?",
 	"DELETE FROM shared_links WHERE user_id = ? OR saved_list_id IN (SELECT id FROM saved_lists WHERE user_id = ?)",
 	"DELETE FROM saved_lists WHERE user_id = ?",
 	"DELETE FROM shopping_trips WHERE user_id = ?",
+	// Its swaps' trip snapshots, then the trips it saved that no housemate's
+	// swap rests on (receipt_trips.go); a trip that holds one stays, naming
+	// the emptied row.
+	"DELETE FROM trip_swaps WHERE rebate_user_id = ?",
+	"DELETE FROM trips t WHERE t.user_id = ? AND NOT EXISTS (SELECT 1 FROM trip_swaps ts WHERE ts.trip_id = t.id)",
 	// Receipt proof that moved no money, and what Penny kept about swaps.
 	"DELETE FROM swap_suppressions WHERE user_id = ?",
 	"DELETE FROM swap_propagations WHERE source_user_id = ? OR adopter_user_id = ?",
@@ -816,6 +822,9 @@ var accountPurgeSQL = []string{
 			WHERE c.receipt_id = li.receipt_id AND li.confidence IN ('high', 'medium') AND li.matched_name <> '' AND li.price_cents > 0
 			  AND ((btrim(bd.offer_product) <> '' AND strpos(lower(li.matched_name), lower(btrim(bd.offer_product))) > 0)
 			    OR (btrim(bd.offer_brand) <> '' AND strpos(lower(li.matched_name), lower(btrim(bd.offer_brand))) > 0)))`,
+	// The photo fingerprints of the receipts that go (receipt_images), so
+	// only a kept receipt's stays.
+	"DELETE FROM receipt_images ri USING receipts r WHERE ri.receipt_id = r.id AND r.user_id = ? AND NOT EXISTS (SELECT 1 FROM swap_claims c WHERE c.receipt_id = r.id)",
 	"DELETE FROM receipts r WHERE r.user_id = ? AND NOT EXISTS (SELECT 1 FROM swap_claims c WHERE c.receipt_id = r.id)",
 	// A kept receipt keeps its store and date, and its photo's fingerprint so
 	// it cannot be used twice; not where the store is or what the basket cost.
