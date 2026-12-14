@@ -55,7 +55,7 @@ go test -race                 # detect concurrency bugs
 cd frontend && npx playwright test   # end-to-end; uses a throwaway local Postgres database and TEST_MODE=true
 ```
 
-CI runs five jobs: the Go suite against a `postgres:16` service container (race, vet, build, test ratio), the frontend checks (tsc, vitest, vite build), the brand portal build, the marketing site's build and vitest suite, and Playwright against a `postgres:16` service. Every Node package (`frontend`, `frontend-brand`, `marketing`) pins Node 20 in its `.nvmrc`, the version CI uses. `scripts/check-test-ratio.sh` counts git-tracked Go files; `scripts/test-postgres.sh` fails on any chunk that did not exit 0 and prints `bad chunks: N`.
+CI runs five jobs: the Go suite against a `postgres:16` service container (race, vet, build, test ratio), the frontend checks (tsc, vitest, vite build), the brand portal's vitest suite and build, the marketing site's build and vitest suite, and Playwright against a `postgres:16` service. Every Node package (`frontend`, `frontend-brand`, `marketing`) pins Node 20 in its `.nvmrc`, the version CI uses. `scripts/check-test-ratio.sh` counts git-tracked Go files; `scripts/test-postgres.sh` fails on any chunk that did not exit 0 and prints `bad chunks: N`.
 
 The Go test template seeds the demo swap deals itself, and the Playwright server sets `SEED_DEMO_DEALS=1`.
 
