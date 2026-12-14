@@ -90,8 +90,6 @@ const parseTextTooLongMessage = "That message is too long. Send it in smaller pa
 // Request:  { "text": "milk eggs sourdough chicken", "image": "data:image/jpeg;base64,..." }
 // Response: ParseResponse with items, added count, and updated count
 func (s *Server) handleParseAndAdd(w http.ResponseWriter, r *http.Request) {
-	r.Body = http.MaxBytesReader(w, r.Body, 10*1024*1024) // 10 MB limit
-
 	session, ok := s.requireSession(w, r)
 	if !ok {
 		return
@@ -104,13 +102,8 @@ func (s *Server) handleParseAndAdd(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var req ParseAndAddRequest
-	// Decode directly — don't use decodeJSON which would override our 10MB limit with 1MB
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		msg := "Invalid request body"
-		if err.Error() == "http: request body too large" {
-			msg = "Request too large"
-		}
-		writeBadRequest(w, msg)
+	// Receipt and item photos ride in the body, so it may be up to 10 MB.
+	if !decodeJSONLimit(w, r, &req, 10*1024*1024) {
 		return
 	}
 	req.Text = strings.TrimSpace(req.Text)

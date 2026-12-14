@@ -4,7 +4,6 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/hex"
-	"encoding/json"
 	"fmt"
 	"html"
 	"log"
@@ -291,7 +290,7 @@ func (s *Server) handleBrandRegister(w http.ResponseWriter, r *http.Request) {
 	}
 
 	setBrandSessionCookie(w, s.config, token)
-	log.Printf("[brand-auth] brand user %s registered (%s, %s)", brandUserID, req.Email, req.CompanyName)
+	log.Printf("[brand-auth] brand user %s registered", brandUserID) // the id, never the email
 
 	// One verify email per account: this runs only after the INSERT that
 	// the UNIQUE email column lets succeed once, so it cannot repeat. A
@@ -527,7 +526,7 @@ func (s *Server) handleBrandLogin(w http.ResponseWriter, r *http.Request) {
 	}
 
 	setBrandSessionCookie(w, s.config, token)
-	log.Printf("[brand-auth] brand user %s logged in (%s)", brandUserID, req.Email)
+	log.Printf("[brand-auth] brand user %s logged in", brandUserID)
 
 	writeJSON(w, http.StatusOK, map[string]interface{}{
 		"success":       true,
@@ -610,13 +609,14 @@ func (s *Server) handleBrandLogoUpload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// 500KB decoded is about 683KB of base64; nothing larger is read.
-	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
-
+	// 500KB decoded is about 683KB of base64; decodeJSON reads at most 1 MB.
 	var req struct {
 		Image string `json:"image"` // data:image/png;base64,... or raw base64
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Image == "" {
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	if req.Image == "" {
 		writeBadRequest(w, "Missing image data")
 		return
 	}

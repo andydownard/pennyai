@@ -127,20 +127,52 @@ func requireMethod(w http.ResponseWriter, r *http.Request, method string) bool {
 	return true
 }
 
+// logCodePrefixes are the paths whose next segment is a capability code (a
+// household invite, a share link, a referral code): whoever holds it can use
+// it, so it never goes to the log.
+var logCodePrefixes = []string{"/join/", "/shared/", "/api/shared/", "/r/"}
+
+// logPath is a request path as a log line may show it: the segment after
+// /join/, /shared/, /api/shared/ or /r/ becomes <code>; the rest of the path
+// stays.
+func logPath(p string) string {
+	for _, prefix := range logCodePrefixes {
+		rest, ok := strings.CutPrefix(p, prefix)
+		if !ok || rest == "" {
+			continue
+		}
+		tail := ""
+		if i := strings.IndexByte(rest, '/'); i >= 0 {
+			tail = rest[i:]
+		}
+		return prefix + "<code>" + tail
+	}
+	return p
+}
+
 // dbError logs an error and writes a JSON 500 response. Replaces 15+ identical blocks.
 func dbError(w http.ResponseWriter, err error, msg string) {
 	log.Printf("%s: %v", msg, err)
 	writeJSON(w, http.StatusInternalServerError, map[string]string{"error": msg})
 }
 
-// decodeJSON reads a JSON request body into v. Returns false (and writes 400) on failure.
+// decodeJSON reads a JSON request body (at most 1 MB) into v. On failure it
+// writes 415 for a Content-Type other than application/json (the only kind a
+// cross-site form cannot send without a CORS preflight) or 400 for a bad or
+// too large body, and returns false.
 func decodeJSON(w http.ResponseWriter, r *http.Request, v interface{}) bool {
+	return decodeJSONLimit(w, r, v, 1*1024*1024) // 1 MB limit for JSON endpoints
+}
+
+// decodeJSONLimit is decodeJSON with a body limit of maxBytes, for the one
+// endpoint whose bodies carry photos (POST /api/list/parse).
+func decodeJSONLimit(w http.ResponseWriter, r *http.Request, v interface{}, maxBytes int64) bool {
 	ct := r.Header.Get("Content-Type")
 	if !strings.HasPrefix(ct, "application/json") {
 		writeJSON(w, http.StatusUnsupportedMediaType, map[string]string{"error": "Content-Type must be application/json"})
 		return false
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, 1*1024*1024) // 1 MB limit for JSON endpoints
+	r.Body = http.MaxBytesReader(w, r.Body, maxBytes)
 	if err := json.NewDecoder(r.Body).Decode(v); err != nil {
 		msg := "Invalid request body"
 		if err.Error() == "http: request body too large" {

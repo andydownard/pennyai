@@ -476,7 +476,7 @@ func VerifyClerkRequest(r *http.Request, resolveLocalUser LocalUserResolver) (*S
 	id, err := VerifyClerkToken(r.Context(), token)
 	if err != nil {
 		// Reason class only. Never the token, the email, or the phone.
-		log.Printf("[clerk-auth] bearer token not accepted on %s %s (%T)", r.Method, r.URL.Path, err)
+		log.Printf("[clerk-auth] bearer token not accepted on %s %s (%T)", r.Method, logPath(r.URL.Path), err)
 		return nil, nil
 	}
 
