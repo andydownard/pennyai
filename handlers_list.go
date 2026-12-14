@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io"
 	"log"
 	"net/http"
@@ -1629,8 +1630,8 @@ func (s *Server) handleBrandResolve(w http.ResponseWriter, r *http.Request) {
 }
 
 const (
-	// shareLinksPerUserPerDay caps POST /api/list/share per user per
-	// inviteLinkWindow.
+	// shareLinksPerUserPerDay caps the share links (list and saved list
+	// together) one user makes per inviteLinkWindow.
 	shareLinksPerUserPerDay = 30
 )
 
@@ -1645,7 +1646,20 @@ func (s *Server) handleShareList(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if checkRateLimitBucket(&s.inviteLimiter, "share:"+session.UserID, inviteLinkWindow, shareLinksPerUserPerDay) {
+	// The link is read-only: it never carries a household invite. Joining a
+	// household goes only through an explicit invite (POST /api/settings/invite).
+	s.createShareLink(w, session.UserID, 0, func(q dbExecer) (string, error) {
+		return sharedListSnapshot(q, session.UserID)
+	})
+}
+
+// createShareLink answers a share request with a new 7-day link to a frozen
+// copy, which snapshot builds inside the transaction, so later edits and a
+// later move to another household never reach it. The link records the
+// sharer's household and ends when they leave it (handleSharedView). List and
+// saved-list links (savedListID 0 for the list) share one daily limit.
+func (s *Server) createShareLink(w http.ResponseWriter, userID string, savedListID int, snapshot func(q dbExecer) (string, error)) {
+	if checkRateLimitBucket(&s.inviteLimiter, "share:"+userID, inviteLinkWindow, shareLinksPerUserPerDay) {
 		writeJSON(w, http.StatusTooManyRequests, map[string]string{
 			"error": "You've shared a lot of links today. Try again tomorrow.",
 		})
@@ -1668,22 +1682,23 @@ func (s *Server) handleShareList(w http.ResponseWriter, r *http.Request) {
 	defer tx.Rollback()
 
 	// Lock the sharer's row so concurrent shares by one user run one at a
-	// time, each copying the list as it stands.
+	// time, each copying the list as it stands, and nobody joins or leaves
+	// mid-copy.
 	var lockedID string
-	if err := tx.QueryRow("SELECT id FROM users WHERE id = ? FOR UPDATE", session.UserID).Scan(&lockedID); err != nil {
+	if err := tx.QueryRow("SELECT id FROM users WHERE id = ? FOR UPDATE", userID).Scan(&lockedID); err != nil {
 		dbError(w, err, "Failed to create share link")
 		return
 	}
-	if refuseDeletedAccount(w, tx, session.UserID) {
+	if refuseDeletedAccount(w, tx, userID) {
 		return
 	}
 
-	// The link is read-only: it never carries a household invite. Joining a
-	// household goes only through an explicit invite (POST /api/settings/invite).
-	// It shows a frozen copy of the list as it is now, so later edits and a
-	// later move to another household never reach it.
-	shareHID := getUserHouseholdID(tx, session.UserID)
-	snapshot, err := sharedListSnapshot(tx, session.UserID)
+	shareHID := getUserHouseholdID(tx, userID)
+	snap, err := snapshot(tx)
+	if errors.Is(err, sql.ErrNoRows) {
+		writeNotFound(w, "Saved list not found") // no longer the household's
+		return
+	}
 	if err != nil {
 		dbError(w, err, "Failed to create share link")
 		return
@@ -1692,8 +1707,8 @@ func (s *Server) handleShareList(w http.ResponseWriter, r *http.Request) {
 	// Insert shared link with 7-day expiry
 	expiresAt := time.Now().Add(7 * 24 * time.Hour)
 	if _, err := tx.Exec(
-		"INSERT INTO shared_links (code, user_id, household_id, invite_code, expires_at, snapshot_json) VALUES (?, ?, ?, '', ?, ?)",
-		code, session.UserID, shareHID, expiresAt, snapshot,
+		"INSERT INTO shared_links (code, user_id, household_id, invite_code, expires_at, snapshot_json, saved_list_id) VALUES (?, ?, ?, '', ?, ?, NULLIF(?, 0))",
+		code, userID, shareHID, expiresAt, snap, savedListID,
 	); err != nil {
 		dbError(w, err, "Failed to create share link")
 		return
@@ -1744,14 +1759,36 @@ func (s *Server) handleSharedView(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Check expiry
-	expiry, err := parseDBTime(expiresAt)
-	if err != nil || time.Now().After(expiry) {
+	// A share answers only from its frozen copy, and is never cached.
+	w.Header().Set("Cache-Control", "no-store")
+	expired := func() {
 		writeJSON(w, http.StatusGone, map[string]string{"error": "This share link has expired"})
-		return
 	}
 
-	// Handle saved list actions (copy / add-to-list)
+	// Check expiry. Leaving the household also expires the leaver's links
+	// (detachFromHousehold).
+	expiry, err := parseDBTime(expiresAt)
+	if err != nil || time.Now().After(expiry) {
+		expired()
+		return
+	}
+	// A link made before copies existed has none, and shows nothing. The copy
+	// holds the household's items, so it ends when the sharer leaves the
+	// household it was shared from.
+	if !snapshot.Valid || (householdID.Valid && householdID.Int64 != 0 && householdID.Int64 != getUserHouseholdID(s.db, userID)) {
+		expired()
+		return
+	}
+	var snap sharedSnapshot
+	if err := json.Unmarshal([]byte(snapshot.String), &snap); err != nil {
+		expired()
+		return
+	}
+	if snap.Items == nil {
+		snap.Items = []sharedItem{}
+	}
+
+	// Handle saved list actions (copy / add-to-list), from the frozen copy
 	if action != "" {
 		if r.Method != http.MethodPost {
 			writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "Method not allowed"})
@@ -1763,9 +1800,9 @@ func (s *Server) handleSharedView(w http.ResponseWriter, r *http.Request) {
 		}
 		switch action {
 		case "copy":
-			s.handleSharedSavedListCopy(w, r, int(savedListID.Int64), userID)
+			s.handleSharedSavedListCopy(w, r, snap)
 		case "add-to-list":
-			s.handleSharedSavedListAddToList(w, r, int(savedListID.Int64))
+			s.handleSharedSavedListAddToList(w, r, snap)
 		default:
 			writeNotFound(w, "Not found")
 		}
@@ -1778,65 +1815,25 @@ func (s *Server) handleSharedView(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if !savedListID.Valid {
-		w.Header().Set("Cache-Control", "no-store")
-		// A list link shows only the frozen copy made at share time. A link
-		// made before copies existed has none, and shows nothing.
-		if !snapshot.Valid {
-			writeJSON(w, http.StatusGone, map[string]string{"error": "This share link has expired"})
-			return
-		}
-		// The copy holds housemates' items too, so it ends when the sharer
-		// leaves the household it was shared from.
-		if householdID.Valid && householdID.Int64 != 0 && householdID.Int64 != getUserHouseholdID(s.db, userID) {
-			writeJSON(w, http.StatusGone, map[string]string{"error": "This share link has expired"})
-			return
-		}
-	}
-
 	// Increment view count
 	s.db.Exec("UPDATE shared_links SET view_count = view_count + 1 WHERE code = ?", code)
 
-	// Get sharer's name
-	var sharerName string
-	s.db.QueryRow("SELECT COALESCE(name, '') FROM users WHERE id = ?", userID).Scan(&sharerName)
-
-	// Saved list share: return saved list items
 	if savedListID.Valid {
-		slID := int(savedListID.Int64)
-		var listName, storeName string
-		s.db.QueryRow("SELECT COALESCE(name,''), COALESCE(store_name,'') FROM saved_lists WHERE id = ?", slID).Scan(&listName, &storeName)
-
-		items, err := getSavedListItems(s.db, slID)
-		if err != nil {
-			dbError(w, err, "Failed to load shared list")
-			return
-		}
-
 		resp := map[string]interface{}{
 			"type":          "saved_list",
-			"items":         items,
-			"sharer_name":   sharerName,
-			"list_name":     listName,
-			"saved_list_id": slID,
+			"items":         snap.Items,
+			"sharer_name":   snap.SharerName,
+			"list_name":     snap.ListName,
+			"saved_list_id": savedListID.Int64,
 			"expires_at":    expiry.Format(time.RFC3339),
 		}
-		if storeName != "" {
-			resp["store_name"] = storeName
+		if snap.StoreName != "" {
+			resp["store_name"] = snap.StoreName
 		}
 		writeJSON(w, http.StatusOK, resp)
 		return
 	}
 
-	// Active list share: the frozen copy made at share time.
-	var snap sharedSnapshot
-	if err := json.Unmarshal([]byte(snapshot.String), &snap); err != nil {
-		writeJSON(w, http.StatusGone, map[string]string{"error": "This share link has expired"})
-		return
-	}
-	if snap.Items == nil {
-		snap.Items = []sharedItem{}
-	}
 	// Never an invite: joining a household is only through an explicit invite.
 	writeJSON(w, http.StatusOK, map[string]interface{}{
 		"items":       snap.Items,
@@ -1845,27 +1842,40 @@ func (s *Server) handleSharedView(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// sharedItem is one row of a list share's frozen copy.
+// sharedItem is one row of a share's frozen copy. Size and notes come from a
+// saved list only.
 type sharedItem struct {
 	Name       string `json:"name"`
 	Brand      string `json:"brand,omitempty"`
 	Department string `json:"department,omitempty"`
 	Quantity   int    `json:"quantity"`
+	Size       string `json:"size,omitempty"`
+	Notes      string `json:"notes,omitempty"`
 	Checked    bool   `json:"checked"`
 }
 
-// sharedSnapshot is the frozen copy a list share stores in
-// shared_links.snapshot_json.
+// sharedSnapshot is the frozen copy a share stores in
+// shared_links.snapshot_json: the list (or saved list, with its name and
+// store) as it was when shared, and the sharer's name then.
 type sharedSnapshot struct {
 	SharerName string       `json:"sharer_name"`
+	ListName   string       `json:"list_name,omitempty"`
+	StoreName  string       `json:"store_name,omitempty"`
 	Items      []sharedItem `json:"items"`
+}
+
+// sharerSnapshot starts a share's frozen copy: the sharer's name, no items.
+func sharerSnapshot(q dbExecer, userID string) (sharedSnapshot, error) {
+	snap := sharedSnapshot{Items: []sharedItem{}}
+	err := q.QueryRow("SELECT COALESCE(name, '') FROM users WHERE id = ?", userID).Scan(&snap.SharerName)
+	return snap, err
 }
 
 // sharedListSnapshot copies the items userID sees on the household list now,
 // and the sharer's name, as the JSON a list share stores.
 func sharedListSnapshot(q dbExecer, userID string) (string, error) {
-	snap := sharedSnapshot{Items: []sharedItem{}}
-	if err := q.QueryRow("SELECT COALESCE(name, '') FROM users WHERE id = ?", userID).Scan(&snap.SharerName); err != nil {
+	snap, err := sharerSnapshot(q, userID)
+	if err != nil {
 		return "", err
 	}
 	whereClause, whereArgs := liveHouseholdItemsSQL("user_id", userID)
