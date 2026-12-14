@@ -84,9 +84,7 @@ func (s *Server) handleTrips(w http.ResponseWriter, r *http.Request) {
 			TripTime  string `json:"trip_time"`
 			TimeLabel string `json:"time_label"`
 		}
-		r.Body = http.MaxBytesReader(w, r.Body, 1*1024*1024)
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			writeBadRequest(w, "Invalid request")
+		if !decodeJSON(w, r, &req) {
 			return
 		}
 		if req.TripDate == "" {

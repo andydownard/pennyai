@@ -2,7 +2,6 @@ package main
 
 import (
 	"database/sql"
-	"encoding/json"
 	"fmt"
 	"log"
 	"net/http"
@@ -404,8 +403,7 @@ func (s *Server) handleAdminDeals(w http.ResponseWriter, r *http.Request) {
 
 	case http.MethodPost:
 		var deal BrandDeal
-		if err := json.NewDecoder(r.Body).Decode(&deal); err != nil {
-			writeBadRequest(w, "Invalid request body")
+		if !decodeJSON(w, r, &deal) {
 			return
 		}
 		deal.CompetitorProduct = strings.TrimSpace(deal.CompetitorProduct)
@@ -456,8 +454,7 @@ func (s *Server) handleAdminDeals(w http.ResponseWriter, r *http.Request) {
 
 	case http.MethodPut:
 		var deal BrandDeal
-		if err := json.NewDecoder(r.Body).Decode(&deal); err != nil {
-			writeBadRequest(w, "Invalid request body")
+		if !decodeJSON(w, r, &deal) {
 			return
 		}
 		if deal.ID == 0 {
@@ -524,7 +521,10 @@ func (s *Server) handleAdminDeals(w http.ResponseWriter, r *http.Request) {
 		var req struct {
 			ID int `json:"id"`
 		}
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.ID == 0 {
+		if !decodeJSON(w, r, &req) {
+			return
+		}
+		if req.ID == 0 {
 			writeBadRequest(w, "id is required")
 			return
 		}

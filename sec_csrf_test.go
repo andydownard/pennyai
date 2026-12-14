@@ -181,3 +181,83 @@ func TestCrossSite_RefusalIsLogged(t *testing.T) {
 		t.Errorf("log has no 403 line for the refused request: %s", out)
 	}
 }
+
+// Every mutating JSON handler reads its body through decodeJSON, which takes
+// only application/json. A form or a text/plain post (the only bodies another
+// site can send without a CORS preflight) is refused with 415 and changes
+// nothing, a second barrier behind the guard.
+func TestCrossSite_JSONHandlersRefuseOtherContentTypes(t *testing.T) {
+	server := newTestServer(t)
+	user, _ := loginUser(t, server, "csrf-json-user")
+	admin := loginAdmin(t, server)
+	brand, _ := brandRegister(t, server, "csrf-json-logo@brand.com", "password1234", "LogoCo")
+	abMux := http.NewServeMux()
+	abMux.HandleFunc("POST /api/admin/ab-tests", handleCreateABTest(server))
+	abMux.HandleFunc("POST /api/admin/ab-tests/{name}/resolve", handleResolveABTest(server))
+	cases := []struct {
+		name         string
+		h            http.Handler
+		method, path string
+		body         string
+		cookie       *http.Cookie
+	}{
+		{"list parse", http.HandlerFunc(server.handleParseAndAdd), "POST", "/api/list/parse", `{"text":"accept_swap","swap_deal_id":1,"swap_item_id":1}`, user},
+		{"trip", http.HandlerFunc(server.handleTrips), "POST", "/api/trips", `{"trip_date":"2026-12-20"}`, user},
+		{"admin deal create", http.HandlerFunc(server.handleAdminDeals), "POST", "/api/admin/deals", `{"competitor_product":"milk","offer_brand":"Acme","offer_product":"Acme Milk"}`, admin},
+		{"admin deal update", http.HandlerFunc(server.handleAdminDeals), "PUT", "/api/admin/deals", `{"id":1,"status":"paused"}`, admin},
+		{"admin deal delete", http.HandlerFunc(server.handleAdminDeals), "DELETE", "/api/admin/deals", `{"id":1}`, admin},
+		{"a/b test create", abMux, "POST", "/api/admin/ab-tests", `{"name":"csrf-test","key_metric":"m"}`, admin},
+		{"a/b test resolve", abMux, "POST", "/api/admin/ab-tests/csrf-test/resolve", `{"winner":"control"}`, admin},
+		{"brand logo", http.HandlerFunc(server.handleBrandLogoUpload), "POST", "/brand/logo", `{"image":"iVBORw0KGgo="}`, brand},
+	}
+	before := secTableCounts(t, server)
+	for _, c := range cases {
+		for _, ct := range []string{"text/plain", "application/x-www-form-urlencoded"} {
+			req := httptest.NewRequest(c.method, c.path, strings.NewReader(c.body))
+			req.Header.Set("Content-Type", ct)
+			req.AddCookie(c.cookie)
+			rr := httptest.NewRecorder()
+			c.h.ServeHTTP(rr, req)
+			if rr.Code != http.StatusUnsupportedMediaType {
+				t.Errorf("%s with %s: got %d %s, want 415", c.name, ct, rr.Code, rr.Body.String())
+			}
+		}
+	}
+	if after := secTableCounts(t, server); after != before {
+		t.Errorf("refused requests wrote rows: before %v, after %v", before, after)
+	}
+}
+
+// secTableCounts counts the rows the JSON handlers above would write.
+func secTableCounts(t *testing.T, server *Server) [3]int {
+	t.Helper()
+	var c [3]int
+	for i, q := range []string{"SELECT COUNT(*) FROM brand_deals", "SELECT COUNT(*) FROM ab_tests", "SELECT COUNT(*) FROM shopping_trips"} {
+		if err := server.db.QueryRow(q).Scan(&c[i]); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	return c
+}
+
+// POST /api/list/parse keeps its own 10 MB limit (receipt photos), not
+// decodeJSON's 1 MB.
+func TestListParse_KeepsTenMegabyteLimit(t *testing.T) {
+	server := newTestServer(t)
+	cookie, _ := loginUser(t, server, "csrf-parse-limit")
+	post := func(padBytes int) map[string]interface{} {
+		body := `{"text":"accept_swap","swap_deal_id":1,"swap_item_id":0,"pad":"` + strings.Repeat("x", padBytes) + `"}`
+		req := httptest.NewRequest("POST", "/api/list/parse", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.AddCookie(cookie)
+		rr := httptest.NewRecorder()
+		server.handleParseAndAdd(rr, req)
+		return parseJSON(rr)
+	}
+	if got := post(2 << 20)["error"]; got == "Request too large" {
+		t.Error("a 2 MB body was refused as too large")
+	}
+	if got := post(11 << 20)["error"]; got != "Request too large" {
+		t.Errorf("an 11 MB body: error %v, want \"Request too large\"", got)
+	}
+}

@@ -133,14 +133,23 @@ func dbError(w http.ResponseWriter, err error, msg string) {
 	writeJSON(w, http.StatusInternalServerError, map[string]string{"error": msg})
 }
 
-// decodeJSON reads a JSON request body into v. Returns false (and writes 400) on failure.
+// decodeJSON reads a JSON request body (at most 1 MB) into v. On failure it
+// writes 415 for a Content-Type other than application/json (the only kind a
+// cross-site form cannot send without a CORS preflight) or 400 for a bad or
+// too large body, and returns false.
 func decodeJSON(w http.ResponseWriter, r *http.Request, v interface{}) bool {
+	return decodeJSONLimit(w, r, v, 1*1024*1024) // 1 MB limit for JSON endpoints
+}
+
+// decodeJSONLimit is decodeJSON with a body limit of maxBytes, for the one
+// endpoint whose bodies carry photos (POST /api/list/parse).
+func decodeJSONLimit(w http.ResponseWriter, r *http.Request, v interface{}, maxBytes int64) bool {
 	ct := r.Header.Get("Content-Type")
 	if !strings.HasPrefix(ct, "application/json") {
 		writeJSON(w, http.StatusUnsupportedMediaType, map[string]string{"error": "Content-Type must be application/json"})
 		return false
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, 1*1024*1024) // 1 MB limit for JSON endpoints
+	r.Body = http.MaxBytesReader(w, r.Body, maxBytes)
 	if err := json.NewDecoder(r.Body).Decode(v); err != nil {
 		msg := "Invalid request body"
 		if err.Error() == "http: request body too large" {

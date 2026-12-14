@@ -468,8 +468,7 @@ func handleCreateABTest(s *Server) http.HandlerFunc {
 			MeasurementDays int      `json:"measurement_days"`
 			TrafficPct      int      `json:"traffic_pct"`
 		}
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			writeBadRequest(w, "invalid JSON")
+		if !decodeJSON(w, r, &req) {
 			return
 		}
 		if req.Name == "" || req.KeyMetric == "" {
@@ -563,7 +562,10 @@ func handleResolveABTest(s *Server) http.HandlerFunc {
 		var req struct {
 			Winner string `json:"winner"`
 		}
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Winner == "" {
+		if !decodeJSON(w, r, &req) {
+			return
+		}
+		if req.Winner == "" {
 			writeBadRequest(w, "winner required")
 			return
 		}

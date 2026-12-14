@@ -4,7 +4,6 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/hex"
-	"encoding/json"
 	"fmt"
 	"html"
 	"log"
@@ -610,13 +609,14 @@ func (s *Server) handleBrandLogoUpload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// 500KB decoded is about 683KB of base64; nothing larger is read.
-	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
-
+	// 500KB decoded is about 683KB of base64; decodeJSON reads at most 1 MB.
 	var req struct {
 		Image string `json:"image"` // data:image/png;base64,... or raw base64
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Image == "" {
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	if req.Image == "" {
 		writeBadRequest(w, "Missing image data")
 		return
 	}
