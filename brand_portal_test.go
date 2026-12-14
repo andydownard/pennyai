@@ -1596,12 +1596,12 @@ func TestCompetitiveIntel_ReturnsData(t *testing.T) {
 		return id
 	}
 
-	// Insert swap events for our deal: 10 offered, 4 accepted
+	// Insert swap events for our deal: 10 shoppers offered, 5 accepted, so
+	// the counts and the rate clear the five-shopper floor.
 	for i := 0; i < 10; i++ {
-		action := "offered"
-		server.db.Exec("INSERT INTO swap_events (user_id, deal_id, action) VALUES ('user-1', ?, ?)", dealID, action)
+		server.db.Exec("INSERT INTO swap_events (user_id, deal_id, action) VALUES (?, ?, 'offered')", accepter(i), dealID)
 	}
-	for i := 0; i < 4; i++ {
+	for i := 0; i < 5; i++ {
 		server.db.Exec("INSERT INTO swap_events (user_id, deal_id, action) VALUES (?, ?, 'accepted')", accepter(i), dealID)
 	}
 
@@ -1643,29 +1643,28 @@ func TestCompetitiveIntel_ReturnsData(t *testing.T) {
 		t.Errorf("expected parent_category 'Dairy', got %v", deal["parent_category"])
 	}
 
-	// Our deal: 10 offered, 4 accepted → acceptance rate 0.4
-	if int(deal["total_offered"].(float64)) != 10 {
+	// Our deal: 10 offered, 5 accepted → acceptance rate 0.5
+	if deal["total_offered"] != float64(10) {
 		t.Errorf("expected total_offered 10, got %v", deal["total_offered"])
 	}
-	if int(deal["total_accepted"].(float64)) != 4 {
-		t.Errorf("expected total_accepted 4, got %v", deal["total_accepted"])
+	if deal["total_accepted"] != float64(5) {
+		t.Errorf("expected total_accepted 5, got %v", deal["total_accepted"])
 	}
-	yourRate := deal["your_acceptance_rate"].(float64)
-	if yourRate < 0.39 || yourRate > 0.41 {
-		t.Errorf("expected your_acceptance_rate ~0.4, got %v", yourRate)
+	if !near(deal["your_acceptance_rate"], 0.5) {
+		t.Errorf("expected your_acceptance_rate 0.5, got %v", deal["your_acceptance_rate"])
 	}
 
 	// One other brand is in the category, so its numbers stay hidden
 	// (FIX_LIST row 15, brand_intel_floor.go): no pooled average, no count of
-	// its deals, and the rank only as a band (0.4 against its 0.2: rank 1).
+	// its deals, and no rank or band (security review 2026-12-14).
 	if deal["category_avg_rate"].(float64) != 0 || deal["category_avg_hidden"] != true {
 		t.Errorf("category average with one rival: got %v hidden %v", deal["category_avg_rate"], deal["category_avg_hidden"])
 	}
 	if int(deal["competing_deals"].(float64)) != 0 || deal["competing_deals_hidden"] != true {
 		t.Errorf("competing deals with one rival: got %v hidden %v", deal["competing_deals"], deal["competing_deals_hidden"])
 	}
-	if int(deal["category_rank"].(float64)) != 0 || deal["category_rank_band"] != "top 3" {
-		t.Errorf("rank with one rival: got %v band %v, want only the band top 3", deal["category_rank"], deal["category_rank_band"])
+	if int(deal["category_rank"].(float64)) != 0 || deal["category_rank_band"] != "" {
+		t.Errorf("rank with one rival: got %v band %v, want neither", deal["category_rank"], deal["category_rank_band"])
 	}
 
 	// Check category_summary

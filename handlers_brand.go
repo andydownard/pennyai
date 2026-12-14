@@ -1300,24 +1300,26 @@ func (s *Server) handleCompetitiveIntel(w http.ResponseWriter, r *http.Request) 
 	}
 
 	// Step 2: For each deal, its own counts, and other brands' numbers next to
-	// them. Other brands' numbers are behind the intel floor
-	// (brand_intel_floor.go): a number that fails is 0 with its *_hidden flag
-	// set. The rank is against other brands' live deals only; below the floor
-	// only its band is given.
+	// them. The caller's own counts and rate have the five-shopper floor
+	// (shownCount, shownPercent: null when withheld). Other brands' numbers
+	// are behind the intel floor (brand_intel_floor.go): a number that fails
+	// is 0 with its *_hidden flag set. The rank is against other brands' live
+	// deals only, and it and its band are given only when both the category
+	// average and the caller's own rate are shown.
 	type dealIntel struct {
-		DealID               int     `json:"deal_id"`
-		OfferProduct         string  `json:"offer_product"`
-		CategoryName         string  `json:"category_name"`
-		ParentCategory       string  `json:"parent_category"`
-		YourAcceptanceRate   float64 `json:"your_acceptance_rate"`
-		CategoryAvgRate      float64 `json:"category_avg_rate"`
-		CategoryAvgHidden    bool    `json:"category_avg_hidden"`
-		CompetingDeals       int     `json:"competing_deals"`
-		CompetingDealsHidden bool    `json:"competing_deals_hidden"`
-		CategoryRank         int     `json:"category_rank"`
-		CategoryRankBand     string  `json:"category_rank_band"`
-		TotalOffered         int     `json:"total_offered"`
-		TotalAccepted        int     `json:"total_accepted"`
+		DealID               int      `json:"deal_id"`
+		OfferProduct         string   `json:"offer_product"`
+		CategoryName         string   `json:"category_name"`
+		ParentCategory       string   `json:"parent_category"`
+		YourAcceptanceRate   *float64 `json:"your_acceptance_rate"`
+		CategoryAvgRate      float64  `json:"category_avg_rate"`
+		CategoryAvgHidden    bool     `json:"category_avg_hidden"`
+		CompetingDeals       int      `json:"competing_deals"`
+		CompetingDealsHidden bool     `json:"competing_deals_hidden"`
+		CategoryRank         int      `json:"category_rank"`
+		CategoryRankBand     string   `json:"category_rank_band"`
+		TotalOffered         *int     `json:"total_offered"`
+		TotalAccepted        *int     `json:"total_accepted"`
 	}
 
 	// Build a set of category IDs we care about
@@ -1363,11 +1365,13 @@ func (s *Server) handleCompetitiveIntel(w http.ResponseWriter, r *http.Request) 
 	// Step 5: Build results for each deal
 	var results []dealIntel
 	for _, d := range deals {
-		var offered, accepted int
+		var offered, accepted, offeredBy, acceptedBy int
 		s.db.QueryRow(`
 			SELECT COUNT(CASE WHEN action = 'offered' THEN 1 END),
-			       COUNT(CASE WHEN action = 'accepted' THEN 1 END)
-			FROM swap_events WHERE deal_id = ?`, d.DealID).Scan(&offered, &accepted)
+			       COUNT(CASE WHEN action = 'accepted' THEN 1 END),
+			       COUNT(DISTINCT CASE WHEN action = 'offered' THEN user_id END),
+			       COUNT(DISTINCT CASE WHEN action = 'accepted' THEN user_id END)
+			FROM swap_events WHERE deal_id = ?`, d.DealID).Scan(&offered, &accepted, &offeredBy, &acceptedBy)
 
 		yourRate := 0.0
 		if offered > 0 {
@@ -1379,11 +1383,15 @@ func (s *Server) handleCompetitiveIntel(w http.ResponseWriter, r *http.Request) 
 			OfferProduct:         d.OfferProduct,
 			CategoryName:         catNames[d.CategoryID],
 			ParentCategory:       catParents[d.CategoryID],
-			YourAcceptanceRate:   yourRate,
 			CategoryAvgHidden:    true,
 			CompetingDealsHidden: true,
-			TotalOffered:         offered,
-			TotalAccepted:        accepted,
+			TotalOffered:         shownCount(offered, offeredBy),
+			TotalAccepted:        shownCount(accepted, acceptedBy),
+		}
+		// The rate shows only when both its counts do.
+		rateShown := shownPercent(di.TotalAccepted, di.TotalOffered) != nil
+		if rateShown {
+			di.YourAcceptanceRate = &yourRate
 		}
 		if r, ok := rivals[d.CategoryID]; ok {
 			if rate, shown := r.totals.Rate(); shown {
@@ -1392,15 +1400,14 @@ func (s *Server) handleCompetitiveIntel(w http.ResponseWriter, r *http.Request) 
 			if r.totals.OffersShown {
 				di.CompetingDeals, di.CompetingDealsHidden = r.totals.Deals, false
 			}
-			rank := 1 // 1 = best
-			for _, rate := range r.rates {
-				if rate > yourRate {
-					rank++
+			if rateShown && !di.CategoryAvgHidden {
+				rank := 1 // 1 = best
+				for _, rate := range r.rates {
+					if rate > yourRate {
+						rank++
+					}
 				}
-			}
-			di.CategoryRankBand = rankBand(rank)
-			if !di.CategoryAvgHidden {
-				di.CategoryRank = rank
+				di.CategoryRank, di.CategoryRankBand = rank, rankBand(rank)
 			}
 		}
 		results = append(results, di)
